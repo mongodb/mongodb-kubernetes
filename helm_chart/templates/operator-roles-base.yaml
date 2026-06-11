@@ -133,6 +133,14 @@ rules:
       - voyagerouters
       - voyagerouters/finalizers
       - voyagerouters/status
+  - apiGroups:
+      - operator.mongodb.com
+    resources:
+      - operatorconfigs
+    verbs:
+      - get
+      - list
+      - watch
 {{- if eq $roleScope "ClusterRole" }}
   - apiGroups:
       - ''

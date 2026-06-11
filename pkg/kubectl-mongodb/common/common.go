@@ -462,6 +462,11 @@ func getCentralRules() []rbacv1.PolicyRule {
 			},
 			APIGroups: []string{"ai.mongodb.com"},
 		},
+		{
+			Verbs:     []string{"get", "list", "watch"},
+			Resources: []string{"operatorconfigs"},
+			APIGroups: []string{"operator.mongodb.com"},
+		},
 	}
 }
 
