@@ -1625,6 +1625,7 @@ func AddOpsManagerController(
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
 	allowedIssuers certs.AllowedIssuers,
+	maxConcurrentReconciles int,
 ) error {
 	// make sure cert-manager resources are registered and operator has authz to access them, before
 	// registering watches or doing anything with cert-manager resources.
@@ -1632,7 +1633,7 @@ func AddOpsManagerController(
 
 	reconciler := NewOpsManagerReconciler(ctx, mgr.GetClient(), multicluster.ClustersMapToClientMap(memberClustersMap), imageUrls, initDatabaseVersion, initOpsManagerImageVersion, defaultArchitecture, defaultImageType, om.NewOpsManagerConnection, &api.DefaultInitializer{}, api.NewOmAdmin)
 	reconciler.certManagerReadiness = certManagerReadiness
-	c, err := controller.New(util.MongoDbOpsManagerController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: env.ReadIntOrDefault(util.MaxConcurrentReconcilesEnv, 1)}) // nolint:forbidigo
+	c, err := controller.New(util.MongoDbOpsManagerController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: maxConcurrentReconciles})
 	if err != nil {
 		return err
 	}
