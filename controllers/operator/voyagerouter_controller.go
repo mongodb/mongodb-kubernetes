@@ -41,7 +41,6 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/service"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
-	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 )
 
@@ -406,7 +405,7 @@ func voyageRouterPodLabels(router *vaiv1.VoyageRouter) map[string]string {
 	return map[string]string{"app": router.DeploymentName(), "app.kubernetes.io/name": voyageRouterComponent, "app.kubernetes.io/instance": router.Name}
 }
 
-func AddVoyageRouterController(ctx context.Context, mgr manager.Manager, defaultEnvoyImage, clusterDomain string) error {
+func AddVoyageRouterController(ctx context.Context, mgr manager.Manager, defaultEnvoyImage, clusterDomain string, maxConcurrentReconciles int) error {
 	r := newVoyageRouterReconciler(mgr.GetClient(), defaultEnvoyImage, clusterDomain)
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &vaiv1.VoyageRouter{}, voyageRouterTLSCertSecretIndex, func(object client.Object) []string {
 		router := object.(*vaiv1.VoyageRouter)
@@ -427,7 +426,7 @@ func AddVoyageRouterController(ctx context.Context, mgr manager.Manager, default
 		return xerrors.Errorf("index VoyageRouter upstream CA ConfigMap: %w", err)
 	}
 	return ctrl.NewControllerManagedBy(mgr).
-		WithOptions(controller.Options{MaxConcurrentReconciles: env.ReadIntOrDefault(util.MaxConcurrentReconcilesEnv, 1)}). // nolint:forbidigo
+		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
 		For(&vaiv1.VoyageRouter{}).
 		Watches(&vaiv1.VoyageAI{}, handler.EnqueueRequestsFromMapFunc(r.mapVoyageAIToRouters)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapSecretToRouters)).
