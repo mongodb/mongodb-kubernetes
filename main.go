@@ -170,10 +170,6 @@ func run() error {
 	agentDebugImage := env.ReadOrDefault(util.EnvVarDebugImage, "")
 	mongodbProxyImage := env.ReadOrDefault(util.MongodbProxyImageEnv, "")
 	imagePullPolicy := corev1.PullPolicy(env.ReadOrPanic(util.ImagePullPolicyEnv))
-	defaultArchitecture := architectures.ResolveDefaultArchitecture(
-		env.ReadOrDefault(architectures.DefaultEnvArchitecture, string(architectures.NonStatic)),
-		env.ReadBoolOrDefault(architectures.StaticGAInternalEnv, false),
-	)
 	defaultImageType, imageTypeWarning := architectures.ValidateDefaultImageType(env.ReadOrDefault(architectures.DefaultEnvImageType, ""))
 	if imageTypeWarning != "" {
 		log.Warn(imageTypeWarning)
@@ -266,6 +262,14 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("loading OperatorConfig: %w", err)
 	}
+	defaultArchitecture := architectures.NonStatic
+	if operatorCfg.Spec.DefaultArchitecture == operatorv1.ArchitectureStatic {
+		defaultArchitecture = architectures.Static
+	}
+	defaultArchitecture = architectures.ResolveDefaultArchitecture(
+		string(defaultArchitecture),
+		env.ReadBoolOrDefault(architectures.StaticGAInternalEnv, false),
+	)
 
 	log.Info("Registering Components.")
 
