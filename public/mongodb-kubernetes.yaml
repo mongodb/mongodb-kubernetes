@@ -367,15 +367,6 @@ spec:
         - name: mongodb-kubernetes-operator
           image: "quay.io/mongodb/mongodb-kubernetes:1.17.0"
           imagePullPolicy: Always
-          args:
-            - -watch-resource=mongodb
-            - -watch-resource=opsmanagers
-            - -watch-resource=mongodbusers
-            - -watch-resource=mongodbcommunity
-            - -watch-resource=mongodbsearch
-            - -watch-resource=voyageais
-            - -watch-resource=voyagerouters
-            - -watch-resource=clustermongodbroles
           command:
             - /usr/local/bin/mongodb-kubernetes-operator
           volumeMounts:
