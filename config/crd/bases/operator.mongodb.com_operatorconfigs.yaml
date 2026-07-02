@@ -273,6 +273,8 @@ spec:
                   - mongodbsearch
                   - mongodbmulticluster
                   - clustermongodbroles
+                  - voyageais
+                  - voyagerouters
                   type: string
                 type: array
                 x-kubernetes-list-type: set
