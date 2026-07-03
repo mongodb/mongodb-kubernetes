@@ -101,7 +101,7 @@ func defaultReplicaSetReconcilerWithPreloadedMembersFromVMs(ctx context.Context,
 			return nil
 		}, zap.S())
 	})
-	return newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{}), kubeClient, omConnectionFactory
+	return newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, true, 1200, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{}), kubeClient, omConnectionFactory
 }
 
 // reconcileAndCheckMigratingCondition pushes the current rs spec to the fake client, runs one
