@@ -28,7 +28,7 @@ from kubetester.operator import Operator
 from kubetester.phase import Phase
 from tests.conftest import get_default_operator, get_operator_installation_config
 from tests.tls.managedcert_helper import (
-    RECOVERY_OFF_ENV_VAR,
+    RECOVERY_OFF_OPERATOR_CONFIG,
     assert_automation_config_names_files,
     assert_reachable_with_client_certificate,
     bundle_contains,
@@ -51,8 +51,7 @@ def operator(cert_manager: str, namespace: str) -> Operator:
     # instead of being rescued after 20 minutes.
     config = get_operator_installation_config(namespace)
     config["security.managedCertificate.enabled"] = "true"
-    config["customEnvVars"] = config["customEnvVars"] + RECOVERY_OFF_ENV_VAR
-    return get_default_operator(namespace, config)
+    return get_default_operator(namespace, config, operator_config_extra_spec=RECOVERY_OFF_OPERATOR_CONFIG)
 
 
 @pytest.fixture(scope="module")

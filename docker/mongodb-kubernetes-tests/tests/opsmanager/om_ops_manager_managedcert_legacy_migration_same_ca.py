@@ -52,7 +52,7 @@ from tests.opsmanager.managedcert_helper import (
     wait_for_certificates_ready,
     wait_for_om_https_trusted_by_bundle,
 )
-from tests.tls.managedcert_helper import RECOVERY_OFF_ENV_VAR
+from tests.tls.managedcert_helper import RECOVERY_OFF_OPERATOR_CONFIG
 
 OM_NAME = "om-managedcert-legacy-migration"
 APP_DB_NAME = f"{OM_NAME}-db"
@@ -133,8 +133,7 @@ def default_operator(cert_manager: str, namespace: str):
     # it may use cert-manager. Automatic recovery is turned off, see the module docstring.
     config = get_operator_installation_config(namespace)
     config["security.managedCertificate.enabled"] = "true"
-    config["customEnvVars"] = config["customEnvVars"] + RECOVERY_OFF_ENV_VAR
-    return get_default_operator(namespace, config)
+    return get_default_operator(namespace, config, operator_config_extra_spec=RECOVERY_OFF_OPERATOR_CONFIG)
 
 
 @fixture(scope="module")

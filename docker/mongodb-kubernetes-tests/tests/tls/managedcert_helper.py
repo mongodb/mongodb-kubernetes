@@ -420,9 +420,9 @@ def scale_and_assert_member_cert_issuance(mdb: MongoDB, name: str, namespace: st
 
 # Turns off the operator's automatic recovery. Tests of the legacy to managedCertificate migration
 # need it off: recovery writes every automation config change at once after 20 minutes, which would
-# hide a migration that deadlocks. The helm command runs in a shell, so the & that separates the
-# variables in customEnvVars is escaped.
-RECOVERY_OFF_ENV_VAR = "\\&MDB_AUTOMATIC_RECOVERY_ENABLE=false"
+# hide a migration that deadlocks. Automatic recovery is configured in the OperatorConfig CR
+# (.spec.automaticRecovery), so this is passed as the operator's extra OperatorConfig spec.
+RECOVERY_OFF_OPERATOR_CONFIG = {"automaticRecovery": {"mode": "Disabled"}}
 
 # The subject attributes a certificate can carry, mapped from the field name the API uses for it to
 # the X.509 OID that carries it.

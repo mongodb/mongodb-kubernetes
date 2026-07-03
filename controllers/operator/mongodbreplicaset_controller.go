@@ -91,7 +91,10 @@ type ReconcileMongoDbReplicaSet struct {
 	mongodbProxyImage   string
 	imagePullPolicy     corev1.PullPolicy
 	defaultArchitecture architectures.DefaultArchitecture
-	defaultImageType    architectures.ImageType
+
+	automaticRecoveryEnabled        bool
+	automaticRecoveryBackoffSeconds int
+	defaultImageType                architectures.ImageType
 
 	// certManagerReadiness is used to make sure the managed-certificate path fails with
 	// a clear message when certmanager is not ready, instead of trying and getting a permission error.
@@ -432,7 +435,7 @@ func (r *ReplicaSetReconcilerHelper) Reconcile(ctx context.Context) (reconcile.R
 			return r.updateStatus(ctx, workflow.Failed(err))
 		}
 	}
-	if !isDryRun && !adoptingManagedTLS && !managedCABundleChange && recovery.ShouldTriggerRecovery(rs.Status.Phase != mdbstatus.PhaseRunning, rs.Status.LastTransition) {
+	if !isDryRun && !adoptingManagedTLS && !managedCABundleChange && recovery.ShouldTriggerRecovery(reconciler.automaticRecoveryEnabled, reconciler.automaticRecoveryBackoffSeconds, rs.Status.Phase != mdbstatus.PhaseRunning, rs.Status.LastTransition) {
 		log.Warnf("Triggering Automatic Recovery. The MongoDB resource %s/%s is in %s state since %s", rs.Namespace, rs.Name, rs.Status.Phase, rs.Status.LastTransition)
 		automationConfigStatus := r.updateOmDeploymentRs(ctx, conn, r.deploymentState.LastReconcileMemberCount, tlsCertPath, internalClusterCertPath, deploymentOpts, shouldMirrorKeyfileForMongot, true, true, false).OnErrorPrepend("failed to create/update (Ops Manager reconciliation phase):")
 		reconcileStatus := r.reconcileMemberResources(ctx, conn, projectConfig, deploymentOpts, r.deploymentState.LastConfiguredRoles)
@@ -564,6 +567,8 @@ func newReplicaSetReconciler(
 	imagePullPolicy corev1.PullPolicy,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
+	automaticRecoveryEnabled bool,
+	automaticRecoveryBackoffSeconds int,
 	omFunc om.ConnectionFactory,
 	omMetrics OMMetricsMultiplexer,
 	certManagerReadiness certs.CertManagerReadiness,
@@ -585,6 +590,9 @@ func newReplicaSetReconciler(
 		defaultArchitecture:  defaultArchitecture,
 		defaultImageType:     defaultImageType,
 		certManagerReadiness: certManagerReadiness,
+
+		automaticRecoveryEnabled:        automaticRecoveryEnabled,
+		automaticRecoveryBackoffSeconds: automaticRecoveryBackoffSeconds,
 	}
 }
 
@@ -843,6 +851,8 @@ func AddReplicaSetController(
 	imagePullPolicy corev1.PullPolicy,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
+	automaticRecoveryEnabled bool,
+	automaticRecoveryBackoffSeconds int,
 	omMetrics OMMetricsMultiplexer,
 	allowedIssuers certs.AllowedIssuers,
 	maxConcurrentReconciles int,
@@ -852,7 +862,7 @@ func AddReplicaSetController(
 	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
 
 	// Create a new controller
-	reconciler := newReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, om.NewOpsManagerConnection, omMetrics, certManagerReadiness)
+	reconciler := newReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, om.NewOpsManagerConnection, omMetrics, certManagerReadiness)
 	c, err := controller.New(util.MongoDbReplicaSetController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: maxConcurrentReconciles})
 	if err != nil {
 		return err

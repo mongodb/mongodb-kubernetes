@@ -34,7 +34,7 @@ from tests.conftest import (
 )
 from tests.multicluster.conftest import cluster_spec_list
 from tests.tls.managedcert_helper import (
-    RECOVERY_OFF_ENV_VAR,
+    RECOVERY_OFF_OPERATOR_CONFIG,
     assert_automation_config_names_files,
     leaf_secret_names,
     migration_managed_certificate,
@@ -60,7 +60,6 @@ def multi_cluster_operator(cert_manager: str, namespace: str) -> Operator:
     the fixture of the same name in tests/conftest.py for this module only."""
     operator_installation_config = get_multi_cluster_operator_installation_config(namespace)
     operator_installation_config["security.managedCertificate.enabled"] = "true"
-    operator_installation_config["customEnvVars"] = operator_installation_config["customEnvVars"] + RECOVERY_OFF_ENV_VAR
     return get_multi_cluster_operator(
         namespace,
         get_central_cluster_name(),
@@ -69,6 +68,7 @@ def multi_cluster_operator(cert_manager: str, namespace: str) -> Operator:
         get_member_cluster_clients(),
         get_member_cluster_names(),
         create_managed_certificate_roles=True,
+        operator_config_extra_spec=RECOVERY_OFF_OPERATOR_CONFIG,
     )
 
 
