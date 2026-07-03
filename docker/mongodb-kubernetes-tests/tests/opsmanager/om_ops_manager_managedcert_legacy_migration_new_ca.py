@@ -45,7 +45,7 @@ from tests.opsmanager.managedcert_helper import (
     wait_for_certificates_ready,
     wait_for_om_https_trusted_by_bundle,
 )
-from tests.tls.managedcert_helper import RECOVERY_OFF_ENV_VAR, bundle_contains, latest_ca_bundle
+from tests.tls.managedcert_helper import RECOVERY_OFF_OPERATOR_CONFIG, bundle_contains, latest_ca_bundle
 
 OM_NAME = "om-managedcert-legacy-migration-new-ca"
 APP_DB_NAME = f"{OM_NAME}-db"
@@ -117,8 +117,7 @@ def _last_achieved_spec(ops_manager: MongoDBOpsManager) -> dict:
 def default_operator(cert_manager: str, namespace: str):
     config = get_operator_installation_config(namespace)
     config["security.managedCertificate.enabled"] = "true"
-    config["customEnvVars"] = config["customEnvVars"] + RECOVERY_OFF_ENV_VAR
-    return get_default_operator(namespace, config)
+    return get_default_operator(namespace, config, operator_config_extra_spec=RECOVERY_OFF_OPERATOR_CONFIG)
 
 
 @fixture(scope="module")
