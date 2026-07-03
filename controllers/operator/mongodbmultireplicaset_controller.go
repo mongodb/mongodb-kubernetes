@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"sort"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"go.uber.org/zap"
@@ -1678,6 +1679,7 @@ func AddMultiReplicaSetController(
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
 	requiredHealthyStreak int,
+	memberClusterClientTimeout int,
 	memberClustersMap map[string]cluster.Cluster,
 	omMetrics OMMetricsMultiplexer,
 	allowedIssuers certs.AllowedIssuers,
@@ -1772,6 +1774,7 @@ func AddMultiReplicaSetController(
 		Cache:                 make(map[string]memberwatch.ClusterHealthChecker),
 		HealthyStreak:         make(map[string]int),
 		RequiredHealthyStreak: requiredHealthyStreak,
+		ClientTimeout:         time.Duration(memberClusterClientTimeout) * time.Second,
 	}
 	go memberClusterHealthChecker.WatchMemberClusterHealth(ctx, zap.S(), eventChannel, reconciler.client, memberClustersMap)
 
