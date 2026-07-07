@@ -211,6 +211,12 @@ func WithImagePullPolicy(policy corev1.PullPolicy) func(options *construct.Datab
 	}
 }
 
+func WithProxyEnvPropagation(propagateProxyEnv bool) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.PropagateProxyEnv = propagateProxyEnv
+	}
+}
+
 func WithStsAnnotations(annotations map[string]string) func(options *construct.DatabaseStatefulSetOptions) {
 	return func(options *construct.DatabaseStatefulSetOptions) {
 		options.Annotations = annotations
