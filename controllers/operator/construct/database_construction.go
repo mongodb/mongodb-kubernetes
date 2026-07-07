@@ -170,8 +170,8 @@ type DatabaseStatefulSetOptions struct {
 	AgentDebug          bool
 	AgentDebugImage     string
 	DefaultArchitecture architectures.DefaultArchitecture
-
-	DownloadBase string
+	PropagateProxyEnv   bool
+	DownloadBase        string
 
 	// AgentCredentialHash covers the API key the agent reads at startup, so rotating the key rolls
 	// the pods. The controller sets it with the WithAgentCredentialHash option.
@@ -486,7 +486,7 @@ func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseS
 		}
 	}
 
-	extraEnvs = append(extraEnvs, ReadDatabaseProxyVarsFromEnv()...)
+	extraEnvs = append(extraEnvs, ReadDatabaseProxyVarsFromEnv(stsOpts.PropagateProxyEnv)...)
 	stsOpts.ExtraEnvs = extraEnvs
 
 	templateFunc := buildMongoDBPodTemplateSpec(*stsOpts, mdb)

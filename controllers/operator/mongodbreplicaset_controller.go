@@ -90,6 +90,7 @@ type ReconcileMongoDbReplicaSet struct {
 	agentDebug          bool
 	agentDebugImage     string
 	defaultArchitecture architectures.DefaultArchitecture
+	propagateProxyEnv   bool
 
 	automaticRecoveryEnabled        bool
 	automaticRecoveryBackoffSeconds int
@@ -564,6 +565,7 @@ func newReplicaSetReconciler(
 	agentDebugImage string,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
+	propagateProxyEnv bool,
 	automaticRecoveryEnabled bool,
 	automaticRecoveryBackoffSeconds int,
 	omFunc om.ConnectionFactory,
@@ -585,6 +587,7 @@ func newReplicaSetReconciler(
 		defaultArchitecture:  defaultArchitecture,
 		defaultImageType:     defaultImageType,
 		certManagerReadiness: certManagerReadiness,
+		propagateProxyEnv:    propagateProxyEnv,
 
 		automaticRecoveryEnabled:        automaticRecoveryEnabled,
 		automaticRecoveryBackoffSeconds: automaticRecoveryBackoffSeconds,
@@ -863,6 +866,7 @@ func (r *ReplicaSetReconcilerHelper) buildStatefulSetOptions(conn om.Connection,
 		WithDefaultArchitecture(reconciler.defaultArchitecture),
 		WithExternalAgentVersion(externalAgentVersion),
 		WithAgentCertPath(deploymentOptions.agentCertPath),
+		WithProxyEnvPropagation(reconciler.propagateProxyEnv),
 	)
 
 	return rsConfig
@@ -882,6 +886,7 @@ func AddReplicaSetController(
 	agentDebugImage string,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
+	propagateProxyEnv bool,
 	automaticRecoveryEnabled bool,
 	automaticRecoveryBackoffSeconds int,
 	omMetrics OMMetricsMultiplexer,
@@ -893,7 +898,7 @@ func AddReplicaSetController(
 	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
 
 	// Create a new controller
-	reconciler := newReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, om.NewOpsManagerConnection, omMetrics, certManagerReadiness)
+	reconciler := newReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, om.NewOpsManagerConnection, omMetrics, certManagerReadiness)
 	c, err := controller.New(util.MongoDbReplicaSetController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: maxConcurrentReconciles})
 	if err != nil {
 		return err
