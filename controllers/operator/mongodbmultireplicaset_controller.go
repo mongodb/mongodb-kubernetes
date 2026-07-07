@@ -95,6 +95,7 @@ type ReconcileMongoDbMultiReplicaSet struct {
 	mongodbProxyImage   string
 	imagePullPolicy     corev1.PullPolicy
 	defaultArchitecture architectures.DefaultArchitecture
+	propagateProxyEnv   bool
 
 	automaticRecoveryEnabled        bool
 	automaticRecoveryBackoffSeconds int
@@ -107,7 +108,7 @@ type ReconcileMongoDbMultiReplicaSet struct {
 
 var _ reconcile.Reconciler = &ReconcileMongoDbMultiReplicaSet{}
 
-func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, mongodbProxyImage string, imagePullPolicy corev1.PullPolicy, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, omFunc om.ConnectionFactory, memberClustersMap map[string]client.Client, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbMultiReplicaSet {
+func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, mongodbProxyImage string, imagePullPolicy corev1.PullPolicy, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, omFunc om.ConnectionFactory, memberClustersMap map[string]client.Client, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbMultiReplicaSet {
 	clientsMap := make(map[string]kubernetesClient.Client)
 	secretClientsMap := make(map[string]secrets.SecretClient)
 
@@ -135,6 +136,7 @@ func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.
 		mongodbProxyImage:                 mongodbProxyImage,
 		imagePullPolicy:                   imagePullPolicy,
 		defaultArchitecture:               defaultArchitecture,
+		propagateProxyEnv:                 propagateProxyEnv,
 		automaticRecoveryEnabled:          automaticRecoveryEnabled,
 		automaticRecoveryBackoffSeconds:   automaticRecoveryBackoffSeconds,
 		defaultImageType:                  defaultImageType,
@@ -1110,6 +1112,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 			WithMongodbProxyImage(r.mongodbProxyImage),
 			WithImagePullPolicy(r.imagePullPolicy),
 			WithDefaultArchitecture(r.defaultArchitecture),
+			WithProxyEnvPropagation(r.propagateProxyEnv),
 		)
 
 		if deleteSts {
@@ -1689,6 +1692,7 @@ func AddMultiReplicaSetController(
 	imagePullPolicy corev1.PullPolicy,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
+	propagateProxyEnv bool,
 	automaticRecoveryEnabled bool,
 	automaticRecoveryBackoffSeconds int,
 	requiredHealthyStreak int,
@@ -1703,7 +1707,7 @@ func AddMultiReplicaSetController(
 	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
 
 	// Create a new controller
-	reconciler := newMultiClusterReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, om.NewOpsManagerConnection, multicluster.ClustersMapToClientMap(memberClustersMap), omMetrics, certManagerReadiness)
+	reconciler := newMultiClusterReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, om.NewOpsManagerConnection, multicluster.ClustersMapToClientMap(memberClustersMap), omMetrics, certManagerReadiness)
 	c, err := controller.New(util.MongoDbMultiClusterController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: maxConcurrentReconciles})
 	if err != nil {
 		return err
