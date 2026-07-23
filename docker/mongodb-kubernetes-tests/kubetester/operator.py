@@ -21,6 +21,7 @@ from kubetester.kubetester import with_static_ga_internal
 from tests import test_logger
 
 OPERATOR_CRDS = (
+    "memberclusters.operator.mongodb.com",
     "mongodb.mongodb.com",
     "mongodbusers.mongodb.com",
     "operatorconfigs.operator.mongodb.com",
