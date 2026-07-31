@@ -88,8 +88,7 @@ var (
 	log             *zap.SugaredLogger
 	operatorEnvOnce sync.Once
 
-	// List of allowed operator environments. The first element of this list is
-	// considered the default one.
+	// List of allowed operator environments.
 	operatorEnvironments = []string{util.OperatorEnvironmentDev.String(), util.OperatorEnvironmentLocal.String(), util.OperatorEnvironmentProd.String()}
 
 	scheme = runtime.NewScheme()
@@ -765,7 +764,7 @@ func getMemberClusters(ctx context.Context, cfg *rest.Config, currentNamespace s
 }
 
 func isInLocalMode() bool {
-	return operatorEnvironments[1] == env.ReadOrPanic(util.OmOperatorEnv)
+	return operatorEnvironments[1] == env.ReadOrDefault(util.OmOperatorEnv, util.OperatorEnvironmentProd.String())
 }
 
 // setupWebhook sets up the validation webhook for MongoDB resources in order
@@ -880,10 +879,10 @@ func getOperatorEnv() util.OperatorEnvironment {
 	operatorEnv := util.OperatorEnvironment(operatorFromEnv)
 	if !validateOperatorEnv(operatorEnv) {
 		operatorEnvOnce.Do(func() {
-			golog.Printf("Configured OPERATOR_ENV is unrecognized. Must be one of %v", operatorEnvironments)
-			golog.Printf("Using default environment, %s, instead", util.OperatorEnvironmentDev)
+			golog.Printf("Configured environment %s, not recognized. Must be one of %v", operatorEnv, operatorEnvironments)
+			golog.Printf("Using default environment, %s, instead", util.OperatorEnvironmentProd)
 		})
-		operatorEnv = util.OperatorEnvironmentDev
+		operatorEnv = util.OperatorEnvironmentProd
 	}
 	return operatorEnv
 }
