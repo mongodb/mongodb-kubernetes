@@ -57,10 +57,6 @@ spec:
           volumeMounts:
             - mountPath: /tmp/k8s-webhook-server/serving-certs
               name: webhook-server-dir
-          {{- if .Values.multiCluster.clusters }}
-            - mountPath: /etc/config/kubeconfig
-              name: kube-config-volume
-          {{- end }}
           {{- with .Values.operator.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -285,12 +281,6 @@ spec:
       volumes:
         - name: webhook-server-dir
           emptyDir: {}
-        {{- if .Values.multiCluster.clusters }}
-        - name: kube-config-volume
-          secret:
-            defaultMode: 420
-            secretName: {{ .Values.multiCluster.kubeConfigSecretName }}
-        {{- end }}
 
 {{- with .Values.operator }}
   {{- with .nodeSelector }}

@@ -132,7 +132,6 @@ remote-prepare-local-e2e-run() {
     -e "${ssh_cmd[*]}" \
     "${host_url}:${remote_dir}/.multi_cluster_local_test_files" \
     ./ &
-  scp "${ssh_cmd[@]:1}" "${host_url}:${remote_dir}/.generated/multicluster_kubeconfig" "${KUBE_CONFIG_PATH}" &
 
   wait
 }
