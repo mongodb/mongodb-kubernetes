@@ -144,6 +144,7 @@ const (
 	// Service accounts
 	OpsManagerServiceAccount       = "mongodb-kubernetes-ops-manager"
 	MongoDBServiceAccount          = "mongodb-kubernetes-database-pods"
+	AppDBServiceAccount            = "mongodb-kubernetes-appdb"
 	MetricsForwarderServiceAccount = "mongodb-kubernetes-metrics-forwarder"
 
 	// Authentication
