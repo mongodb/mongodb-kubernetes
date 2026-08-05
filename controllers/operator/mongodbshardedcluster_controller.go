@@ -68,6 +68,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/service"
 	pkgMigration "github.com/mongodb/mongodb-kubernetes/pkg/migration"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
+	"github.com/mongodb/mongodb-kubernetes/pkg/resourcenames"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
@@ -3144,6 +3145,7 @@ func (r *ShardedClusterReconcileHelper) getConfigServerOptions(ctx context.Conte
 		Replicas(scale.ReplicasThisReconciliation(r.GetConfigSrvScaler(memberCluster))),
 		StatefulSetNameOverride(r.GetConfigSrvStsName(memberCluster)),
 		ServiceName(r.GetConfigSrvServiceName(memberCluster)),
+		ServiceAccountName(resourcenames.WorkloadDatabasePodsServiceAccount.Name(memberCluster.Name, memberCluster.Legacy)),
 		PodEnvVars(opts.podEnvVars),
 		WithVaultInjectedAgentAPIKey(vaultInjectsAgentAPIKey),
 		CurrentAgentAuthMechanism(opts.currentAgentAuthMode),
@@ -3194,6 +3196,7 @@ func (r *ShardedClusterReconcileHelper) getMongosOptions(ctx context.Context, sc
 	opts2 := []func(*construct.DatabaseStatefulSetOptions){
 		Replicas(scale.ReplicasThisReconciliation(r.GetMongosScaler(memberCluster))),
 		StatefulSetNameOverride(r.GetMongosStsName(memberCluster)),
+		ServiceAccountName(resourcenames.WorkloadDatabasePodsServiceAccount.Name(memberCluster.Name, memberCluster.Legacy)),
 		PodEnvVars(opts.podEnvVars),
 		WithVaultInjectedAgentAPIKey(vaultInjectsAgentAPIKey),
 		CurrentAgentAuthMechanism(opts.currentAgentAuthMode),
@@ -3245,6 +3248,7 @@ func (r *ShardedClusterReconcileHelper) getShardOptions(ctx context.Context, sc 
 	opts2 := []func(*construct.DatabaseStatefulSetOptions){
 		Replicas(scale.ReplicasThisReconciliation(r.GetShardScaler(shardNum, memberCluster))),
 		StatefulSetNameOverride(r.GetShardStsName(shardNum, memberCluster)),
+		ServiceAccountName(resourcenames.WorkloadDatabasePodsServiceAccount.Name(memberCluster.Name, memberCluster.Legacy)),
 		PodEnvVars(opts.podEnvVars),
 		WithVaultInjectedAgentAPIKey(vaultInjectsAgentAPIKey),
 		CurrentAgentAuthMechanism(opts.currentAgentAuthMode),

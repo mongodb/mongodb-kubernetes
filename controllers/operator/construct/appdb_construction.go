@@ -32,7 +32,6 @@ import (
 )
 
 const (
-	appDBServiceAccount        = "mongodb-kubernetes-appdb"
 	InitAppDbContainerName     = "mongodb-kubernetes-init-appdb"
 	mongoDBAssumeEnterpriseEnv = "MDB_ASSUME_ENTERPRISE"
 	// AppDB environment variable names
@@ -59,6 +58,8 @@ type AppDBStatefulSetOptions struct {
 	MongodbProxyImage string
 	// ImagePullPolicy is the pull policy the operator applies to every image it renders.
 	ImagePullPolicy corev1.PullPolicy
+
+	ServiceAccountName string
 
 	PrometheusTLSCertHash string
 	CustomAgentURL        string
@@ -603,7 +604,7 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 			podtemplatespec.Apply(
 				podSecurityContext,
 				terminationGrace,
-				podtemplatespec.WithServiceAccount(appDBServiceAccount),
+				podtemplatespec.WithServiceAccount(opts.ServiceAccountName),
 				podtemplatespec.WithVolume(healthStatusVolume),
 				automationConfigVolumeFunc,
 				hooksVolumeMod,

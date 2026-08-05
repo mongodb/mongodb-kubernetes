@@ -36,6 +36,7 @@ func MultiClusterReplicaSetOptions(additionalOpts ...func(options *construct.Dat
 		}
 		opts := construct.DatabaseStatefulSetOptions{
 			Name:                    mdbm.Name,
+			ServiceAccountName:      util.MongoDBServiceAccount,
 			ServicePort:             mdbm.Spec.GetAdditionalMongodConfig().GetPortOrDefault(),
 			Persistent:              mdbm.Spec.Persistent,
 			AgentConfig:             &mdbm.Spec.Agent,
@@ -67,6 +68,12 @@ func WithServiceName(serviceName string) func(options *construct.DatabaseStatefu
 func WithAgentHostnameOverride(hostname string) func(options *construct.DatabaseStatefulSetOptions) {
 	return func(options *construct.DatabaseStatefulSetOptions) {
 		options.AgentHostnameOverride = hostname
+	}
+}
+
+func WithServiceAccount(serviceAccountName string) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.ServiceAccountName = serviceAccountName
 	}
 }
 
