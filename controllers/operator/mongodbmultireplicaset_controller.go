@@ -81,11 +81,10 @@ import (
 // ReconcileMongoDbMultiReplicaSet reconciles a MongoDB ReplicaSet across multiple Kubernetes clusters
 type ReconcileMongoDbMultiReplicaSet struct {
 	*ReconcileCommonController
-	omConnectionFactory           om.ConnectionFactory
-	memberClusterClientsMap       map[string]kubernetesClient.Client // holds the client for each of the memberclusters(where the MongoDB ReplicaSet is deployed)
-	memberClusterSecretClientsMap map[string]secrets.SecretClient
-	forceEnterprise               bool
-	enableClusterMongoDBRoles     bool
+	omConnectionFactory       om.ConnectionFactory
+	memberClustersProvider    *multicluster.Provider
+	forceEnterprise           bool
+	enableClusterMongoDBRoles bool
 
 	imageUrls                         images.ImageUrls
 	initDatabaseNonStaticImageVersion string
@@ -109,24 +108,11 @@ type ReconcileMongoDbMultiReplicaSet struct {
 
 var _ reconcile.Reconciler = &ReconcileMongoDbMultiReplicaSet{}
 
-func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, mongodbProxyImage string, imagePullPolicy corev1.PullPolicy, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, omFunc om.ConnectionFactory, memberClustersMap map[string]client.Client, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbMultiReplicaSet {
-	clientsMap := make(map[string]kubernetesClient.Client)
-	secretClientsMap := make(map[string]secrets.SecretClient)
-
-	// extract client from each cluster object.
-	for k, v := range memberClustersMap {
-		clientsMap[k] = kubernetesClient.NewClient(v)
-		secretClientsMap[k] = secrets.SecretClient{
-			VaultClient: nil, // Vault is not supported yet on multicluster
-			KubeClient:  clientsMap[k],
-		}
-	}
-
+func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, mongodbProxyImage string, imagePullPolicy corev1.PullPolicy, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, omFunc om.ConnectionFactory, memberClustersProvider *multicluster.Provider, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbMultiReplicaSet {
 	return &ReconcileMongoDbMultiReplicaSet{
 		ReconcileCommonController:         NewReconcileCommonController(ctx, kubeClient, omMetrics),
 		omConnectionFactory:               omFunc,
-		memberClusterClientsMap:           clientsMap,
-		memberClusterSecretClientsMap:     secretClientsMap,
+		memberClustersProvider:            memberClustersProvider,
 		forceEnterprise:                   forceEnterprise,
 		imageUrls:                         imageUrls,
 		initDatabaseNonStaticImageVersion: initDatabaseNonStaticImageVersion,
@@ -145,6 +131,23 @@ func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.
 	}
 }
 
+// memberClusterAndSecretClients derives the per-cluster clients from a snapshot of the provider's entries.
+func memberClusterAndSecretClients(memberClusterEntries map[string]multicluster.Entry) (map[string]kubernetesClient.Client, map[string]secrets.SecretClient) {
+	clientsMap := make(map[string]kubernetesClient.Client)
+	secretClientsMap := make(map[string]secrets.SecretClient)
+
+	// extract client from each cluster object.
+	for k, v := range memberClusterEntries {
+		clientsMap[k] = kubernetesClient.NewClient(v.Client)
+		secretClientsMap[k] = secrets.SecretClient{
+			VaultClient: nil, // Vault is not supported yet on multicluster
+			KubeClient:  clientsMap[k],
+		}
+	}
+
+	return clientsMap, secretClientsMap
+}
+
 // MongoDBMultiCluster Resource
 // +kubebuilder:rbac:groups=mongodb.com,resources={mongodbmulticluster,mongodbmulticluster/status,mongodbmulticluster/finalizers},verbs=*,namespace=placeholder
 
@@ -153,6 +156,8 @@ func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.
 func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request reconcile.Request) (res reconcile.Result, e error) {
 	log := zap.S().With("MultiReplicaSet", request.NamespacedName)
 	log.Info("-> MultiReplicaSet.Reconcile")
+
+	memberClusterEntries := r.memberClustersProvider.Entries()
 
 	// Fetch the MongoDBMultiCluster instance
 	mrs := mdbmultiv1.MongoDBMultiCluster{}
@@ -243,7 +248,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		if err := r.certManagerReadiness.ValidateManagedCertificateIssuers(mrs.GetSecurity(), ""); err != nil {
 			return r.updateStatus(ctx, &mrs, workflow.Failed(err), log)
 		}
-		if status := r.ensureManagedCertificates(ctx, &mrs, log); !status.IsOK() {
+		if status := r.ensureManagedCertificates(ctx, &mrs, memberClusterEntries, log); !status.IsOK() {
 			return r.updateStatus(ctx, &mrs, status, log)
 		}
 	}
@@ -281,12 +286,12 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		(lastSpec != nil && mdb.IsMigratingToManagedCertificate(lastSpec.GetSecurity(), mrs.GetSecurity())))
 	var publishAutomationConfigFirst, managedCABundleChange bool
 	if !adoptingManagedTLS {
-		publishAutomationConfigFirst, managedCABundleChange, err = r.publishAutomationConfigFirstMultiCluster(ctx, &mrs, log)
+		publishAutomationConfigFirst, managedCABundleChange, err = r.publishAutomationConfigFirstMultiCluster(ctx, &mrs, log, memberClusterEntries)
 		if err != nil {
 			return r.updateStatus(ctx, &mrs, workflow.Failed(err), log)
 		}
 	}
-	rollingBackMigration, status := r.unfinishedMigrationRollback(ctx, &mrs, lastSpec, log)
+	rollingBackMigration, status := r.unfinishedMigrationRollback(ctx, &mrs, lastSpec, memberClusterEntries, log)
 	if !status.IsOK() {
 		return r.updateStatus(ctx, &mrs, status, log)
 	}
@@ -297,7 +302,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 	if !adoptingManagedTLS && !managedCABundleChange && recovery.ShouldTriggerRecovery(r.automaticRecoveryEnabled, r.automaticRecoveryBackoffSeconds, mrs.Status.Phase != mdbstatus.PhaseRunning, mrs.Status.LastTransition) {
 		log.Warnf("Triggering Automatic Recovery. The MongoDB resource %s/%s is in %s state since %s", mrs.Namespace, mrs.Name, mrs.Status.Phase, mrs.Status.LastTransition)
 		automationConfigError := r.updateOmDeploymentRs(ctx, conn, &mrs, agentCertPath, tlsCertPath, internalClusterCertPath, true, true, false, log)
-		reconcileStatus := r.reconcileMemberResources(ctx, &mrs, log, conn, projectConfig, agentCertHash, agentCertPath)
+		reconcileStatus := r.reconcileMemberResources(ctx, &mrs, log, conn, projectConfig, agentCertHash, agentCertPath, memberClusterEntries)
 		if !reconcileStatus.IsOK() {
 			log.Errorf("Recovery failed because of reconcile errors, %v", reconcileStatus)
 		}
@@ -317,7 +322,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		return workflow.OK()
 	}
 	reconcileStatefulSets := func() workflow.Status {
-		st := r.reconcileMemberResources(ctx, &mrs, log, conn, projectConfig, agentCertHash, agentCertPath)
+		st := r.reconcileMemberResources(ctx, &mrs, log, conn, projectConfig, agentCertHash, agentCertPath, memberClusterEntries)
 		if !st.IsOK() {
 			r.logAgentErrors(ctx, &mrs, conn, log)
 		}
@@ -356,7 +361,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 	// The members are now running with the widened trust bundle (the reconcile above published it
 	// and waited for the agents), so a leaf can safely move to a rotated self-signed CA. The gate
 	// covers OnDelete StatefulSets and any still-declared member cluster that is unreachable.
-	managedCABundleRolled, err := r.managedCABundleRolloutComplete(ctx, &mrs)
+	managedCABundleRolled, err := r.managedCABundleRolloutComplete(ctx, &mrs, memberClusterEntries)
 	if err != nil {
 		log.Warnf("Deferring the managed certificate re-issue: %s", err)
 	}
@@ -377,12 +382,12 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 
 // publishAutomationConfigFirstMultiCluster returns a boolean indicating whether Ops Manager
 // needs to be updated before the StatefulSets are created for this resource.
-func (r *ReconcileMongoDbMultiReplicaSet) publishAutomationConfigFirstMultiCluster(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger) (bool, bool, error) {
+func (r *ReconcileMongoDbMultiReplicaSet) publishAutomationConfigFirstMultiCluster(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger, memberClusterEntries map[string]multicluster.Entry) (bool, bool, error) {
 	serverHash, clientHash, err := managedDatabaseCABundleHashes(ctx, r.client, mrs.Spec.GetSecurity(), mrs.Name, mrs.Namespace)
 	if err != nil {
 		return false, false, err
 	}
-	managedCABundleChange, err := r.managedCABundleHashChangedInMemberClusters(ctx, mrs, serverHash, clientHash)
+	managedCABundleChange, err := r.managedCABundleHashChangedInMemberClusters(ctx, mrs, serverHash, clientHash, memberClusterEntries)
 	if err != nil {
 		return false, false, err
 	}
@@ -408,7 +413,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) publishAutomationConfigFirstMultiClust
 		return true, true, nil
 	}
 
-	firstStatefulSet, err := r.firstStatefulSet(ctx, mrs)
+	firstStatefulSet, err := r.firstStatefulSet(ctx, mrs, memberClusterEntries)
 	if err != nil {
 		if apiErrors.IsNotFound(err) {
 			// No need to publish state as this is a new StatefulSet
@@ -449,10 +454,11 @@ func (r *ReconcileMongoDbMultiReplicaSet) publishAutomationConfigFirstMultiClust
 // migration from legacy TLS reached Running, which is the case when the StatefulSet in any reachable
 // member cluster still mounts operator-managed certificates. If so, it makes sure it is safe to go
 // back in every reachable member cluster, where the -pem secrets are.
-func (r *ReconcileMongoDbMultiReplicaSet) unfinishedMigrationRollback(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, lastSpec *mdbmultiv1.MongoDBMultiSpec, log *zap.SugaredLogger) (bool, workflow.Status) {
+func (r *ReconcileMongoDbMultiReplicaSet) unfinishedMigrationRollback(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, lastSpec *mdbmultiv1.MongoDBMultiSpec, memberClusterEntries map[string]multicluster.Entry, log *zap.SugaredLogger) (bool, workflow.Status) {
 	if lastSpec == nil {
 		return false, workflow.OK()
 	}
+	memberClusterClientsMap, memberClusterSecretClientsMap := memberClusterAndSecretClients(memberClusterEntries)
 	clusterSpecList, err := mrs.GetClusterSpecItems()
 	if err != nil {
 		return false, workflow.Failed(err)
@@ -468,7 +474,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) unfinishedMigrationRollback(ctx contex
 		if stringutil.Contains(failed, item.ClusterName) {
 			continue
 		}
-		clusterClient, ok := r.memberClusterClientsMap[item.ClusterName]
+		clusterClient, ok := memberClusterClientsMap[item.ClusterName]
 		if !ok {
 			continue
 		}
@@ -489,7 +495,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) unfinishedMigrationRollback(ctx contex
 
 	log.Info("managedCertificate was removed before the migration finished: going back to the legacy certificates, updating the automation config before the pods")
 	for _, clusterName := range reachable {
-		if err := certs.VerifyManagedPEMSecretsKeepLegacy(ctx, r.memberClusterSecretClientsMap[clusterName], mrs.Namespace, mrs.Name, mrs.Name, mrs.GetSecurity()); err != nil {
+		if err := certs.VerifyManagedPEMSecretsKeepLegacy(ctx, memberClusterSecretClientsMap[clusterName], mrs.Namespace, mrs.Name, mrs.Name, mrs.GetSecurity()); err != nil {
 			return true, workflow.Failed(xerrors.Errorf("member cluster %s: %w", clusterName, err))
 		}
 	}
@@ -499,10 +505,11 @@ func (r *ReconcileMongoDbMultiReplicaSet) unfinishedMigrationRollback(ctx contex
 // managedCABundleHashChangedInMemberClusters reports whether any reachable member-cluster
 // StatefulSet still carries a different managed CA bundle hash than the desired one. An unreachable
 // cluster cannot be compared here; the rollout gate before leaf re-issue covers it.
-func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleHashChangedInMemberClusters(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, serverHash, clientHash string) (bool, error) {
+func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleHashChangedInMemberClusters(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, serverHash, clientHash string, memberClusterEntries map[string]multicluster.Entry) (bool, error) {
 	if serverHash == "" && clientHash == "" {
 		return false, nil
 	}
+	memberClusterClientsMap, _ := memberClusterAndSecretClients(memberClusterEntries)
 	clusterSpecList, err := mrs.GetClusterSpecItems()
 	if err != nil {
 		return false, err
@@ -515,7 +522,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleHashChangedInMemberClus
 		if item.Members == 0 || stringutil.Contains(failed, item.ClusterName) {
 			continue
 		}
-		clusterClient, ok := r.memberClusterClientsMap[item.ClusterName]
+		clusterClient, ok := memberClusterClientsMap[item.ClusterName]
 		if !ok {
 			continue
 		}
@@ -536,7 +543,8 @@ func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleHashChangedInMemberClus
 // managedCABundleRolloutComplete reports whether every pod in every declared member cluster,
 // reachable or not, already carries the desired managed CA bundle hashes. An unreachable cluster
 // keeps the leaf re-issue deferred until it is back and its StatefulSet has rolled.
-func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster) (bool, error) {
+func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, memberClusterEntries map[string]multicluster.Entry) (bool, error) {
+	memberClusterClientsMap, _ := memberClusterAndSecretClients(memberClusterEntries)
 	serverHash, clientHash, err := managedDatabaseCABundleHashes(ctx, r.client, mrs.Spec.GetSecurity(), mrs.Name, mrs.Namespace)
 	if err != nil {
 		return false, err
@@ -556,7 +564,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx con
 		if item.Members == 0 {
 			continue
 		}
-		clusterClient, ok := r.memberClusterClientsMap[item.ClusterName]
+		clusterClient, ok := memberClusterClientsMap[item.ClusterName]
 		if !ok || stringutil.Contains(failed, item.ClusterName) {
 			return false, nil
 		}
@@ -603,16 +611,17 @@ func isScalingDown(mrs *mdbmultiv1.MongoDBMultiCluster) (bool, error) {
 	return false, nil
 }
 
-func (r *ReconcileMongoDbMultiReplicaSet) firstStatefulSet(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster) (appsv1.StatefulSet, error) {
+func (r *ReconcileMongoDbMultiReplicaSet) firstStatefulSet(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, memberClusterEntries map[string]multicluster.Entry) (appsv1.StatefulSet, error) {
 	// We want to get an existing statefulset, so we should fetch the client from "mrs.Spec.ClusterSpecList.ClusterSpecs"
 	// instead of mrs.GetClusterSpecItems(), since the later returns the effective clusterspecs, which might return
 	// clusters which have been removed and do not have a running statefulset.
 	items := mrs.Spec.ClusterSpecList
+	memberClusterClientsMap, _ := memberClusterAndSecretClients(memberClusterEntries)
 	var firstMemberClient kubernetesClient.Client
 	var firstMemberIdx int
 	foundOne := false
 	for idx, item := range items {
-		client, ok := r.memberClusterClientsMap[item.ClusterName]
+		client, ok := memberClusterClientsMap[item.ClusterName]
 		if ok {
 			firstMemberClient = client
 			firstMemberIdx = idx
@@ -638,15 +647,15 @@ func (r *ReconcileMongoDbMultiReplicaSet) firstStatefulSet(ctx context.Context, 
 // reconcileMemberResources handles the synchronization of kubernetes resources, which can be statefulsets, services etc.
 // All the resources required in the k8s cluster (as opposed to the automation config) for creating the replicaset
 // should be reconciled in this method.
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileMemberResources(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string) workflow.Status {
-	err := r.reconcileServices(ctx, log, mrs)
+func (r *ReconcileMongoDbMultiReplicaSet) reconcileMemberResources(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string, memberClusterEntries map[string]multicluster.Entry) workflow.Status {
+	err := r.reconcileServices(ctx, log, mrs, memberClusterEntries)
 	if err != nil {
 		return workflow.Failed(err)
 	}
 
 	// Copy over OM CustomCA if specified in project config
 	if projectConfig.SSLMMSCAConfigMap != "" {
-		err = r.reconcileOMCAConfigMap(ctx, log, *mrs, projectConfig.SSLMMSCAConfigMap)
+		err = r.reconcileOMCAConfigMap(ctx, log, *mrs, projectConfig.SSLMMSCAConfigMap, memberClusterEntries)
 		if err != nil {
 			return workflow.Failed(err)
 		}
@@ -662,7 +671,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileMemberResources(ctx context.C
 		return status
 	}
 
-	return r.reconcileStatefulSets(ctx, mrs, log, conn, projectConfig, agentCertHash, agentCertPath)
+	return r.reconcileStatefulSets(ctx, mrs, log, conn, projectConfig, agentCertHash, agentCertPath, memberClusterEntries)
 }
 
 func (r *ReconcileMongoDbMultiReplicaSet) validateAppDBForwardMigration(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, item mdb.ClusterSpecItem, sts appsv1.StatefulSet, secretGetter secret.Getter, log *zap.SugaredLogger) workflow.Status {
@@ -720,18 +729,20 @@ func (r *ReconcileMongoDbMultiReplicaSet) ensureAppDBStatefulSetOwnershipAll(ctx
 	}
 
 	var aggregated workflow.Status = workflow.OK()
+	memberClusterEntries := r.memberClustersProvider.Entries()
+	memberClusterClientsMap, memberClusterSecretClientsMap := memberClusterAndSecretClients(memberClusterEntries)
 	for _, item := range clusterSpecList {
 		if stringutil.Contains(failedClusterNames, item.ClusterName) {
 			log.Warnf(fmt.Sprintf("failed to arbitrate AppDB ownership: cluster %s is marked as failed", item.ClusterName))
 			continue
 		}
 
-		memberClient, ok := r.memberClusterClientsMap[item.ClusterName]
+		memberClient, ok := memberClusterClientsMap[item.ClusterName]
 		if !ok {
 			return workflow.Failed(xerrors.Errorf("failed to arbitrate AppDB ownership: cluster %s missing from client map", item.ClusterName))
 		}
 
-		aggregated = aggregated.Merge(r.ensureAppDBStatefulSetOwnership(ctx, mrs, item, memberClient, r.memberClusterSecretClientsMap[item.ClusterName], log))
+		aggregated = aggregated.Merge(r.ensureAppDBStatefulSetOwnership(ctx, mrs, item, memberClient, memberClusterSecretClientsMap[item.ClusterName], log))
 	}
 
 	return aggregated
@@ -918,7 +929,8 @@ func (r *ReconcileMongoDbMultiReplicaSet) claimSecretForCR(ctx context.Context, 
 	return nil
 }
 
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string) workflow.Status {
+func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string, memberClusterEntries map[string]multicluster.Entry) workflow.Status {
+	memberClusterClientsMap, memberClusterSecretClientsMap := memberClusterAndSecretClients(memberClusterEntries)
 	clusterSpecList, err := mrs.GetClusterSpecItems()
 	if err != nil {
 		return workflow.Failed(xerrors.Errorf("failed to read cluster spec list: %w", err))
@@ -968,12 +980,14 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 			continue
 		}
 
-		memberClient, ok := r.memberClusterClientsMap[item.ClusterName]
+		memberClient, ok := memberClusterClientsMap[item.ClusterName]
 		if !ok {
 			log.Warnf(fmt.Sprintf("failed to reconcile statefulset: cluster %s missing from client map", item.ClusterName))
 			continue
 		}
-		secretMemberClient := r.memberClusterSecretClientsMap[item.ClusterName]
+		// memberClusterEntries has an entry for every key in memberClusterClientsMap.
+		memberClusterEntry := memberClusterEntries[item.ClusterName]
+		secretMemberClient := memberClusterSecretClientsMap[item.ClusterName]
 		replicasThisReconciliation, err := getMembersForClusterSpecItemThisReconciliation(mrs, item)
 		clusterNum := mrs.ClusterNum(item.ClusterName)
 		if err != nil {
@@ -1083,7 +1097,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 			Replicas(replicasThisReconciliation),
 			mconstruct.WithStsOverride(&stsOverride),
 			mconstruct.WithServiceName(mrs.MultiHeadlessServiceName(clusterNum)),
-			mconstruct.WithServiceAccount(resourcenames.WorkloadDatabasePodsServiceAccount.Name(item.ClusterName, false)),
+			mconstruct.WithServiceAccount(resourcenames.WorkloadDatabasePodsServiceAccount.Name(memberClusterEntry.ResourceName, false)),
 			PodEnvVars(podVars),
 			WithVaultInjectedAgentAPIKey(vaultInjectsAgentAPIKey),
 			WithAgentCredentialHash(credentialHash),
@@ -1502,7 +1516,8 @@ func getService(mrs *mdbmultiv1.MongoDBMultiCluster, clusterName string, podNum 
 
 // reconcileServices makes sure that we have a service object corresponding to each statefulset pod
 // in the member clusters
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileServices(ctx context.Context, log *zap.SugaredLogger, mrs *mdbmultiv1.MongoDBMultiCluster) error {
+func (r *ReconcileMongoDbMultiReplicaSet) reconcileServices(ctx context.Context, log *zap.SugaredLogger, mrs *mdbmultiv1.MongoDBMultiCluster, memberClusterEntries map[string]multicluster.Entry) error {
+	memberClusterClientsMap, _ := memberClusterAndSecretClients(memberClusterEntries)
 	clusterSpecList, err := mrs.GetClusterSpecItems()
 	if err != nil {
 		return err
@@ -1518,7 +1533,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileServices(ctx context.Context,
 			continue
 		}
 
-		client, ok := r.memberClusterClientsMap[e.ClusterName]
+		client, ok := memberClusterClientsMap[e.ClusterName]
 		if !ok {
 			log.Warnf(fmt.Sprintf("cluster %s missing from client map", e.ClusterName))
 			continue
@@ -1548,7 +1563,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileServices(ctx context.Context,
 
 	// by default, we would create the duplicate services
 	shouldCreateDuplicates := mrs.Spec.DuplicateServiceObjects == nil || *mrs.Spec.DuplicateServiceObjects
-	for memberClusterName, memberClusterClient := range r.memberClusterClientsMap {
+	for memberClusterName, memberClusterClient := range memberClusterClientsMap {
 		if stringutil.Contains(failedClusterNames, memberClusterName) {
 			log.Warnf(fmt.Sprintf("cluster %s is marked as failed, skipping creation of services", memberClusterName))
 			continue
@@ -1641,7 +1656,8 @@ func ensureHeadlessService(ctx context.Context, client service.GetUpdateCreator,
 	return nil
 }
 
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileOMCAConfigMap(ctx context.Context, log *zap.SugaredLogger, mrs mdbmultiv1.MongoDBMultiCluster, configMapName string) error {
+func (r *ReconcileMongoDbMultiReplicaSet) reconcileOMCAConfigMap(ctx context.Context, log *zap.SugaredLogger, mrs mdbmultiv1.MongoDBMultiCluster, configMapName string, memberClusterEntries map[string]multicluster.Entry) error {
+	memberClusterClientsMap, _ := memberClusterAndSecretClients(memberClusterEntries)
 	clusterSpecList, err := mrs.GetClusterSpecItems()
 	if err != nil {
 		return err
@@ -1660,7 +1676,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileOMCAConfigMap(ctx context.Con
 			log.Warnf("failed to create configmap %s: cluster %s is marked as failed", configMapName, clusterSpecItem.ClusterName)
 			continue
 		}
-		client := r.memberClusterClientsMap[clusterSpecItem.ClusterName]
+		client := memberClusterClientsMap[clusterSpecItem.ClusterName]
 		memberCm := configmap.Builder().SetName(configMapName).SetNamespace(mrs.Namespace).SetData(cm.Data).Build()
 		err := configmap.CreateOrUpdate(ctx, client, memberCm)
 		if err != nil && !apiErrors.IsAlreadyExists(err) {
@@ -1692,7 +1708,7 @@ func AddMultiReplicaSetController(
 	automaticRecoveryBackoffSeconds int,
 	requiredHealthyStreak int,
 	memberClusterClientTimeout int,
-	memberClustersMap map[string]cluster.Cluster,
+	memberClustersProvider *multicluster.Provider,
 	omMetrics OMMetricsMultiplexer,
 	allowedIssuers certs.AllowedIssuers,
 	maxConcurrentReconciles int,
@@ -1702,7 +1718,7 @@ func AddMultiReplicaSetController(
 	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
 
 	// Create a new controller
-	reconciler := newMultiClusterReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, om.NewOpsManagerConnection, multicluster.ClustersMapToClientMap(memberClustersMap), omMetrics, certManagerReadiness)
+	reconciler := newMultiClusterReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, om.NewOpsManagerConnection, memberClustersProvider, omMetrics, certManagerReadiness)
 	c, err := controller.New(util.MongoDbMultiClusterController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: maxConcurrentReconciles})
 	if err != nil {
 		return err
@@ -1765,15 +1781,16 @@ func AddMultiReplicaSetController(
 		}
 	}
 
-	for clusterName, memberCluster := range memberClustersMap {
-		err = c.Watch(source.Kind[client.Object](memberCluster.GetCache(), &appsv1.StatefulSet{}, &khandler.EnqueueRequestForOwnerMultiCluster{}, watch.PredicatesForMultiStatefulSet()))
+	memberClusterEntries := memberClustersProvider.Entries()
+	for clusterName, entry := range memberClusterEntries {
+		err = c.Watch(source.Kind[client.Object](entry.Cluster.GetCache(), &appsv1.StatefulSet{}, &khandler.EnqueueRequestForOwnerMultiCluster{}, watch.PredicatesForMultiStatefulSet()))
 		if err != nil {
 			return xerrors.Errorf("failed to set StatefulSet watch on member cluster %s: %w", clusterName, err)
 		}
 
 		// The agent key Secret lives in the member cluster. Watch it there so key rotation
 		// recomputes AgentSettingsHash and rolls the member-cluster pods.
-		err = c.Watch(source.Kind[client.Object](memberCluster.GetCache(), &corev1.Secret{},
+		err = c.Watch(source.Kind[client.Object](entry.Cluster.GetCache(), &corev1.Secret{},
 			&watch.ResourcesHandler{ResourceType: watch.Secret, ResourceWatcher: reconciler.resourceWatcher}))
 		if err != nil {
 			return xerrors.Errorf("failed to set Secret watch on member cluster %s: %w", clusterName, err)
@@ -1787,6 +1804,10 @@ func AddMultiReplicaSetController(
 		HealthyStreak:         make(map[string]int),
 		RequiredHealthyStreak: requiredHealthyStreak,
 		ClientTimeout:         time.Duration(memberClusterClientTimeout) * time.Second,
+	}
+	memberClustersMap := make(map[string]cluster.Cluster)
+	for clusterName, entry := range memberClusterEntries {
+		memberClustersMap[clusterName] = entry.Cluster
 	}
 	go memberClusterHealthChecker.WatchMemberClusterHealth(ctx, zap.S(), eventChannel, reconciler.client, memberClustersMap)
 
@@ -1897,6 +1918,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) cleanOpsManagerState(ctx context.Conte
 func (r *ReconcileMongoDbMultiReplicaSet) ensureManagedCertificates(
 	ctx context.Context,
 	mrs *mdbmultiv1.MongoDBMultiCluster,
+	memberClusterEntries map[string]multicluster.Entry,
 	log *zap.SugaredLogger,
 ) workflow.Status {
 	allOpts, err := r.managedCertOptions(mrs)
@@ -1912,7 +1934,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) ensureManagedCertificates(
 		return status
 	}
 
-	if status := r.replicateManagedCABundlesInMemberClusters(ctx, mrs, log); !status.IsOK() {
+	if status := r.replicateManagedCABundlesInMemberClusters(ctx, mrs, memberClusterEntries, log); !status.IsOK() {
 		return status
 	}
 
@@ -1968,6 +1990,7 @@ func managedCABundleConfigMapNames(mrs *mdbmultiv1.MongoDBMultiCluster) []string
 func (r *ReconcileMongoDbMultiReplicaSet) replicateManagedCABundlesInMemberClusters(
 	ctx context.Context,
 	mrs *mdbmultiv1.MongoDBMultiCluster,
+	memberClusterEntries map[string]multicluster.Entry,
 	log *zap.SugaredLogger,
 ) workflow.Status {
 	failedClusterNames, err := mrs.GetFailedClusterNames()
@@ -1975,8 +1998,9 @@ func (r *ReconcileMongoDbMultiReplicaSet) replicateManagedCABundlesInMemberClust
 		return workflow.Failed(err)
 	}
 
-	targets := make([]certs.MemberClusterTarget, 0, len(r.memberClusterClientsMap))
-	for clusterName, memberClient := range r.memberClusterClientsMap {
+	memberClusterClientsMap, _ := memberClusterAndSecretClients(memberClusterEntries)
+	targets := make([]certs.MemberClusterTarget, 0, len(memberClusterClientsMap))
+	for clusterName, memberClient := range memberClusterClientsMap {
 		if stringutil.Contains(failedClusterNames, clusterName) {
 			continue
 		}
@@ -1997,9 +2021,9 @@ func (r *ReconcileMongoDbMultiReplicaSet) replicateManagedCABundlesInMemberClust
 // deleteManagedCertificateObjectsInMemberClusters removes what operator-managed certificates created
 // in every member cluster: the -pem secrets the pods mount and the copies of the CA bundles. They have
 // no owner reference, because the resource lives in another cluster, so they are removed by label.
-func (r *ReconcileMongoDbMultiReplicaSet) deleteManagedCertificateObjectsInMemberClusters(ctx context.Context, mrs mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger) error {
+func (r *ReconcileMongoDbMultiReplicaSet) deleteManagedCertificateObjectsInMemberClusters(ctx context.Context, mrs mdbmultiv1.MongoDBMultiCluster, memberClusterClientsMap map[string]kubernetesClient.Client, log *zap.SugaredLogger) error {
 	var errs error
-	for clusterName, memberClient := range r.memberClusterClientsMap {
+	for clusterName, memberClient := range memberClusterClientsMap {
 		if err := deleteManagedCertificateObjectsInCluster(ctx, memberClient, clusterName, &mrs, log); err != nil {
 			errs = errors.Join(errs, err)
 		}
@@ -2018,6 +2042,9 @@ func (r *ReconcileMongoDbMultiReplicaSet) deleteManagedResources(ctx context.Con
 			errs = errors.Join(errs, err)
 		}
 
+		memberClusterEntries := r.memberClustersProvider.Entries()
+		memberClusterClientsMap, _ := memberClusterAndSecretClients(memberClusterEntries)
+
 		if err := r.deleteManagedCertificateObjects(ctx, &mrs, log); err != nil {
 			errs = errors.Join(errs, err)
 		}
@@ -2028,7 +2055,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) deleteManagedResources(ctx context.Con
 		} else {
 			for _, item := range clusterSpecList {
 				clusterName := item.ClusterName
-				clusterClient := r.memberClusterClientsMap[clusterName]
+				clusterClient := memberClusterClientsMap[clusterName]
 				if err := r.deleteClusterResources(ctx, clusterClient, clusterName, &mrs, log); err != nil {
 					errs = errors.Join(errs, xerrors.Errorf("failed deleting dependant resources in cluster %s: %w", clusterName, err))
 				}
@@ -2036,7 +2063,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) deleteManagedResources(ctx context.Con
 		}
 
 		// After the StatefulSets are gone, because it removes the secrets their pods mount.
-		if err := r.deleteManagedCertificateObjectsInMemberClusters(ctx, mrs, log); err != nil {
+		if err := r.deleteManagedCertificateObjectsInMemberClusters(ctx, mrs, memberClusterClientsMap, log); err != nil {
 			errs = errors.Join(errs, err)
 		}
 	}
