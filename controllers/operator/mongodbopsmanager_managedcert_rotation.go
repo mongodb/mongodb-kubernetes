@@ -42,7 +42,7 @@ func (r *OpsManagerReconciler) reissueManagedCertificatesOnRotatedCA(ctx context
 	if opsManager.IsInternalAppDB() &&
 		opsManager.Spec.AppDB != nil &&
 		opsManager.Spec.AppDB.GetSecurity().IsManagedCertificateEnabled() {
-		helper, err := NewReadOnlyAppDBReconcilerHelper(ctx, opsManager, r.ReconcileCommonController, r.memberClustersMap, log)
+		helper, err := NewReadOnlyAppDBReconcilerHelper(ctx, opsManager, r.ReconcileCommonController, r.memberClustersProvider.Entries(), log)
 		owned := false
 		if err == nil {
 			owned, err = r.appDBStatefulSetReadyForManagedCertificates(ctx, opsManager, helper)
