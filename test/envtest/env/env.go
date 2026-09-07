@@ -38,6 +38,7 @@ import (
 	crwebhook "sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/pkg/webhook"
 )
 
@@ -48,7 +49,8 @@ type TestEnv struct {
 	// Config is the rest.Config for the local API server; use it to build
 	// managers or additional clients (e.g. in controller tests).
 	Config *rest.Config
-	// Client is a controller-runtime client with the mongodb.com/v1 scheme registered.
+	// Client is a controller-runtime client with the mongodb.com/v1 and
+	// operator.mongodb.com/v1 schemes registered.
 	Client client.Client
 }
 
@@ -191,6 +193,9 @@ func start(opts ...Option) (*TestEnv, error) {
 
 	scheme := kruntime.NewScheme()
 	if err := mdbv1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	if err := operatorv1.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
 	if err := corev1.AddToScheme(scheme); err != nil {
