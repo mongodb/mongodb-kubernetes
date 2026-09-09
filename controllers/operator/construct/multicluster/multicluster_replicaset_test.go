@@ -431,7 +431,7 @@ func TestMultiClusterStatefulSet_ServiceAccount(t *testing.T) {
 			construct.GetPodEnvOptions(),
 			WithServiceAccount("mck-member-database-pods"),
 		)
-		sts := MultiClusterStatefulSet(mdbm, opts)
+		sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
 		assert.Equal(t, "mck-member-database-pods", sts.Spec.Template.Spec.ServiceAccountName)
 	})
 
@@ -442,7 +442,7 @@ func TestMultiClusterStatefulSet_ServiceAccount(t *testing.T) {
 			WithMemberCount(3),
 			construct.GetPodEnvOptions(),
 		)
-		sts := MultiClusterStatefulSet(mdbm, opts)
+		sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
 		assert.Equal(t, util.MongoDBServiceAccount, sts.Spec.Template.Spec.ServiceAccountName)
 	})
 
@@ -462,7 +462,7 @@ func TestMultiClusterStatefulSet_ServiceAccount(t *testing.T) {
 			WithServiceAccount("mck-member-database-pods"),
 			WithStsOverride(&override.SpecWrapper.Spec),
 		)
-		sts := MultiClusterStatefulSet(mdbm, opts)
+		sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
 		assert.Equal(t, "user-sa", sts.Spec.Template.Spec.ServiceAccountName)
 	})
 }
