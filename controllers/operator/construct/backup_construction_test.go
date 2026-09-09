@@ -304,10 +304,10 @@ func TestBackupDaemonStatefulSet_ServiceAccount(t *testing.T) {
 		assert.Equal(t, []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets)
 	})
 
-	t.Run("member cluster uses the member-scoped service account", func(t *testing.T) {
+	t.Run("member cluster uses the fixed member-scoped service account", func(t *testing.T) {
 		t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
-		sts := buildWithMemberCluster(t, multicluster.MemberCluster{Name: "cluster-a", ResourceName: "cluster-a", Legacy: false, Replicas: 1})
-		assert.Equal(t, "mck-member-cluster-a-ops-manager", sts.Spec.Template.Spec.ServiceAccountName)
+		sts := buildWithMemberCluster(t, multicluster.MemberCluster{Name: "cluster-a", Legacy: false, Replicas: 1})
+		assert.Equal(t, "mck-member-ops-manager", sts.Spec.Template.Spec.ServiceAccountName)
 		assert.Empty(t, sts.Spec.Template.Spec.ImagePullSecrets)
 	})
 }
