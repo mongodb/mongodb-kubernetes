@@ -5,6 +5,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   name: mongodb-kubernetes-operator
   namespace: mongodb
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 rules:
   - apiGroups:
       - ''
@@ -117,6 +119,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   name: mongodb-kubernetes-operator
   namespace: mongodb
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -161,6 +165,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   name: mongodb-kubernetes-operator-pvc-resize
   namespace: mongodb
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 rules:
   - apiGroups:
       - ''
@@ -177,6 +183,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   name: mongodb-kubernetes-operator-pvc-resize-binding
   namespace: mongodb
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -192,6 +200,8 @@ kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   name: mongodb-kubernetes-operator-cluster-telemetry
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 rules:
   # Non-resource URL permissions
   - nonResourceURLs:
@@ -220,6 +230,8 @@ kind: ClusterRoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   name: mongodb-kubernetes-operator-mongodb-cluster-telemetry-binding
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -276,6 +288,8 @@ kind: ServiceAccount
 metadata:
   name: mongodb-kubernetes-appdb
   namespace: mongodb
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 ---
 # Source: mongodb-kubernetes/templates/database-roles.yaml
 apiVersion: v1
@@ -283,6 +297,8 @@ kind: ServiceAccount
 metadata:
   name: mongodb-kubernetes-database-pods
   namespace: mongodb
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 ---
 # Source: mongodb-kubernetes/templates/database-roles.yaml
 apiVersion: v1
@@ -290,6 +306,8 @@ kind: ServiceAccount
 metadata:
   name: mongodb-kubernetes-ops-manager
   namespace: mongodb
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 ---
 # Source: mongodb-kubernetes/templates/database-roles.yaml
 apiVersion: v1
@@ -304,6 +322,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   name: mongodb-kubernetes-appdb
   namespace: mongodb
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 rules:
   - apiGroups:
       - ''
@@ -341,6 +361,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 metadata:
   name: mongodb-kubernetes-appdb
   namespace: mongodb
+  annotations:
+    mongodb.com/rbac-version: "2.0.0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
