@@ -939,6 +939,7 @@ func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb
 		container.WithStartupProbe(probes.Apply(DatabaseStartupProbe(), probes.WithExecCommand([]string{staticDatabaseLivenessProbeCmd}))),
 		container.WithEnvs(logConfigurationToEnvVars(opts.AgentConfig.StartupParameters, opts.AdditionalMongodConfig)...),
 		container.WithEnvs(staticContainersEnvVars(usesProxy)...),
+		container.WithEnvs(staticGAEnvVars(mdb, opts.DefaultArchitecture)...),
 		container.WithEnvs(readinessEnvironmentVariablesToEnvVars(opts.AgentConfig.ReadinessProbe.EnvironmentVariables)...),
 		container.WithCommand(staticAgentLauncherCommand(usesProxy)),
 		container.WithVolumeMounts(volumeMounts),
@@ -1132,6 +1133,19 @@ func staticContainersEnvVars(usesProxy bool) []corev1.EnvVar {
 		value = string(architectures.StaticGA)
 	}
 	return []corev1.EnvVar{{Name: StaticContainersArchitectureEnv, Value: value}}
+}
+
+func staticGAEnvVars(mdb databaseStatefulSetSource, defaultArchitecture architectures.DefaultArchitecture) []corev1.EnvVar {
+	var envVars []corev1.EnvVar
+	if architectures.IsRunningStaticGAArchitecture(mdb.GetAnnotations(), defaultArchitecture) {
+		envVars = append(envVars, corev1.EnvVar{
+			Name: util.InfraRevisionEnv,
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.labels['controller-revision-hash']"},
+			},
+		})
+	}
+	return envVars
 }
 
 func getAuditLogEnvVar(additionalMongodConfig *mdbv1.AdditionalMongodConfig) corev1.EnvVar {
