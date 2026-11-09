@@ -1145,6 +1145,7 @@ func staticGAEnvVars(mdb databaseStatefulSetSource, defaultArchitecture architec
 			},
 		})
 	}
+
 	return envVars
 }
 
