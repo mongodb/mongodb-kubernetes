@@ -116,8 +116,6 @@ deploy_test_app() {
         "--set" "mdbStaticGAInternal=${MDB_STATIC_GA_INTERNAL:-false}"
         "--set" "mdbDefaultImageType=${MDB_DEFAULT_IMAGE_TYPE:-}"
         "--set" "mongodbProxyImage=${MDB_MONGODB_PROXY_IMAGE:-}"
-        "--set" "mdbOperatorTelemetrySendEnabled=${MDB_OPERATOR_TELEMETRY_SEND_ENABLED:-'false'}"
-        "--set" "mdbOperatorTelemetryEnabled=${MDB_OPERATOR_TELEMETRY_ENABLED:-'true'}"
         "--set" "clusterDomain=${CLUSTER_DOMAIN:-cluster.local}"
         "--set" "kindMetallbRanges.single=${KIND_METALLB_RANGE_SINGLE}"
         "--set" "kindMetallbRanges.operator=${KIND_METALLB_RANGE_OPERATOR}"
