@@ -966,7 +966,7 @@ func TestMongoDBSearchReconcile_RegistersSourceAuthSecretWatches(t *testing.T) {
 			tc.mutate(search)
 			objects := append([]client.Object{search}, tc.objects(search)...)
 			c := mock.NewEmptyFakeClientBuilder().WithObjects(objects...).Build()
-			reconciler := newMongoDBSearchReconciler(c, operatorConfig, map[string]client.Client{}, "")
+			reconciler := newMongoDBSearchReconciler(c, operatorConfig, multicluster.NewProvider(), "")
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace},
@@ -1022,7 +1022,7 @@ func TestMongoDBSearchReconcile_FailsX509SearchWhenSourceLacksX509Mode(t *testin
 			Data:       map[string][]byte{"tls.crt": []byte("cert-data"), "tls.key": []byte("key-data")},
 		},
 	).Build()
-	reconciler := newMongoDBSearchReconciler(c, operatorConfig, map[string]client.Client{}, "")
+	reconciler := newMongoDBSearchReconciler(c, operatorConfig, multicluster.NewProvider(), "")
 
 	checkSearchReconcileFailed(ctx, t, reconciler, c, search, "X509 search authentication requires an X509 auth mode")
 }
@@ -1032,7 +1032,7 @@ func TestMongoDBSearchReconcile_FailsX509SearchWhenSourceLacksX509Mode(t *testin
 // search-owner labels, so they route by name through the dependency watcher.
 func TestMemberMongoDBSearchResourceWatches_RoutesUnlabeledReferencedRotation(t *testing.T) {
 	search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
-	reconciler := newMongoDBSearchReconciler(mock.NewEmptyFakeClientBuilder().Build(), searchcontroller.OperatorSearchConfig{}, map[string]client.Client{}, "")
+	reconciler := newMongoDBSearchReconciler(mock.NewEmptyFakeClientBuilder().Build(), searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), "")
 
 	// Reconcile-time registration of the referenced user-provided objects.
 	reconciler.watch.AddWatchedResourceIfNotAdded("oidc-client-secret", search.Namespace, watch.Secret, search.NamespacedName())
