@@ -92,6 +92,8 @@ type ReconcileMongoDbMultiReplicaSet struct {
 
 	agentDebug          bool
 	agentDebugImage     string
+	mongodbProxyImage   string
+	imagePullPolicy     corev1.PullPolicy
 	defaultArchitecture architectures.DefaultArchitecture
 	defaultImageType    architectures.ImageType
 
@@ -1094,10 +1096,10 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 			WithCustomAgentURL(r.customAgentURL),
 
 			WithMongodbImage(images.GetOfficialImage(r.imageUrls, mrs.Spec.Version, mrs.GetAnnotations(), r.defaultArchitecture, r.defaultImageType)),
-
-			WithMongodbProxyImage(images.MongodbProxyImage(r.imageUrls)),
 			WithAgentDebug(r.agentDebug),
 			WithAgentDebugImage(r.agentDebugImage),
+			WithMongodbProxyImage(r.mongodbProxyImage),
+			WithImagePullPolicy(r.imagePullPolicy),
 			WithDefaultArchitecture(r.defaultArchitecture),
 		)
 
@@ -1110,6 +1112,9 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 		}
 
 		stsOptions := opts(*mrs)
+		if err := construct.ValidateStaticGADatabaseKeyfileSameUser(mrs.GetAnnotations(), r.defaultArchitecture, stsOptions.PodSpec); err != nil {
+			return workflow.Failed(err)
+		}
 		sts := mconstruct.MultiClusterStatefulSetFromOptions(*mrs, stsOptions, log)
 		if err := create.ReconcileDatabaseAgentSettings(ctx, memberClient, secretMemberClient, sts, stsOptions); err != nil {
 			return workflow.Failed(xerrors.Errorf("cannot render agent settings for cluster %s: %w", item.ClusterName, err))
@@ -1727,6 +1732,8 @@ func AddMultiReplicaSetController(
 	enableClusterMongoDBRoles,
 	agentDebug bool,
 	agentDebugImage string,
+	mongodbProxyImage string,
+	imagePullPolicy corev1.PullPolicy,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
 	requiredHealthyStreak int,
@@ -1740,6 +1747,8 @@ func AddMultiReplicaSetController(
 
 	// Create a new controller
 	reconciler := newMultiClusterReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, om.NewOpsManagerConnection, multicluster.ClustersMapToClientMap(memberClustersMap), omMetrics, certManagerReadiness)
+	reconciler.mongodbProxyImage = mongodbProxyImage
+	reconciler.imagePullPolicy = imagePullPolicy
 	c, err := controller.New(util.MongoDbMultiClusterController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: env.ReadIntOrDefault(util.MaxConcurrentReconcilesEnv, 1)}) // nolint:forbidigo
 	if err != nil {
 		return err

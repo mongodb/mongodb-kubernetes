@@ -523,13 +523,13 @@ func TestMultiReplicaSetStaticGAProxyCommand(t *testing.T) {
 					util.AgentImageUrlEnv:        "registry.example/agent",
 					util.MongodbImageEnv:         "registry.example/mongodb",
 					util.InitDatabaseImageUrlEnv: "registry.example/init",
-					util.MongodbProxyImageEnv:    "registry.example/proxy:test",
 				}
 				mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
 				mrs.Annotations = map[string]string{
 					architectures.ArchitectureAnnotation: string(architectures.Static),
 				}
 				reconciler, kubeClient, memberClients, factory := defaultMultiReplicaSetReconciler(ctx, imageURLs, "test", "test", mrs, selection.defaultArch)
+				reconciler.mongodbProxyImage = "registry.example/proxy:test"
 				factory.SetPostCreateHook(func(connection om.Connection) {
 					connection.(*om.MockedOmConnection).SetAgentVersion("12.0.30.7791-1", "")
 				})
