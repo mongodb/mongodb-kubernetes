@@ -114,6 +114,8 @@ type OpsManagerReconciler struct {
 	initOpsManagerImageVersion string
 	defaultArchitecture        architectures.DefaultArchitecture
 	defaultImageType           architectures.ImageType
+	mongodbProxyImage          string
+	imagePullPolicy            corev1.PullPolicy
 	// certManagerReadiness is decided once at startup; it gates the Certificate watch and managed
 	// certificate preparation against cert-manager CRDs and RBAC.
 	certManagerReadiness certs.CertManagerReadiness
@@ -1624,6 +1626,8 @@ func AddOpsManagerController(
 	initOpsManagerImageVersion string,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
+	mongodbProxyImage string,
+	imagePullPolicy corev1.PullPolicy,
 	allowedIssuers certs.AllowedIssuers,
 ) error {
 	// make sure cert-manager resources are registered and operator has authz to access them, before
@@ -1631,6 +1635,8 @@ func AddOpsManagerController(
 	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
 
 	reconciler := NewOpsManagerReconciler(ctx, mgr.GetClient(), multicluster.ClustersMapToClientMap(memberClustersMap), imageUrls, initDatabaseVersion, initOpsManagerImageVersion, defaultArchitecture, defaultImageType, om.NewOpsManagerConnection, &api.DefaultInitializer{}, api.NewOmAdmin)
+	reconciler.mongodbProxyImage = mongodbProxyImage
+	reconciler.imagePullPolicy = imagePullPolicy
 	reconciler.certManagerReadiness = certManagerReadiness
 	c, err := controller.New(util.MongoDbOpsManagerController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: env.ReadIntOrDefault(util.MaxConcurrentReconcilesEnv, 1)}) // nolint:forbidigo
 	if err != nil {
@@ -3077,7 +3083,13 @@ func (r *OpsManagerReconciler) OnDelete(ctx context.Context, obj any, log *zap.S
 }
 
 func (r *OpsManagerReconciler) createNewAppDBReconciler(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger) (AppDBReconciler, error) {
-	return NewAppDBReplicaSetReconciler(ctx, r.imageUrls, r.initDatabaseVersion, opsManager, r.ReconcileCommonController, r.omConnectionFactory, r.memberClustersMap, r.defaultArchitecture, r.defaultImageType, log)
+	reconciler, err := NewAppDBReplicaSetReconciler(ctx, r.imageUrls, r.initDatabaseVersion, opsManager, r.ReconcileCommonController, r.omConnectionFactory, r.memberClustersMap, r.defaultArchitecture, r.defaultImageType, log)
+	if err != nil {
+		return nil, err
+	}
+	reconciler.mongodbProxyImage = r.mongodbProxyImage
+	reconciler.imagePullPolicy = r.imagePullPolicy
+	return reconciler, nil
 }
 
 // getAnnotationsForOpsManagerResource returns all the annotations that should be applied to the resource

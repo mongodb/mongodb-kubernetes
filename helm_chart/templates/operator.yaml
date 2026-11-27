@@ -200,10 +200,9 @@ spec:
               value: {{ .Values.registry.initDatabase }}/{{ .Values.initDatabase.name }}
             - name: INIT_DATABASE_VERSION
               value: {{ $initDatabaseVersion | quote }}
-            {{- if .Values.mongodbProxy }}
-            {{- $mongodbProxyVersion := print .Values.mongodbProxy.version (.Values.build | default "") }}
+            {{- if and .Values.mongodbProxy .Values.mongodbProxy.image }}
             - name: {{ $mongodbProxyImageEnv }}
-              value: "{{ .Values.registry.mongodbProxy }}/{{ .Values.mongodbProxy.name }}:{{ $mongodbProxyVersion }}"
+              value: {{ .Values.mongodbProxy.image | quote }}
             {{- end }}
             - name: DATABASE_VERSION
               value: {{ $databaseVersion | quote }}

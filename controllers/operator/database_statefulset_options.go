@@ -1,6 +1,8 @@
 package operator
 
 import (
+	corev1 "k8s.io/api/core/v1"
+
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
@@ -165,13 +167,6 @@ func WithMongodbImage(image string) func(*construct.DatabaseStatefulSetOptions) 
 	}
 }
 
-// WithMongodbProxyImage sets the MongodbProxyImage field.
-func WithMongodbProxyImage(image string) func(*construct.DatabaseStatefulSetOptions) {
-	return func(opts *construct.DatabaseStatefulSetOptions) {
-		opts.MongodbProxyImage = image
-	}
-}
-
 // WithAgentImage sets the AgentImage field.
 func WithAgentImage(image string) func(*construct.DatabaseStatefulSetOptions) {
 	return func(opts *construct.DatabaseStatefulSetOptions) {
@@ -201,6 +196,18 @@ func WithAgentDebugImage(debugImage string) func(options *construct.DatabaseStat
 func WithDefaultArchitecture(defaultArchitecture architectures.DefaultArchitecture) func(options *construct.DatabaseStatefulSetOptions) {
 	return func(options *construct.DatabaseStatefulSetOptions) {
 		options.DefaultArchitecture = defaultArchitecture
+	}
+}
+
+func WithMongodbProxyImage(image string) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.MongodbProxyImage = image
+	}
+}
+
+func WithImagePullPolicy(policy corev1.PullPolicy) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.ImagePullPolicy = policy
 	}
 }
 
