@@ -90,6 +90,8 @@ type ReconcileMongoDbReplicaSet struct {
 
 	agentDebug          bool
 	agentDebugImage     string
+	mongodbProxyImage   string
+	imagePullPolicy     corev1.PullPolicy
 	defaultArchitecture architectures.DefaultArchitecture
 	defaultImageType    architectures.ImageType
 
@@ -851,9 +853,10 @@ func (r *ReplicaSetReconcilerHelper) buildStatefulSetOptions(conn om.Connection,
 		WithAgentImage(images.ContainerImage(reconciler.imageUrls, util.AgentImageUrlEnv, r.automationAgentVersion)),
 		WithCustomAgentURL(reconciler.customAgentURL),
 		WithMongodbImage(images.GetOfficialImage(reconciler.imageUrls, rs.Spec.Version, rs.GetAnnotations(), reconciler.defaultArchitecture, reconciler.defaultImageType)),
-		WithMongodbProxyImage(images.MongodbProxyImage(reconciler.imageUrls)),
 		WithAgentDebug(reconciler.agentDebug),
 		WithAgentDebugImage(reconciler.agentDebugImage),
+		WithMongodbProxyImage(reconciler.mongodbProxyImage),
+		WithImagePullPolicy(reconciler.imagePullPolicy),
 		WithDefaultArchitecture(reconciler.defaultArchitecture),
 		WithExternalAgentVersion(externalAgentVersion),
 		WithAgentCertPath(deploymentOptions.agentCertPath),
@@ -874,6 +877,8 @@ func AddReplicaSetController(
 	enableClusterMongoDBRoles,
 	agentDebug bool,
 	agentDebugImage string,
+	mongodbProxyImage string,
+	imagePullPolicy corev1.PullPolicy,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
 	omMetrics OMMetricsMultiplexer,
@@ -885,6 +890,8 @@ func AddReplicaSetController(
 
 	// Create a new controller
 	reconciler := newReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, om.NewOpsManagerConnection, omMetrics, certManagerReadiness)
+	reconciler.mongodbProxyImage = mongodbProxyImage
+	reconciler.imagePullPolicy = imagePullPolicy
 	c, err := controller.New(util.MongoDbReplicaSetController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: env.ReadIntOrDefault(util.MaxConcurrentReconcilesEnv, 1)}) // nolint:forbidigo
 	if err != nil {
 		return err
