@@ -1848,6 +1848,19 @@ func TestResizePVCsStorage(t *testing.T) {
 			t.Fatal("no pvc was compared while we should have at least detected and compared one")
 		}
 	}
+
+	// Later Pending passes must not update PVCs that already request the target size.
+	resourceVersions := map[string]string{}
+	for _, pvc := range pvcList.Items {
+		resourceVersions[pvc.Namespace+"/"+pvc.Name] = pvc.ResourceVersion
+	}
+	err = resizePVCsStorage(context.TODO(), fakeClient, createStatefulSet(testStsName, testStsNamespace, "30Gi", "30Gi", "20Gi"), zap.S())
+	assert.NoError(t, err)
+	pvcList = corev1.PersistentVolumeClaimList{}
+	assert.NoError(t, fakeClient.List(context.TODO(), &pvcList))
+	for _, pvc := range pvcList.Items {
+		assert.Equal(t, resourceVersions[pvc.Namespace+"/"+pvc.Name], pvc.ResourceVersion, pvc.Name)
+	}
 }
 
 // Helper function to create a StatefulSet

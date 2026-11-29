@@ -50,6 +50,7 @@ FAILURE_OTHER = "other"
 
 SEARCH_OWNER_NAME_LABEL = "mongodb.com/search-name"
 SEARCH_OWNER_NAMESPACE_LABEL = "mongodb.com/search-namespace"
+PVC_SIZE_ANNOTATION = "mongodb.com/storageSize"
 
 _CURSOR_LOST_MESSAGE_RE = re.compile(
     r"cursor id .*?(not found|was killed)|remote error from mongot|rst_stream",
@@ -1132,6 +1133,14 @@ def mongot_data_pvc_names(
 RESIZABLE_STORAGE_CLASS = "csi-hostpath-sc"
 
 
+def mongot_pod_uids(namespace: str, sts_name: str, api_client: Optional[client.ApiClient] = None) -> dict[str, str]:
+    return {
+        pod.metadata.name: pod.metadata.uid
+        for pod in client.CoreV1Api(api_client=api_client).list_namespaced_pod(namespace).items
+        if pod.metadata.name.rsplit("-", 1)[0] == sts_name
+    }
+
+
 def resizable_persistence(storage: str) -> dict:
     return {"single": {"storage": storage, "storageClass": RESIZABLE_STORAGE_CLASS}}
 
@@ -1162,6 +1171,10 @@ class MongotPVCResize:
         every pod was restarted, one at a time. Ordinals scaled away in the same edit are skipped."""
         sts = self.apps.read_namespaced_stateful_set(self.sts_name, self.namespace)
         assert sts.metadata.uid != self.sts_uid, f"{self.sts_name} was not recreated"
+        annotations = sts.spec.template.metadata.annotations or {}
+        assert PVC_SIZE_ANNOTATION in annotations, f"{self.sts_name} pod template has no {PVC_SIZE_ANNOTATION}"
+        # Any later pod template change would bump the generation and roll the pods a second time.
+        assert sts.metadata.generation == 1, f"{self.sts_name} was updated after the recreate"
         claim = next(c for c in sts.spec.volume_claim_templates if c.metadata.name == "data")
         assert parse_quantity(claim.spec.resources.requests["storage"]) == parse_quantity(storage)
 

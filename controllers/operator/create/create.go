@@ -497,6 +497,11 @@ func resizePVCsStorage(ctx context.Context, kubeClient kubernetesClient.Client, 
 		if template, _ := getMatchingPVCTemplateFromSTS(statefulSetToCreate, &existingPVC); template != nil {
 			currentSize := existingPVC.Spec.Resources.Requests[corev1.ResourceStorage]
 			targetSize := *template.Spec.Resources.Requests.Storage()
+			// Every Pending pass gets here; re-updating an already resized PVC from a stale cache
+			// risks a conflict that would fail the resize.
+			if currentSize.Cmp(targetSize) >= 0 {
+				continue
+			}
 			log.Infof("Resizing PVC %s/%s from %s to %s", existingPVC.GetNamespace(), existingPVC.GetName(), currentSize.String(), targetSize.String())
 			existingPVC.Spec.Resources.Requests[corev1.ResourceStorage] = targetSize
 			if err := kubeClient.Update(ctx, &existingPVC); err != nil {
