@@ -419,16 +419,19 @@ type EnvoyCircuitBreaker struct {
 	// MaxConnections is the maximum number of connections to the mongot cluster. Defaults to 1024.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483647
 	MaxConnections *uint32 `json:"maxConnections,omitempty"`
 	// MaxPendingRequests is the maximum number of requests waiting for a connection. Defaults to 1024.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483647
 	MaxPendingRequests *uint32 `json:"maxPendingRequests,omitempty"`
 	// MaxRequests is the maximum number of concurrent requests to the mongot cluster. Defaults to 1024.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483647
 	MaxRequests *uint32 `json:"maxRequests,omitempty"`
-	// RetryBudget limits concurrent retries to a percentage of active requests.
+	// RetryBudget limits concurrent retries to a percentage of active and pending requests.
 	// When not set, the defaults below apply.
 	// +optional
 	RetryBudget *EnvoyRetryBudget `json:"retryBudget,omitempty"`
@@ -446,6 +449,7 @@ type EnvoyRetryBudget struct {
 	// Defaults to 25% of maxRequests (at least 1).
 	// +optional
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483647
 	MinRetryConcurrency *uint32 `json:"minRetryConcurrency,omitempty"`
 }
 

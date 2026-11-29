@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	corev1 "k8s.io/api/core/v1"
@@ -183,12 +184,52 @@ func TestMongoDBSearchCELValidation(t *testing.T) {
 	}
 }
 
-// TestMongoDBSearchCELValidationSourceOIDC proves the spec.source.oidc CEL rules on a
-// real Kubernetes API server (envtest), like TestMongoDBSearchCELValidation.
 func managedLBWithCircuitBreaker(cb searchv1.EnvoyCircuitBreaker) *searchv1.LoadBalancerConfig {
 	return &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{CircuitBreaker: &cb}}
 }
 
+// TestMongoDBSearchCircuitBreakerUpperBounds submits unstructured objects: the Go uint32 fields
+// cannot hold a value above their range, and Kubernetes does not enforce the schema's int32 format.
+func TestMongoDBSearchCircuitBreakerUpperBounds(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := env.Shared(t).Client
+
+	newSearch := func(circuitBreaker map[string]any) *unstructured.Unstructured {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "mongodb.com/v1",
+			"kind":       "MongoDBSearch",
+			"spec": map[string]any{"clusters": []any{map[string]any{
+				"loadBalancer": map[string]any{"managed": map[string]any{"circuitBreaker": circuitBreaker}},
+			}}},
+		}}
+		obj.SetGenerateName("test-cb-bounds-")
+		obj.SetNamespace("default")
+		return obj
+	}
+
+	tests := map[string]map[string]any{
+		"maxConnections":      {"maxConnections": int64(2147483648)},
+		"maxPendingRequests":  {"maxPendingRequests": int64(2147483648)},
+		"maxRequests":         {"maxRequests": int64(2147483648)},
+		"minRetryConcurrency": {"retryBudget": map[string]any{"minRetryConcurrency": int64(2147483648)}},
+	}
+	for name, circuitBreaker := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := k8sClient.Create(ctx, newSearch(circuitBreaker))
+			require.Error(t, err)
+			assert.True(t, apierrors.IsInvalid(err), "expected an Invalid error, got: %v", err)
+			assert.Contains(t, err.Error(), "should be less than or equal to 2147483647")
+		})
+	}
+
+	require.NoError(t, k8sClient.Create(ctx, newSearch(map[string]any{
+		"maxConnections": int64(2147483647), "maxPendingRequests": int64(2147483647), "maxRequests": int64(2147483647),
+		"retryBudget": map[string]any{"minRetryConcurrency": int64(2147483647)},
+	})), "the maximum must be accepted")
+}
+
+// TestMongoDBSearchCELValidationSourceOIDC proves the spec.source.oidc CEL rules on a
+// real Kubernetes API server (envtest), like TestMongoDBSearchCELValidation.
 func TestMongoDBSearchCELValidationSourceOIDC(t *testing.T) {
 	ctx := context.Background()
 	k8sClient := env.Shared(t).Client

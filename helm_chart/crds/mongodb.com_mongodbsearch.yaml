@@ -145,6 +145,7 @@ spec:
                                     of connections to the mongot cluster. Defaults
                                     to 1024.
                                   format: int32
+                                  maximum: 2147483647
                                   minimum: 1
                                   type: integer
                                 maxPendingRequests:
@@ -152,6 +153,7 @@ spec:
                                     of requests waiting for a connection. Defaults
                                     to 1024.
                                   format: int32
+                                  maximum: 2147483647
                                   minimum: 1
                                   type: integer
                                 maxRequests:
@@ -159,11 +161,12 @@ spec:
                                     concurrent requests to the mongot cluster. Defaults
                                     to 1024.
                                   format: int32
+                                  maximum: 2147483647
                                   minimum: 1
                                   type: integer
                                 retryBudget:
                                   description: |-
-                                    RetryBudget limits concurrent retries to a percentage of active requests.
+                                    RetryBudget limits concurrent retries to a percentage of active and pending requests.
                                     When not set, the defaults below apply.
                                   properties:
                                     budgetPercent:
@@ -179,6 +182,7 @@ spec:
                                         MinRetryConcurrency is the number of concurrent retries always allowed, whatever the percentage gives.
                                         Defaults to 25% of maxRequests (at least 1).
                                       format: int32
+                                      maximum: 2147483647
                                       minimum: 1
                                       type: integer
                                   type: object
