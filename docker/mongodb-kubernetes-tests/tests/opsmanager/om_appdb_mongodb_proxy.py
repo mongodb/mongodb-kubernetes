@@ -13,6 +13,7 @@ The AppDB of this Ops Manager runs through the same proxy. The test waits for th
 creates the replica set.
 """
 
+import os
 from typing import Optional
 
 from kubetester import try_load
@@ -46,6 +47,8 @@ def default_operator(namespace: str, operator_installation_config: dict[str, str
     image = proxy_image()
     if image is None:
         skip("MDB_MONGODB_PROXY_IMAGE is not set")
+    if not os.environ.get("MDB_CUSTOM_AGENT_URL"):
+        skip("MDB_CUSTOM_AGENT_URL is not set")
     config = {
         **operator_installation_config,
         **proxy_helm_values(image),
