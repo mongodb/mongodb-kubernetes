@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -29,15 +31,18 @@ import (
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
+	mdbmultiv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
 	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status/pvc"
 	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
+	"github.com/mongodb/mongodb-kubernetes/controllers/om/apierror"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/backup"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/deployment"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/authentication"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/connection"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/connectionstringsecret"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
@@ -117,7 +122,7 @@ func TestReplicaSetRace(t *testing.T) {
 			Get: mock.GetFakeClientInterceptorGetFunc(omConnectionFactory, true, true),
 		}).Build()
 
-	reconciler := newReplicaSetReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil)
+	reconciler := newReplicaSetReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 	testConcurrentReconciles(ctx, t, fakeClient, reconciler, rs, rs2, rs3)
 }
@@ -442,7 +447,7 @@ func TestReplicaSetStatefulSetStatus(t *testing.T) {
 						return mock.GetFakeClientInterceptorGetFunc(omConnectionFactory, markStsAsReady, markStsAsReady)(ctx, client, key, obj, opts...)
 					},
 				})
-			reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", arch, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil)
+			reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", arch, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 			checkReconcilePending(ctx, t, reconciler, rs, "StatefulSet not ready", kubeClient, 3)
 			assert.Equal(t, "StatefulSet not ready", rs.Status.Message)
@@ -891,7 +896,7 @@ func TestFeatureControlPolicyAndTagAddedWithNewerOpsManager(t *testing.T) {
 
 	omConnectionFactory := om.NewCachedOMConnectionFactory(omConnectionFactoryFuncSettingVersion())
 	fakeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, rs)
-	reconciler := newReplicaSetReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil)
+	reconciler := newReplicaSetReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 	checkReconcileSuccessful(ctx, t, reconciler, rs, fakeClient)
 
@@ -915,7 +920,7 @@ func TestFeatureControlPolicyNoAuthNewerOpsManager(t *testing.T) {
 
 	omConnectionFactory := om.NewCachedOMConnectionFactory(omConnectionFactoryFuncSettingVersion())
 	fakeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, rs)
-	reconciler := newReplicaSetReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil)
+	reconciler := newReplicaSetReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 	checkReconcileSuccessful(ctx, t, reconciler, rs, fakeClient)
 
@@ -1310,7 +1315,7 @@ func TestReplicaSetAnnotations_NotWrittenOnFailure(t *testing.T) {
 		WithObjects(mock.GetProjectConfigMap(mock.TestProjectConfigMapName, "testProject", "testOrg")).
 		Build()
 
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, nil, nil)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, nil, nil, certs.CertManagerReadiness{})
 
 	_, err := reconciler.Reconcile(ctx, requestFromObject(rs))
 	require.NoError(t, err, "Reconcile should not return error (error captured in status)")
@@ -1571,7 +1576,7 @@ func defaultReplicaSetReconcilerWithConnectionFactory(ctx context.Context, image
 	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
 		connection.(*om.MockedOmConnection).Hostnames = calculateReplicaSetExternalHostnames(rs)
 	})
-	return newReplicaSetReconciler(ctx, kubeClient, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, false, "", arch, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil), kubeClient, omConnectionFactory
+	return newReplicaSetReconciler(ctx, kubeClient, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, false, "", arch, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{}), kubeClient, omConnectionFactory
 }
 
 func defaultReplicaSetReconciler(ctx context.Context, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, rs *mdbv1.MongoDB, arch architectures.DefaultArchitecture) (*ReconcileMongoDbReplicaSet, kubernetesClient.Client, *om.CachedOMConnectionFactory) {
@@ -2391,6 +2396,222 @@ func DefaultStatefulSetBuilder() *StatefulSetBuilder {
 	}}
 }
 
+// TestOnDelete_KeptBackupKeepsLastHost checks that a kept backup still removes
+// all hosts that Ops Manager allows, and that the rejection of a host, which
+// anchors the backup, does not block deletion.
+func TestOnDelete_KeptBackupKeepsLastHost(t *testing.T) {
+	ctx := context.Background()
+	rs := mdbv1.NewReplicaSetBuilder().
+		SetNamespace(mock.TestNamespace).
+		SetConnectionSpec(testConnectionSpec()).
+		SetBackup(mdbv1.Backup{Mode: "enabled", AutoTerminateOnDeletion: false}).
+		Build()
+	reconciler, fakeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.NonStatic)
+	uuidStr := uuid.New().String()
+	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+		mocked := connection.(*om.MockedOmConnection)
+		mocked.EnableBackup(rs.Name, backup.ReplicaSetType, uuidStr)
+		mocked.BackupConfigs[uuidStr].Status = backup.Inactive
+	})
+	checkReconcileSuccessful(ctx, t, reconciler, rs, fakeClient)
+	mockedOmConn := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+	mockedOmConn.CleanHistory()
+	mockedOmConn.RemoveHostFunc = func(_ string, remainingHosts int) error {
+		if remainingHosts == 1 {
+			return apierror.NewErrorWithCode(apierror.CannotDeleteHostBackupEnabled)
+		}
+		return nil
+	}
+
+	require.NoError(t, reconciler.OnDelete(ctx, rs, zap.S()))
+
+	mockedOmConn.CheckOperationsDidntHappen(t, reflect.ValueOf(mockedOmConn.UpdateBackupStatus))
+	hosts, err := mockedOmConn.GetHosts(ctx)
+	require.NoError(t, err)
+	assert.Len(t, hosts.Results, 1)
+}
+
+func TestReplicaSetFinalizerLifecycle(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().SetName("my-replica-set-scram").EnableAuth().
+		SetAuthModes([]mdbv1.AuthMode{"SCRAM"}).Build()
+	reconciler, fakeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.NonStatic)
+	checkReconcileSuccessful(ctx, t, reconciler, rs, fakeClient)
+	mockedOmConn := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+
+	fetched := &mdbv1.MongoDB{}
+	require.NoError(t, fakeClient.Get(ctx, rs.ObjectKey(), fetched))
+	require.Contains(t, fetched.Finalizers, util.MongoDBFinalizer)
+
+	require.NoError(t, fakeClient.Delete(ctx, fetched))
+
+	deleting := &mdbv1.MongoDB{}
+	require.NoError(t, fakeClient.Get(ctx, rs.ObjectKey(), deleting))
+	require.False(t, deleting.DeletionTimestamp.IsZero(), "the finalizer must keep the resource until cleanup finishes")
+
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: rs.ObjectKey()})
+	require.NoError(t, err)
+
+	err = fakeClient.Get(ctx, rs.ObjectKey(), &mdbv1.MongoDB{})
+	require.True(t, apiErrors.IsNotFound(err), "the resource must be gone after cleanup")
+
+	ac, err := mockedOmConn.ReadAutomationConfig(ctx)
+	require.NoError(t, err)
+	assert.False(t, ac.Auth.IsEnabled())
+	assert.Empty(t, ac.Auth.DeploymentAuthMechanisms)
+	assert.Empty(t, ac.Auth.AutoAuthMechanisms)
+	assert.Empty(t, ac.Deployment.GetProcessNames(om.ReplicaSet{}, rs.Name))
+}
+
+func TestReplicaSetFinalizerRemovedWhenNeverDeployed(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().SetName("my-replica-set-never-deployed").Build()
+	rs.Spec.Security.Authentication = nil
+	rs.Status.Members = 0
+	rs.Status.Phase = status.PhaseFailed
+	rs.Finalizers = []string{util.MongoDBFinalizer}
+
+	reconciler, fakeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.NonStatic)
+
+	require.NoError(t, fakeClient.Delete(ctx, rs))
+
+	deleting := &mdbv1.MongoDB{}
+	require.NoError(t, fakeClient.Get(ctx, rs.ObjectKey(), deleting))
+	require.False(t, deleting.DeletionTimestamp.IsZero())
+
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: rs.ObjectKey()})
+	require.NoError(t, err)
+
+	err = fakeClient.Get(ctx, rs.ObjectKey(), &mdbv1.MongoDB{})
+	require.True(t, apiErrors.IsNotFound(err), "the resource must be gone after cleanup")
+
+	require.NotNil(t, omConnectionFactory.GetConnection(), "cleanup may use a read-only Ops Manager connection")
+	mockedOmConn := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+	mockedOmConn.CheckOperationsDidntHappen(t, reflect.ValueOf(mockedOmConn.CreateProject))
+}
+
+func TestReplicaSetFinalizerCleansUpWhenAuthEnabledAndNoMembers(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().SetName("my-replica-set-auth-no-members").EnableAuth().
+		SetAuthModes([]mdbv1.AuthMode{"SCRAM"}).Build()
+	rs.Status.Members = 0
+	rs.Status.Phase = status.PhaseFailed
+	rs.Finalizers = []string{util.MongoDBFinalizer}
+
+	reconciler, fakeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.NonStatic)
+	require.NoError(t, fakeClient.Delete(ctx, rs))
+
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: rs.ObjectKey()})
+	require.NoError(t, err)
+	require.NotNil(t, omConnectionFactory.GetConnection(), "authentication cleanup must prepare an Ops Manager connection")
+
+	err = fakeClient.Get(ctx, rs.ObjectKey(), &mdbv1.MongoDB{})
+	require.True(t, apiErrors.IsNotFound(err), "the resource must be gone after cleanup")
+}
+
+func TestReplicaSetFinalizerKeptWhenCleanupFails(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().SetName("my-replica-set-scram").EnableAuth().
+		SetAuthModes([]mdbv1.AuthMode{"SCRAM"}).Build()
+	reconciler, fakeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.NonStatic)
+	checkReconcileSuccessful(ctx, t, reconciler, rs, fakeClient)
+	mockedOmConn := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+
+	fetched := &mdbv1.MongoDB{}
+	require.NoError(t, fakeClient.Get(ctx, rs.ObjectKey(), fetched))
+	require.NoError(t, fakeClient.Delete(ctx, fetched))
+
+	mockedOmConn.ReadUpdateDeploymentError = fmt.Errorf("injected deployment update failure")
+
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: rs.ObjectKey()})
+	require.Error(t, err)
+
+	stuck := &mdbv1.MongoDB{}
+	require.NoError(t, fakeClient.Get(ctx, rs.ObjectKey(), stuck))
+	assert.Contains(t, stuck.Finalizers, util.MongoDBFinalizer, "the finalizer must stay until cleanup succeeds")
+	assert.False(t, stuck.DeletionTimestamp.IsZero())
+}
+
+func TestEnsureFinalizerPatchesOnlyMetadata(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().SetName("my-replica-set-zero-members").Build()
+	rs.Spec.Members = 0
+	rs.Finalizers = []string{"other.example.com/finalizer"}
+
+	fakeClient := mock.NewEmptyFakeClientBuilder().WithObjects(rs).Build()
+	var patchData []byte
+	intercepted := kubernetesClient.NewClient(interceptor.NewClient(fakeClient, interceptor.Funcs{
+		Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			data, err := patch.Data(obj)
+			if err != nil {
+				return err
+			}
+			patchData = data
+			return cl.Patch(ctx, obj, patch, opts...)
+		},
+	}))
+	reconciler := &ReconcileCommonController{client: intercepted}
+
+	rs.AddWarningIfNotExists(status.Warning("reconcile warning"))
+	require.NoError(t, reconciler.ensureFinalizer(ctx, rs, util.MongoDBFinalizer, zap.S()))
+	assert.Contains(t, rs.Status.Warnings, status.Warning("reconcile warning"))
+
+	var patch map[string]any
+	require.NoError(t, json.Unmarshal(patchData, &patch))
+	assert.Contains(t, patch, "metadata")
+	assert.NotContains(t, patch, "spec", "the finalizer write must not replace the spec")
+	assert.NotContains(t, patch, "status", "the finalizer write must not persist in-memory warnings")
+	metadata, ok := patch["metadata"].(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, metadata, "resourceVersion", "the finalizer patch must use an optimistic lock")
+
+	fetched := &mdbv1.MongoDB{}
+	require.NoError(t, fakeClient.Get(ctx, rs.ObjectKey(), fetched))
+	assert.Equal(t, fetched.ResourceVersion, rs.ResourceVersion)
+	assert.Contains(t, fetched.Finalizers, util.MongoDBFinalizer)
+	assert.Contains(t, fetched.Finalizers, "other.example.com/finalizer", "the patch must not drop another finalizer")
+}
+
+type noOpDeleter struct{}
+
+func (noOpDeleter) OnDelete(context.Context, runtime.Object, *zap.SugaredLogger) error {
+	return nil
+}
+
+func TestFinalizeKeepsFinalizerWhenPatchFails(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().SetName("my-replica-set").Build()
+	rs.Finalizers = []string{util.MongoDBFinalizer}
+
+	fakeClient := mock.NewEmptyFakeClientBuilder().WithObjects(rs).Build()
+	require.NoError(t, fakeClient.Delete(ctx, rs))
+
+	patchAttempts := 0
+	intercepted := kubernetesClient.NewClient(interceptor.NewClient(fakeClient, interceptor.Funcs{
+		Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			patchAttempts++
+			return fmt.Errorf("injected finalizer removal failure")
+		},
+	}))
+	reconciler := &ReconcileCommonController{client: intercepted}
+
+	_, err := reconciler.finalize(ctx, rs, util.MongoDBFinalizer, noOpDeleter{}, zap.S())
+	require.Error(t, err)
+	require.Equal(t, 1, patchAttempts)
+
+	stuck := &mdbv1.MongoDB{}
+	require.NoError(t, fakeClient.Get(ctx, rs.ObjectKey(), stuck))
+	assert.Contains(t, stuck.Finalizers, util.MongoDBFinalizer, "the finalizer must survive a failed removal update")
+	assert.False(t, stuck.DeletionTimestamp.IsZero())
+
+	plain := &ReconcileCommonController{client: kubernetesClient.NewClient(fakeClient)}
+	_, err = plain.finalize(ctx, stuck, util.MongoDBFinalizer, noOpDeleter{}, zap.S())
+	require.NoError(t, err)
+
+	err = fakeClient.Get(ctx, rs.ObjectKey(), &mdbv1.MongoDB{})
+	require.True(t, apiErrors.IsNotFound(err), "the retry must remove the finalizer and delete the resource")
+}
+
 func (b *StatefulSetBuilder) SetName(name string) *StatefulSetBuilder {
 	b.sts.Name = name
 	return b
@@ -2576,7 +2797,7 @@ func TestReplicaSetBuildStatefulSetOptionsCarriesOwnerLabels(t *testing.T) {
 	require.NoError(t, err)
 
 	helper := &ReplicaSetReconcilerHelper{resource: mdb, reconciler: reconciler, log: zap.S()}
-	opts := helper.buildStatefulSetOptions(ctx, conn, projectConfig, deploymentOptionsRS{})(*mdb)
+	opts := helper.buildStatefulSetOptions(conn, projectConfig, deploymentOptionsRS{})(*mdb)
 
 	assert.Equal(t, mdb.GetOwnerLabels(), opts.StsLabels, "buildStatefulSetOptions must carry the CR's owner labels in StsLabels")
 }
@@ -2710,6 +2931,57 @@ func TestValidateAppDBForwardMigration(t *testing.T) {
 	}
 }
 
+func TestAppDBManagedForwardMigrationValidation(t *testing.T) {
+	testManagedAppDBForwardMigrationValidation(t, false)
+}
+
+func TestAppDBManagedForwardMigrationValidationMultiCluster(t *testing.T) {
+	testManagedAppDBForwardMigrationValidation(t, true)
+}
+
+func testManagedAppDBForwardMigrationValidation(t *testing.T, multi bool) {
+	t.Helper()
+	for _, tt := range []struct {
+		name, mountedCA string
+		members         int
+		managed, wantOK bool
+	}{
+		{name: "matching managed configuration", mountedCA: "example-db-managed-server-ca-bundle", members: 3, managed: true, wantOK: true},
+		{name: "different CA", mountedCA: "different-ca", members: 3, managed: true},
+		{name: "member change", mountedCA: "example-db-managed-server-ca-bundle", members: 5, managed: true},
+		{name: "TLS disabled", mountedCA: "example-db-managed-server-ca-bundle", members: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			mdb := DefaultReplicaSetBuilder().SetName("example-db").SetRole(mdbv1.RoleAppDB).SetMembers(tt.members).Build()
+			mdb.Spec.Security = &mdbv1.Security{}
+			if tt.managed {
+				mdb.Spec.Security.ManagedCertificate = &mdbv1.ManagedCertificate{}
+			}
+			sts := DefaultStatefulSetBuilder().SetName("example-db").SetReplicas(3).
+				SetAnnotations(map[string]string{util.AppDBMigrationReadyAnnotation: "true"}).
+				SetVolumes([]corev1.Volume{
+					{Name: util.SecretVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "example-db-managed-cert-pem"}}},
+					{Name: tls.ConfigMapVolumeCAName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: tt.mountedCA}}}},
+				}).Build()
+			before := sts.DeepCopy()
+			reconciler, c, _ := defaultReplicaSetReconciler(ctx, nil, "", "", mdb, architectures.NonStatic)
+			require.NoError(t, c.CreateSecret(ctx, secret.Builder().SetName("example-db-managed-cert-pem").SetNamespace(mdb.Namespace).SetField("active", "pem").Build()))
+			var result workflow.Status
+			if multi {
+				mrs := &mdbmultiv1.MongoDBMultiCluster{ObjectMeta: mdb.ObjectMeta}
+				mrs.Spec.DbCommonSpec = mdb.Spec.DbCommonSpec
+				result = (&ReconcileMongoDbMultiReplicaSet{}).validateAppDBForwardMigration(ctx, mrs, mdbv1.ClusterSpecItem{Members: tt.members}, sts, reconciler.SecretClient, zap.S())
+			} else {
+				helper := &ReplicaSetReconcilerHelper{resource: mdb, reconciler: reconciler, log: zap.S()}
+				result = helper.validateAppDBForwardMigration(ctx, mdb, sts)
+			}
+			assert.Equal(t, tt.wantOK, result.IsOK(), statusMessage(result))
+			assert.Equal(t, before, &sts, "validation must not mutate the StatefulSet")
+		})
+	}
+}
+
 func TestEnsureAppDBRoleSecrets_ClaimedByCR(t *testing.T) {
 	// forward migration: the secrets pre-exist (created by internal AppDB, ownerRefs stripped by
 	// detach); the CR must claim them so its eventual deletion (fallback path) GCs them together
@@ -2781,6 +3053,82 @@ func TestReconcile_ReleasedAppDBRoleCRDoesNotReclaimSecrets(t *testing.T) {
 		assert.Equal(t, types.UID("om-uid-1111"), s.OwnerReferences[0].UID,
 			"secret %s must stay OM-owned while the CR is released", name)
 	}
+}
+
+func TestReplicaSetMissingInputsDoesNotAddFinalizer(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().SetName("missing-inputs").Build()
+	fakeClient := mock.NewEmptyFakeClientBuilder().WithObjects(rs).Build()
+	omFactory := om.NewCachedOMConnectionFactory(om.NewEmptyMockedOmConnection)
+	reconciler := newReplicaSetReconciler(ctx, fakeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
+
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: rs.ObjectKey()})
+	require.NoError(t, err)
+
+	fetched := &mdbv1.MongoDB{}
+	require.NoError(t, fakeClient.Get(ctx, rs.ObjectKey(), fetched))
+	require.NotContains(t, fetched.Finalizers, util.MongoDBFinalizer)
+}
+
+func TestReplicaSetFinalizerCleansUpPartialDeployment(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().SetName("partial-deployment").Build()
+	reconciler, fakeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.NonStatic)
+	checkReconcileSuccessful(ctx, t, reconciler, rs, fakeClient)
+	mockedOmConn := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+	mockedOmConn.CleanHistory()
+
+	fetched := &mdbv1.MongoDB{}
+	require.NoError(t, fakeClient.Get(ctx, rs.ObjectKey(), fetched))
+	fetched.Status.Members = 0
+	fetched.Status.Phase = status.PhaseFailed
+	fetched.Spec.Security.Authentication = nil
+	require.NoError(t, fakeClient.Update(ctx, fetched))
+	require.NoError(t, fakeClient.Delete(ctx, fetched))
+
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: rs.ObjectKey()})
+	require.NoError(t, err)
+
+	err = fakeClient.Get(ctx, rs.ObjectKey(), &mdbv1.MongoDB{})
+	require.True(t, apiErrors.IsNotFound(err), "the resource must be gone after cleanup")
+
+	deployment, err := mockedOmConn.ReadDeployment(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, deployment.GetProcessNames(om.ReplicaSet{}, rs.Name), "the partial deployment must be removed")
+}
+
+func TestReplicaSetFinalizerReleasesFinalizerWhenInputsMissing(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().SetName("missing-inputs").Build()
+	rs.Finalizers = []string{util.MongoDBFinalizer}
+	fakeClient := mock.NewEmptyFakeClientBuilder().WithObjects(rs).Build()
+	omFactory := om.NewCachedOMConnectionFactory(om.NewEmptyMockedOmConnection)
+	reconciler := newReplicaSetReconciler(ctx, fakeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
+
+	require.NoError(t, fakeClient.Delete(ctx, rs))
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: rs.ObjectKey()})
+	require.NoError(t, err)
+
+	err = fakeClient.Get(ctx, rs.ObjectKey(), &mdbv1.MongoDB{})
+	require.True(t, apiErrors.IsNotFound(err), "the resource must be gone when cleanup inputs are missing")
+}
+
+func TestFinalizerExistsBeforeOpsManagerConnection(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().SetName("finalizer-before-om").Build()
+	reconciler, fakeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.NonStatic)
+
+	var sawFinalizer bool
+	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+		fetched := &mdbv1.MongoDB{}
+		if err := fakeClient.Get(ctx, rs.ObjectKey(), fetched); err != nil {
+			return
+		}
+		sawFinalizer = sawFinalizer || slices.Contains(fetched.Finalizers, util.MongoDBFinalizer)
+	})
+
+	checkReconcileSuccessful(ctx, t, reconciler, rs, fakeClient)
+	assert.True(t, sawFinalizer, "the finalizer must be stored before the first Ops Manager connection")
 }
 
 // TestLookupCorrespondingSearchResource_AuthGate pins the database-controller gate: a search
