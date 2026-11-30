@@ -3,14 +3,6 @@
 # Ensure path filtering only applies to PR patches, not merge queue or mainline.
 disable_merge_queue_path_filtering: true
 
-# Never schedule any build for commits/PRs that only touch these files.
-ignore:
-  - "**/*.md"
-  - ".gitignore"
-  - "**/OWNERS"
-  - ".github/**"
-  - "!changelog/**"
-
 # 2h timeout for all the tasks
 exec_timeout_secs: 7200
 
@@ -24,7 +16,7 @@ include:
 
 variables:
   # NOTE: This is a denylist to prevent missing changes that shoudl trigger e2e.
-  # If you add a new non-production folder/file type, add it to this ignore list
+  # If you add a new non-production folder/file type, add it to this denylist
   # to save CI costs and increase PR reliability by skipping unnecesary E2E runs.
   - &production_code_paths
     paths:

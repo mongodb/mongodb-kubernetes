@@ -150,19 +150,14 @@ To test a different build, point `OPS_MANAGER_DEV_TARBALL_KEY` at the commit key
 
 ## E2E Test Path Filtering on PRs
 
-Evergreen uses two levels of file-based filtering on PRs:
+E2e builds are filtered by changed files through the variant-level `paths:` on the `production_code_paths` anchor in
+`.evergreen.yml`: e2e variants use a denylist (`**` minus `ci/**` and the release config) so they skip CI-only changes
+but run for everything else. PR e2e runs are additionally gated by `evergreen:*` labels (see "PR Labels"); without a
+label only the always-on checks run: unit tests, pre-commit, and the OCP version drift check.
 
-- **Project-level `ignore:`** (top of `.evergreen.yml`): files that never trigger any build (e.g. `*.md`, `.github/**`,
-  `changelog/**`). Add entries here for files that are purely non-functional.
-- **Variant-level `paths:`** (`production_code_paths` anchor in `.evergreen.yml`): controls which variants run. E2e
-  variants use a denylist (`**` minus `ci/**` and the release config) so they skip CI-only changes but run for
-  everything else.
-
-If your PR only touches ignored files, Evergreen sends a synthetic green status with no builds. If it touches
-non-ignored files that don't match the e2e `paths:`, static/lint variants still run but e2e is skipped.
-
-To add a new file type that should never trigger any build, add it to `ignore:` in `.evergreen.yml`. To make it skip e2e
-but still run lint/static, add a negation to `production_code_paths` instead.
+There is no project-level `ignore:` list. Every commit and PR triggers at least the always-on checks, so a green
+status always means CI ran. To make a file type skip e2e but still run lint/static, add a negation to
+`production_code_paths`.
 
 ## PR Labels
 
