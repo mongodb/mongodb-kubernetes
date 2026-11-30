@@ -650,12 +650,11 @@ spec:
                           type: object
                         internalConnectivity:
                           description: |-
-                            InternalConnectivity customizes this member cluster's per-pod internal Services. On the
-                            MongoDB kind it is merged on top of the top-level spec.internalConnectivity and the
-                            per-component (spec.shard/configSrv/mongos) values (per annotation key, the most specific
-                            entry wins) and is honoured by the multi-cluster sharded topology. On the
-                            MongoDBMultiCluster kind there are no top-level or component values to merge with: the
-                            annotations are applied as-is to this cluster's per-pod internal Services.
+                            InternalConnectivity customizes this member cluster's per-pod internal Services. The
+                            per-member-cluster entries are merged on top of the top-level spec.internalConnectivity
+                            (and, on the MongoDB kind, the per-component spec.shard/configSrv/mongos) values (per
+                            annotation key, the most specific entry wins). It is honoured by the MongoDB kind's
+                            multi-cluster sharded topology and by the MongoDBMultiCluster kind.
                           properties:
                             annotations:
                               additionalProperties:
@@ -983,10 +982,10 @@ spec:
               internalConnectivity:
                 description: |-
                   InternalConnectivity customizes the multi-cluster per-pod internal Services
-                  ("<pod>-svc") the operator creates for this MongoDB resource. Per-component (spec.shard,
+                  ("<pod>-svc") the operator creates for this resource. Per-component (spec.shard,
                   spec.configSrv, spec.mongos) and per-member-cluster (clusterSpecList[]) entries are merged
-                  on top of this one; more specific entries win on annotation key conflicts. It has no effect
-                  on single-cluster deployments.
+                  on top of this one; more specific entries win on annotation key conflicts. On the MongoDB
+                  kind it has no effect on single-cluster deployments.
                 properties:
                   annotations:
                     additionalProperties:
@@ -1266,12 +1265,11 @@ spec:
                           type: object
                         internalConnectivity:
                           description: |-
-                            InternalConnectivity customizes this member cluster's per-pod internal Services. On the
-                            MongoDB kind it is merged on top of the top-level spec.internalConnectivity and the
-                            per-component (spec.shard/configSrv/mongos) values (per annotation key, the most specific
-                            entry wins) and is honoured by the multi-cluster sharded topology. On the
-                            MongoDBMultiCluster kind there are no top-level or component values to merge with: the
-                            annotations are applied as-is to this cluster's per-pod internal Services.
+                            InternalConnectivity customizes this member cluster's per-pod internal Services. The
+                            per-member-cluster entries are merged on top of the top-level spec.internalConnectivity
+                            (and, on the MongoDB kind, the per-component spec.shard/configSrv/mongos) values (per
+                            annotation key, the most specific entry wins). It is honoured by the MongoDB kind's
+                            multi-cluster sharded topology and by the MongoDBMultiCluster kind.
                           properties:
                             annotations:
                               additionalProperties:
@@ -2491,12 +2489,11 @@ spec:
                           type: object
                         internalConnectivity:
                           description: |-
-                            InternalConnectivity customizes this member cluster's per-pod internal Services. On the
-                            MongoDB kind it is merged on top of the top-level spec.internalConnectivity and the
-                            per-component (spec.shard/configSrv/mongos) values (per annotation key, the most specific
-                            entry wins) and is honoured by the multi-cluster sharded topology. On the
-                            MongoDBMultiCluster kind there are no top-level or component values to merge with: the
-                            annotations are applied as-is to this cluster's per-pod internal Services.
+                            InternalConnectivity customizes this member cluster's per-pod internal Services. The
+                            per-member-cluster entries are merged on top of the top-level spec.internalConnectivity
+                            (and, on the MongoDB kind, the per-component spec.shard/configSrv/mongos) values (per
+                            annotation key, the most specific entry wins). It is honoured by the MongoDB kind's
+                            multi-cluster sharded topology and by the MongoDBMultiCluster kind.
                           properties:
                             annotations:
                               additionalProperties:

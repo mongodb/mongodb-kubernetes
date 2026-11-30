@@ -23,6 +23,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster/failedcluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	intp "github.com/mongodb/mongodb-kubernetes/pkg/util/int"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 )
 
 func init() {
@@ -635,6 +636,17 @@ func (m *MongoDBMultiSpec) GetExternalAccessConfigurationForMemberCluster(cluste
 	}
 
 	return m.ExternalAccessConfiguration
+}
+
+// EffectiveInternalConnectivityAnnotations returns the internal connectivity annotations in force
+// for one member cluster: top-level spec.internalConnectivity.annotations merged with the
+// clusterSpecList item's annotations (per key, the item wins). Returns nil when none are set.
+func (m *MongoDBMultiSpec) EffectiveInternalConnectivityAnnotations(clusterName string) map[string]string {
+	annotations := m.GetInternalConnectivityAnnotations()
+	if cfg := m.ClusterSpecList.GetInternalConnectivityConfigurationForMemberCluster(clusterName); cfg != nil {
+		annotations = merge.StringToStringMap(annotations, cfg.Annotations)
+	}
+	return annotations
 }
 
 func (m *MongoDBMultiSpec) GetExternalDomainForMemberCluster(clusterName string) *string {

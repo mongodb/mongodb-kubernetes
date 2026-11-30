@@ -1558,16 +1558,17 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileServices(ctx context.Context,
 	return nil
 }
 
-// applyInternalConnectivityAnnotationsToService merges the per-cluster internalConnectivity
-// annotations (clusterSpecList[].internalConnectivity.annotations) onto a per-pod internal
-// service and substitutes per-pod placeholders. MongoDBMultiClusterSpec has no top-level or
-// component internalConnectivity, so there is nothing to merge with.
+// applyInternalConnectivityAnnotationsToService merges the effective internalConnectivity
+// annotations (top-level spec.internalConnectivity.annotations merged with the clusterSpecList
+// item's annotations, per key the item wins) onto a per-pod internal service and substitutes
+// per-pod placeholders.
 func applyInternalConnectivityAnnotationsToService(svc *corev1.Service, clusterSpecItem mdb.ClusterSpecItem, mrs *mdbmultiv1.MongoDBMultiCluster, podNum int) error {
-	if clusterSpecItem.InternalConnectivity == nil || len(clusterSpecItem.InternalConnectivity.Annotations) == 0 {
+	annotations := mrs.Spec.EffectiveInternalConnectivityAnnotations(clusterSpecItem.ClusterName)
+	if len(annotations) == 0 {
 		return nil
 	}
 
-	svc.Annotations = merge.StringToStringMap(svc.Annotations, clusterSpecItem.InternalConnectivity.Annotations)
+	svc.Annotations = merge.StringToStringMap(svc.Annotations, annotations)
 	// Internal per-pod services exist only when no externalDomain is set, so externalDomain is nil here.
 	placeholderReplacer := create.GetMultiClusterMongoDBPlaceholderReplacer(mrs.Name, mrs.Name, mrs.Namespace, clusterSpecItem.ClusterName, mrs.ClusterNum(clusterSpecItem.ClusterName), nil, mrs.Spec.ClusterDomain, podNum)
 	if processedAnnotations, replacedFlag, err := placeholderReplacer.ProcessMap(svc.Annotations); err != nil {

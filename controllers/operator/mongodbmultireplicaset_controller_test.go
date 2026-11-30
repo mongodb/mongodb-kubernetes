@@ -867,11 +867,11 @@ func TestServiceCreation_WithPlaceholders(t *testing.T) {
 	}
 }
 
-// TestServiceCreation_InternalConnectivityAnnotations covers clusterSpecList[].internalConnectivity.annotations
-// on the per-pod internal services: annotations land only on the owning cluster's services, with
-// per-pod placeholder substitution; clusters without internalConnectivity get no annotations.
-// It also pins that external services are unaffected and that annotations applied by other tools
-// survive a reconcile (service.Merge keeps existing keys).
+// TestServiceCreation_InternalConnectivityAnnotations covers spec.internalConnectivity.annotations
+// on the per-pod internal services: the top-level value lands on every cluster's services, merged
+// per key with clusterSpecList[].internalConnectivity.annotations (the item wins on conflicts),
+// with per-pod placeholder substitution. It also pins that external services are unaffected and
+// that annotations applied by other tools survive a reconcile (service.Merge keeps existing keys).
 func TestServiceCreation_InternalConnectivityAnnotations(t *testing.T) {
 	ctx := context.Background()
 	// External access without an external domain: both external and internal per-pod services are created.
@@ -884,10 +884,15 @@ func TestServiceCreation_InternalConnectivityAnnotations(t *testing.T) {
 				},
 			}, nil).
 		Build()
+	mrs.Spec.InternalConnectivity = &mdb.InternalConnectivityConfiguration{Annotations: map[string]string{
+		"top":      "level",
+		"conflict": "top",
+	}}
 	mrs.Spec.ClusterSpecList[0].InternalConnectivity = &mdb.InternalConnectivityConfiguration{Annotations: map[string]string{
-		"team":    "database",
-		"pod":     "{podName}",
-		"cluster": "{clusterName}",
+		"team":     "database",
+		"pod":      "{podName}",
+		"cluster":  "{clusterName}",
+		"conflict": "item",
 	}}
 	annotatedItem := mrs.Spec.ClusterSpecList[0]
 
@@ -901,9 +906,11 @@ func TestServiceCreation_InternalConnectivityAnnotations(t *testing.T) {
 		err := memberClusterMap[annotatedItem.ClusterName].Get(ctx, kube.ObjectKey(mrs.Namespace, serviceName), &svc)
 		require.NoError(t, err)
 		expectedAnnotations := map[string]string{
-			"team":    "database",
-			"pod":     fmt.Sprintf("%s-%d-%d", mrs.Name, clusterNum, podNum),
-			"cluster": annotatedItem.ClusterName,
+			"top":      "level",
+			"team":     "database",
+			"pod":      fmt.Sprintf("%s-%d-%d", mrs.Name, clusterNum, podNum),
+			"cluster":  annotatedItem.ClusterName,
+			"conflict": "item",
 		}
 		assert.Equal(t, expectedAnnotations, svc.Annotations)
 
@@ -915,14 +922,14 @@ func TestServiceCreation_InternalConnectivityAnnotations(t *testing.T) {
 		assert.Equal(t, map[string]string{"external": "annotation"}, externalSvc.Annotations)
 	}
 
-	// Clusters without internalConnectivity get no annotations on their internal services.
+	// Clusters whose clusterSpecList entry has no internalConnectivity get only the top-level annotations.
 	for _, item := range mrs.Spec.ClusterSpecList[1:] {
 		for podNum := 0; podNum < item.Members; podNum++ {
 			svc := corev1.Service{}
 			serviceName := fmt.Sprintf("%s-%d-%d-svc", mrs.Name, mrs.ClusterNum(item.ClusterName), podNum)
 			err := memberClusterMap[item.ClusterName].Get(ctx, kube.ObjectKey(mrs.Namespace, serviceName), &svc)
 			require.NoError(t, err)
-			assert.Empty(t, svc.Annotations)
+			assert.Equal(t, map[string]string{"top": "level", "conflict": "top"}, svc.Annotations)
 		}
 	}
 
@@ -937,9 +944,11 @@ func TestServiceCreation_InternalConnectivityAnnotations(t *testing.T) {
 
 	require.NoError(t, memberClusterMap[annotatedItem.ClusterName].Get(ctx, podServiceKey, &podService))
 	assert.Equal(t, map[string]string{
+		"top":        "level",
 		"team":       "database",
 		"pod":        fmt.Sprintf("%s-%d-0", mrs.Name, clusterNum),
 		"cluster":    annotatedItem.ClusterName,
+		"conflict":   "item",
 		"other-tool": "kept",
 	}, podService.Annotations)
 }
