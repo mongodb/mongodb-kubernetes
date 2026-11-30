@@ -112,4 +112,3 @@ PY
     [ "${status}" -eq 0 ]
     [ "$(cat "${CAPTURE_FILE}")" = $'-f\n/etc/mongodb-agent/automation-agent.conf\n-overrideLocalHost=' ]
 }
-
