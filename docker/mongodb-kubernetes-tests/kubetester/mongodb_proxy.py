@@ -12,20 +12,6 @@ PROXY_ADDRESS = f"unix://{PROXY_SOCKET}"
 AGENT_CONTAINER = "mongodb-agent"
 DATABASE_CONTAINER = "mongodb-enterprise-database"
 
-# static-ga runs the Agent binary from the Agent container image. The version mapping names a released Agent, which
-# does not support -mongodProxyAddress, so the static-ga proxy tests select an Agent built from the mms-automation
-# branch that adds it. The tag belongs to the e2e configuration, not to the operator.
-STATIC_GA_AGENT_IMAGE = "268558157000.dkr.ecr.us-east-1.amazonaws.com/dev/mongodb-agent:kube530-review-fixes"
-
-
-def static_ga_agent_containers() -> list[dict]:
-    """The pod template container entry that selects STATIC_GA_AGENT_IMAGE for the Agent.
-
-    A merge keeps every field the operator sets and replaces only the image, and the override also makes the
-    operator skip the version lookup for the Agent image.
-    """
-    return [{"name": AGENT_CONTAINER, "image": STATIC_GA_AGENT_IMAGE}]
-
 
 def proxy_image() -> Optional[str]:
     return os.environ.get("MDB_MONGODB_PROXY_IMAGE") or None
