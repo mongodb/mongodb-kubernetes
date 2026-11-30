@@ -396,8 +396,6 @@ tasks:
 
   - name: e2e_replica_set_mongodb_proxy
     depends_on:
-      - name: build_agent_images_ubi
-        variant: init_test_run
       - name: build_mongodb_proxy_image
         variant: init_test_run
     commands:
@@ -405,8 +403,6 @@ tasks:
 
   - name: e2e_om_appdb_mongodb_proxy
     depends_on:
-      - name: build_agent_images_ubi
-        variant: init_test_run
       - name: build_mongodb_proxy_image
         variant: init_test_run
     commands:
