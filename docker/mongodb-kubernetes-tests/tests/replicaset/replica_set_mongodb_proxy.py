@@ -1,14 +1,11 @@
 """
 A replica set whose members run mongod through the mongodb-proxy in a container of its own.
 
-Prerequisites, none of which the default e2e environment provides:
+Prerequisites that the default local environment does not provide:
   * Kubernetes 1.36 or newer (the proxy and the init-database images are mounted as OCI image volumes).
   * MDB_MONGODB_PROXY_IMAGE: the full reference of a mongodb-proxy image the cluster can pull,
     for example the result of `make mongodb-proxy-image` pushed to a registry.
-  * An Agent image that supports -mongodProxyAddress. The test selects the branch Agent image in the pod
-    template of the resource, see kubetester.mongodb_proxy.STATIC_GA_AGENT_IMAGE.
-
-The test is skipped when MDB_MONGODB_PROXY_IMAGE is not set.
+  * MDB_CUSTOM_AGENT_URL: an Agent archive that supports -mongodProxyAddress, passed by the e2e parameter.
 """
 
 import json
@@ -37,7 +34,6 @@ from kubetester.mongodb_proxy import (
     read_processes,
     restart_counts,
     run_operator_in_cluster,
-    static_ga_agent_containers,
     wait_for_new_mongod,
     wait_until,
 )
@@ -75,10 +71,6 @@ def replica_set(namespace: str, custom_mdb_version: str) -> MongoDB:
     resource["spec"]["security"] = {"authentication": {"enabled": False}}
     # The proxy only exists in the static-ga architecture, whatever the default of the test run is.
     resource["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = "static-ga"
-    # The released Agent does not support -mongodProxyAddress, so run the branch Agent image.
-    resource["spec"].setdefault("podSpec", {}).setdefault("podTemplate", {}).setdefault("spec", {})[
-        "containers"
-    ] = static_ga_agent_containers()
     try_load(resource)
     return resource
 
