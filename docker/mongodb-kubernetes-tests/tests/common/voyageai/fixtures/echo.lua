@@ -1,3 +1,11 @@
+--[[
+  This is an Envoy Lua filter that fakes the Voyage model server health endpoint
+  and responds with an echo of the request for other paths.
+  The Voyage e2e tests (specifically the Router ones) use this to stub the Voyage model server
+  so we can test the operator behavior without needing an environent capable of running the actual models.
+]]
+
+
 function envoy_on_request(handle)
   local request = handle:headers()
   local path = request:get(":path") or ""
