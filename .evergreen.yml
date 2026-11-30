@@ -61,6 +61,8 @@ variables:
         variant: init_test_run
       - name: build_test_image
         variant: init_test_run
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: publish_helm_chart
         variant: init_test_run
 
