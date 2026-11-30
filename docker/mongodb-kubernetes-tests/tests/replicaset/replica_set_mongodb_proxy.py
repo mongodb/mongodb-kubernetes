@@ -529,7 +529,7 @@ def test_agent_runs_an_ephemeral_mongod_to_build_an_index(replica_set: MongoDB, 
     # publishes at the same time is refused (AUTOMATION_CONFIG_CONCURRENT_MODIFICATION), so the entry goes away now.
     put_index_configs(om, [])
 
-    started = {pod: ephemeral_starts(pod, namespace)[before[pod]:] for pod in pods}
+    started = {pod: ephemeral_starts(pod, namespace)[before[pod] :] for pod in pods}
     assert any(started.values()), f"no member got a start request with the role ephemeral: {started}"
     for pod in pods:
         for event in started[pod]:
