@@ -1803,7 +1803,7 @@ buildvariants:
   - name: e2e_voyage_kind
     display_name: e2e_voyage_kind
     tags: [ "staging", "e2e_voyage_test_suite", "e2e_test_suite" ]
-    <<: [ *production_code_paths, *voyage_dependency ]
+    <<: *voyage_dependency
     run_on:
       - ubuntu2404-medium
     tasks:
