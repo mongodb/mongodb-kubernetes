@@ -347,11 +347,41 @@ processors:
     logs:
       log_record:
         - body["metadata"]["deletionTimestamp"] != nil
+  # Import the collector's own /etc/resolv.conf so we can look up the cluster domain suffix from the search domains.
+  attributes/pod_resolver:
+    actions:
+      - key: resolv.conf
+        action: upsert
+        # Inline substitution preserves the file as text, even for an empty or comments-only file.
+        value: "\n${file:/etc/resolv.conf}"
   transform/extract_mongot_restarts:
     log_statements:
       - context: log
         statements:
         - set(attributes["k8s.pod.name"], body["metadata"]["name"])
+
+        # Extract the search domains from the resolv.conf file to determine the cluster domain suffix
+        # and compute the pod's FQDN for the "host.name" attribute needed by Ops Manager.
+        {{- $dnsLabel := "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?" }}
+        # Multiple search/domain directives can override each other. Don't choose between them.
+        - set(cache["search"], ExtractPatterns(attributes["resolv.conf"], "(?m)^[ \\t]*search[ \\t]+(?P<list>[^#;\\r\\n]+?)(?:[ \\t]+[#;][^\\r\\n]*)?\\r?$")["list"])
+          where not IsMatch(attributes["resolv.conf"], "(?ms)^[ \\t]*(search|domain)\\b.*?^[ \\t]*(search|domain)\\b")
+        - delete_key(attributes, "resolv.conf")
+        - set(cache["search"], ToLowerCase(Trim(cache["search"]))) where cache["search"] != nil
+        - replace_pattern(cache["search"], "\\.?[ \\t]+|\\.$", "\n") where cache["search"] != nil
+        - set(cache["domain"], ExtractPatterns(cache["search"], "(?m)^${env:MONGOT_NAMESPACE}\\.svc\\.(?P<domain>{{ $dnsLabel }}(\\.{{ $dnsLabel }})*)$")["domain"]) where cache["search"] != nil
+        # Require the matching svc entry and reject any conflicting Kubernetes suffix left over.
+        - set(cache["confirmed"], ContainsValue(Split(cache["search"], "\n"), Concat(["svc", cache["domain"]], "."))) where cache["domain"] != nil
+        - replace_pattern(cache["search"], Concat(["(?m)^(${env:MONGOT_NAMESPACE}\\.)?svc\\.\\Q", cache["domain"], "\\E$"], ""), "") where cache["confirmed"] == true
+        - set(cache["fqdn"], Concat([body["spec"]["hostname"], body["spec"]["subdomain"], body["metadata"]["namespace"], "svc", cache["domain"]], "."))
+          where cache["confirmed"] == true and not IsMatch(cache["search"], "(?m)^(${env:MONGOT_NAMESPACE}\\.)?svc\\.")
+          and body["spec"]["hostname"] == body["metadata"]["name"]
+          and body["metadata"]["namespace"] == "${env:MONGOT_NAMESPACE}"
+          and body["spec"]["hostnameOverride"] == nil
+          and IsMatch(body["spec"]["hostname"], "^{{ $dnsLabel }}$")
+          and IsMatch(body["spec"]["subdomain"], "^{{ $dnsLabel }}$")
+        - set(attributes["mongodb.opsmanager.host.name"], cache["fqdn"]) where cache["fqdn"] != nil and Len(cache["fqdn"]) <= 253
+
         {{ if gt (len .ShardNames) 0 }}
         - set(attributes["mongodb.opsmanager.shard.name"], body["metadata"]["labels"]["shard"])
         {{ end }}
@@ -359,6 +389,7 @@ processors:
   groupbyattrs/pod:
     keys:
       - k8s.pod.name
+      - mongodb.opsmanager.host.name
       - mongodb.opsmanager.shard.name
   transform/host_id:
     metric_statements:
@@ -419,6 +450,7 @@ service:
       processors:
         - memory_limiter
         - filter/drop_terminating_pods
+        - attributes/pod_resolver
         - transform/extract_mongot_restarts
         - groupbyattrs/pod
       exporters:
