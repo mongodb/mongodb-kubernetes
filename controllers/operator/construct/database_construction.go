@@ -700,7 +700,7 @@ func buildDatabaseStatefulSetConfigurationFunction(mdb databaseStatefulSetSource
 
 	// Static-ga replica sets are only ever replaced pod by pod by the operator; the zero value leaves the default.
 	var updateStrategyType appsv1.StatefulSetUpdateStrategyType
-	if architectures.IsRunningStaticGAArchitecture(mdb.GetAnnotations(), opts.DefaultArchitecture) && opts.StsType == ReplicaSet {
+	if usesInfraRevisionHandshake(mdb, opts) {
 		updateStrategyType = appsv1.OnDeleteStatefulSetStrategyType
 	}
 
@@ -946,7 +946,7 @@ func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb
 		container.WithStartupProbe(probes.Apply(DatabaseStartupProbe(), probes.WithExecCommand([]string{staticDatabaseLivenessProbeCmd}))),
 		container.WithEnvs(logConfigurationToEnvVars(opts.AgentConfig.StartupParameters, opts.AdditionalMongodConfig)...),
 		container.WithEnvs(staticContainersEnvVars(usesProxy)...),
-		container.WithEnvs(staticGAEnvVars(mdb, opts.DefaultArchitecture)...),
+		container.WithEnvs(infraRevisionEnvVars(usesInfraRevisionHandshake(mdb, opts))...),
 		container.WithEnvs(readinessEnvironmentVariablesToEnvVars(opts.AgentConfig.ReadinessProbe.EnvironmentVariables)...),
 		container.WithCommand(staticAgentLauncherCommand(usesProxy)),
 		container.WithVolumeMounts(volumeMounts),
@@ -1095,6 +1095,33 @@ func sharedDatabaseConfiguration(opts DatabaseStatefulSetOptions, mdb databaseSt
 	)
 }
 
+// usesInfraRevisionHandshake reports whether the agent replaces this StatefulSet's pods through the
+// infra-revision handshake: only static-ga replica sets, which the operator replaces pod by pod after
+// the agent parks.
+func usesInfraRevisionHandshake(mdb databaseStatefulSetSource, opts DatabaseStatefulSetOptions) bool {
+	return architectures.IsRunningStaticGAArchitecture(mdb.GetAnnotations(), opts.DefaultArchitecture) &&
+		opts.StsType == ReplicaSet
+}
+
+const infraRevisionFieldPath = "metadata.labels['controller-revision-hash']"
+
+// HasAgentInfraRevisionEnv reports whether the agent container gets its infra revision from the controller
+// revision hash label.
+func HasAgentInfraRevisionEnv(sts appsv1.StatefulSet) bool {
+	for _, c := range sts.Spec.Template.Spec.Containers {
+		if c.Name != util.AgentContainerName {
+			continue
+		}
+		for _, e := range c.Env {
+			if e.Name == util.InfraRevisionEnv {
+				return e.ValueFrom != nil && e.ValueFrom.FieldRef != nil &&
+					e.ValueFrom.FieldRef.FieldPath == infraRevisionFieldPath
+			}
+		}
+	}
+	return false
+}
+
 // readinessEnvironmentVariablesToEnvVars returns the environment variables to bet set in the readinessProbe container
 func readinessEnvironmentVariablesToEnvVars(parameters mdbv1.EnvironmentVariables) []corev1.EnvVar {
 	var finalParameters []corev1.EnvVar
@@ -1142,13 +1169,13 @@ func staticContainersEnvVars(usesProxy bool) []corev1.EnvVar {
 	return []corev1.EnvVar{{Name: StaticContainersArchitectureEnv, Value: value}}
 }
 
-func staticGAEnvVars(mdb databaseStatefulSetSource, defaultArchitecture architectures.DefaultArchitecture) []corev1.EnvVar {
+func infraRevisionEnvVars(withInfraRevisionEnv bool) []corev1.EnvVar {
 	var envVars []corev1.EnvVar
-	if architectures.IsRunningStaticGAArchitecture(mdb.GetAnnotations(), defaultArchitecture) {
+	if withInfraRevisionEnv {
 		envVars = append(envVars, corev1.EnvVar{
 			Name: util.InfraRevisionEnv,
 			ValueFrom: &corev1.EnvVarSource{
-				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.labels['controller-revision-hash']"},
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: infraRevisionFieldPath},
 			},
 		})
 	}

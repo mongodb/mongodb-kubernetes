@@ -1017,6 +1017,154 @@ func TestDatabaseStatefulSet_UpdateStrategy(t *testing.T) {
 	}
 }
 
+func TestDatabaseStatefulSet_InfraRevisionEnvByDeploymentType(t *testing.T) {
+	staticGAAnnotations := map[string]string{architectures.ArchitectureAnnotation: string(architectures.StaticGA)}
+	infraRevisionEnv := corev1.EnvVar{
+		Name: util.InfraRevisionEnv,
+		ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.labels['controller-revision-hash']"},
+		},
+	}
+
+	newReplicaSet := func() mdbv1.MongoDB {
+		return *mdbv1.NewReplicaSetBuilder().SetAnnotations(staticGAAnnotations).Build()
+	}
+
+	sharded := mdbv1.NewDefaultShardedClusterBuilder().SetAnnotations(staticGAAnnotations).Build()
+	// single-cluster StatefulSet construction looks up the member cluster in each tier's ClusterSpecList,
+	// which the reconciler normally populates during defaulting.
+	for _, componentSpec := range []*mdbv1.ShardedClusterComponentSpec{sharded.Spec.ConfigSrvSpec, sharded.Spec.MongosSpec, sharded.Spec.ShardSpec} {
+		componentSpec.ClusterSpecList = mdbv1.ClusterSpecList{
+			{ClusterName: multicluster.LegacyCentralClusterName, Members: 3},
+		}
+	}
+
+	tests := []struct {
+		name                      string
+		mdb                       mdbv1.MongoDB
+		stsOptFunc                func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions
+		expectedInfraRevisionEnvs []corev1.EnvVar
+	}{
+		{
+			name:                      "static-ga via annotation replica set",
+			mdb:                       newReplicaSet(),
+			stsOptFunc:                ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)),
+			expectedInfraRevisionEnvs: []corev1.EnvVar{infraRevisionEnv},
+		},
+		{
+			name:                      "static-ga via operator default replica set",
+			mdb:                       *mdbv1.NewReplicaSetBuilder().Build(),
+			stsOptFunc:                ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.StaticGA)),
+			expectedInfraRevisionEnvs: []corev1.EnvVar{infraRevisionEnv},
+		},
+		{
+			name:       "static-ga standalone",
+			mdb:        *mdbv1.NewStandaloneBuilder().SetAnnotations(staticGAAnnotations).Build(),
+			stsOptFunc: StandaloneOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)),
+		},
+		{
+			name:       "static-ga config server",
+			mdb:        *sharded,
+			stsOptFunc: ConfigServerOptions(sharded.Spec.ConfigSrvSpec, multicluster.LegacyCentralClusterName, GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)),
+		},
+		{
+			name:       "static-ga mongos",
+			mdb:        *sharded,
+			stsOptFunc: MongosOptions(sharded.Spec.MongosSpec, multicluster.LegacyCentralClusterName, GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)),
+		},
+		{
+			name:       "static-ga shard",
+			mdb:        *sharded,
+			stsOptFunc: ShardOptions(0, sharded.Spec.ShardSpec, multicluster.LegacyCentralClusterName, GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)),
+		},
+		{
+			name: "static-ga multi-cluster replica set",
+			mdb:  newReplicaSet(),
+			stsOptFunc: ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic), func(options *DatabaseStatefulSetOptions) {
+				options.StsType = MultiReplicaSet
+			}),
+		},
+		{
+			name:       "static replica set",
+			mdb:        *mdbv1.NewReplicaSetBuilder().SetAnnotations(map[string]string{architectures.ArchitectureAnnotation: string(architectures.Static)}).Build(),
+			stsOptFunc: ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)),
+		},
+		{
+			name:       "non-static replica set",
+			mdb:        *mdbv1.NewReplicaSetBuilder().Build(),
+			stsOptFunc: ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sts := DatabaseStatefulSet(tt.mdb, tt.stsOptFunc, zap.S())
+
+			var agentInfraRevisionEnvs []corev1.EnvVar
+			for _, c := range sts.Spec.Template.Spec.Containers {
+				infraRevisionEnvs := envVarsNamed(c.Env, util.InfraRevisionEnv)
+				if c.Name == util.AgentContainerName {
+					agentInfraRevisionEnvs = infraRevisionEnvs
+					continue
+				}
+				assert.Empty(t, infraRevisionEnvs, "container %q must not get %s", c.Name, util.InfraRevisionEnv)
+			}
+			assert.ElementsMatch(t, tt.expectedInfraRevisionEnvs, agentInfraRevisionEnvs)
+		})
+	}
+}
+
+func TestHasAgentInfraRevisionEnv(t *testing.T) {
+	newStatefulSet := func(containers ...corev1.Container) appsv1.StatefulSet {
+		return appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: containers}}}}
+	}
+	fieldRefEnv := func(name, fieldPath string) corev1.EnvVar {
+		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: fieldPath}}}
+	}
+	agentContainer := func(envVars ...corev1.EnvVar) corev1.Container {
+		return corev1.Container{Name: util.AgentContainerName, Env: envVars}
+	}
+	const controllerRevisionPath = "metadata.labels['controller-revision-hash']"
+
+	tests := []struct {
+		name            string
+		sts             appsv1.StatefulSet
+		expectedPresent bool
+	}{
+		{
+			name:            "agent with the controller revision fieldRef",
+			sts:             newStatefulSet(agentContainer(fieldRefEnv(util.InfraRevisionEnv, controllerRevisionPath))),
+			expectedPresent: true,
+		},
+		{
+			name: "agent without the env",
+			sts:  newStatefulSet(agentContainer()),
+		},
+		{
+			name: "agent with a literal value",
+			sts:  newStatefulSet(agentContainer(corev1.EnvVar{Name: util.InfraRevisionEnv, Value: "rev"})),
+		},
+		{
+			name: "agent with a different field path",
+			sts:  newStatefulSet(agentContainer(fieldRefEnv(util.InfraRevisionEnv, "metadata.name"))),
+		},
+		{
+			name: "env on a non-agent container",
+			sts:  newStatefulSet(corev1.Container{Name: util.DatabaseContainerName, Env: []corev1.EnvVar{fieldRefEnv(util.InfraRevisionEnv, controllerRevisionPath)}}),
+		},
+		{
+			name: "agent container absent",
+			sts:  newStatefulSet(),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expectedPresent, HasAgentInfraRevisionEnv(tt.sts))
+		})
+	}
+}
+
 func envVarsNamed(envVars []corev1.EnvVar, name string) []corev1.EnvVar {
 	return slices.DeleteFunc(slices.Clone(envVars), func(envVar corev1.EnvVar) bool {
 		return envVar.Name != name
