@@ -3557,3 +3557,62 @@ func TestLookupCorrespondingSearchResource_AuthGate(t *testing.T) {
 		assert.NotNil(t, lookup(t, newSource(mdbv1.AuthMode("SCRAM-SHA-256")), newSearch(false)))
 	})
 }
+
+func TestValidateStaticGAStatefulSet(t *testing.T) {
+	newStatefulSet := func(strategy appsv1.StatefulSetUpdateStrategyType, env []corev1.EnvVar) appsv1.StatefulSet {
+		return appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{
+			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: strategy},
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+				{Name: util.AgentContainerName, Env: env},
+			}}},
+		}}
+	}
+
+	expectedError := fmt.Sprintf("static-ga replica set requires update strategy OnDelete and the agent env %s",
+		util.InfraRevisionEnv)
+	infraRevisionEnv := []corev1.EnvVar{{
+		Name: util.InfraRevisionEnv,
+		ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.labels['controller-revision-hash']"},
+		},
+	}}
+
+	tests := []struct {
+		name          string
+		sts           appsv1.StatefulSet
+		expectedError string
+	}{
+		{
+			name: "OnDelete with the infra revision fieldRef env",
+			sts:  newStatefulSet(appsv1.OnDeleteStatefulSetStrategyType, infraRevisionEnv),
+		},
+		{
+			name:          "OnDelete without the env",
+			sts:           newStatefulSet(appsv1.OnDeleteStatefulSetStrategyType, nil),
+			expectedError: expectedError,
+		},
+		{
+			name:          "RollingUpdate with the env",
+			sts:           newStatefulSet(appsv1.RollingUpdateStatefulSetStrategyType, infraRevisionEnv),
+			expectedError: expectedError,
+		},
+		{
+			name: "OnDelete with a literal revision env",
+			sts: newStatefulSet(appsv1.OnDeleteStatefulSetStrategyType, []corev1.EnvVar{
+				{Name: util.InfraRevisionEnv, Value: "rev"},
+			}),
+			expectedError: expectedError,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateStaticGAStatefulSet(tt.sts)
+			if tt.expectedError == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tt.expectedError)
+		})
+	}
+}

@@ -787,6 +787,13 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 	rsConfig := r.buildStatefulSetOptions(conn, projectConfig, deploymentOptions)(*rs)
 	sts := construct.DatabaseStatefulSetFromOptions(*rs, rsConfig, log)
 
+	// A user StatefulSetSpec or pod template override is merged after construction and can silently bypass the handshake.
+	if architectures.IsRunningStaticGAArchitecture(rs.Annotations, reconciler.defaultArchitecture) {
+		if err := validateStaticGAStatefulSet(sts); err != nil {
+			return workflow.Failed(err)
+		}
+	}
+
 	// Handle PVC resize if needed
 	if workflowStatus := r.handlePVCResize(ctx, &sts); !workflowStatus.IsOK() {
 		return workflowStatus
@@ -818,6 +825,15 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 
 	log.Info("Updated StatefulSet for replica set")
 	return workflow.OK()
+}
+
+// validateStaticGAStatefulSet rejects a static-ga replica set StatefulSet whose agent would not take
+// part in the operator's pod-by-pod replacement handshake.
+func validateStaticGAStatefulSet(sts appsv1.StatefulSet) error {
+	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && construct.HasAgentInfraRevisionEnv(sts) {
+		return nil
+	}
+	return xerrors.Errorf("static-ga replica set requires update strategy OnDelete and the agent env %s", util.InfraRevisionEnv)
 }
 
 // publishDesiredInfraRevision publishes the StatefulSet revision that the agents should converge to.
