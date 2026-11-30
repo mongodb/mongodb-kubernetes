@@ -867,6 +867,103 @@ func TestServiceCreation_WithPlaceholders(t *testing.T) {
 	}
 }
 
+// TestServiceCreation_InternalConnectivityAnnotations covers clusterSpecList[].internalConnectivity.annotations
+// on the per-pod internal services: annotations land only on the owning cluster's services, with
+// per-pod placeholder substitution; clusters without internalConnectivity get no annotations.
+// It also pins that external services are unaffected and that annotations applied by other tools
+// survive a reconcile (service.Merge keeps existing keys).
+func TestServiceCreation_InternalConnectivityAnnotations(t *testing.T) {
+	ctx := context.Background()
+	// External access without an external domain: both external and internal per-pod services are created.
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().
+		SetClusterSpecList(clusters).
+		SetExternalAccess(
+			mdb.ExternalAccessConfiguration{
+				ExternalService: mdb.ExternalServiceConfiguration{
+					Annotations: map[string]string{"external": "annotation"},
+				},
+			}, nil).
+		Build()
+	mrs.Spec.ClusterSpecList[0].InternalConnectivity = &mdb.InternalConnectivityConfiguration{Annotations: map[string]string{
+		"team":    "database",
+		"pod":     "{podName}",
+		"cluster": "{clusterName}",
+	}}
+	annotatedItem := mrs.Spec.ClusterSpecList[0]
+
+	reconciler, client, memberClusterMap, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
+
+	clusterNum := mrs.ClusterNum(annotatedItem.ClusterName)
+	for podNum := 0; podNum < annotatedItem.Members; podNum++ {
+		svc := corev1.Service{}
+		serviceName := fmt.Sprintf("%s-%d-%d-svc", mrs.Name, clusterNum, podNum)
+		err := memberClusterMap[annotatedItem.ClusterName].Get(ctx, kube.ObjectKey(mrs.Namespace, serviceName), &svc)
+		require.NoError(t, err)
+		expectedAnnotations := map[string]string{
+			"team":    "database",
+			"pod":     fmt.Sprintf("%s-%d-%d", mrs.Name, clusterNum, podNum),
+			"cluster": annotatedItem.ClusterName,
+		}
+		assert.Equal(t, expectedAnnotations, svc.Annotations)
+
+		// The internal annotations must not leak onto the external service of the same pod.
+		externalSvc := corev1.Service{}
+		externalServiceName := fmt.Sprintf("%s-%d-%d-svc-external", mrs.Name, clusterNum, podNum)
+		err = memberClusterMap[annotatedItem.ClusterName].Get(ctx, kube.ObjectKey(mrs.Namespace, externalServiceName), &externalSvc)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"external": "annotation"}, externalSvc.Annotations)
+	}
+
+	// Clusters without internalConnectivity get no annotations on their internal services.
+	for _, item := range mrs.Spec.ClusterSpecList[1:] {
+		for podNum := 0; podNum < item.Members; podNum++ {
+			svc := corev1.Service{}
+			serviceName := fmt.Sprintf("%s-%d-%d-svc", mrs.Name, mrs.ClusterNum(item.ClusterName), podNum)
+			err := memberClusterMap[item.ClusterName].Get(ctx, kube.ObjectKey(mrs.Namespace, serviceName), &svc)
+			require.NoError(t, err)
+			assert.Empty(t, svc.Annotations)
+		}
+	}
+
+	// Annotations applied by other tools survive a reconcile: service.Merge keeps existing keys.
+	podServiceKey := kube.ObjectKey(mrs.Namespace, fmt.Sprintf("%s-%d-0-svc", mrs.Name, clusterNum))
+	podService := corev1.Service{}
+	require.NoError(t, memberClusterMap[annotatedItem.ClusterName].Get(ctx, podServiceKey, &podService))
+	podService.Annotations["other-tool"] = "kept"
+	require.NoError(t, memberClusterMap[annotatedItem.ClusterName].Update(ctx, &podService))
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
+
+	require.NoError(t, memberClusterMap[annotatedItem.ClusterName].Get(ctx, podServiceKey, &podService))
+	assert.Equal(t, map[string]string{
+		"team":       "database",
+		"pod":        fmt.Sprintf("%s-%d-0", mrs.Name, clusterNum),
+		"cluster":    annotatedItem.ClusterName,
+		"other-tool": "kept",
+	}, podService.Annotations)
+}
+
+// TestServiceCreation_InternalConnectivityAnnotationsUnknownPlaceholderFails pins down that an
+// unresolvable placeholder (e.g. a typo) in a cluster's internalConnectivity annotations fails
+// the reconcile loudly instead of being silently dropped.
+func TestServiceCreation_InternalConnectivityAnnotationsUnknownPlaceholderFails(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().
+		SetClusterSpecList(clusters).
+		Build()
+	mrs.Spec.ClusterSpecList[0].InternalConnectivity = &mdb.InternalConnectivityConfiguration{Annotations: map[string]string{
+		"typo": "{unknown}",
+	}}
+
+	reconciler, client, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	_, err := reconciler.Reconcile(ctx, requestFromObject(mrs))
+	require.NoError(t, err)
+	require.NoError(t, client.Get(ctx, kube.ObjectKeyFromApiObject(mrs), mrs))
+	assert.Equal(t, status.PhaseFailed, mrs.Status.Phase)
+	assert.Contains(t, mrs.Status.Message, "to process annotations in internal service")
+}
+
 func TestServiceCreation_WithoutDuplicates(t *testing.T) {
 	ctx := context.Background()
 	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().

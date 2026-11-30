@@ -363,10 +363,12 @@ type ClusterSpecItem struct {
 	// ExternalAccessConfiguration provides external access configuration for Multi-Cluster.
 	// +optional
 	ExternalAccessConfiguration *ExternalAccessConfiguration `json:"externalAccess,omitempty"`
-	// InternalConnectivity customizes this member cluster's per-pod internal Services. It is merged
-	// on top of the top-level spec.internalConnectivity and the per-component (spec.shard/configSrv/mongos)
-	// values (per annotation key, the most specific entry wins). It is only honoured by the MongoDB
-	// kind's multi-cluster sharded topology.
+	// InternalConnectivity customizes this member cluster's per-pod internal Services. On the
+	// MongoDB kind it is merged on top of the top-level spec.internalConnectivity and the
+	// per-component (spec.shard/configSrv/mongos) values (per annotation key, the most specific
+	// entry wins) and is honoured by the multi-cluster sharded topology. On the
+	// MongoDBMultiCluster kind there are no top-level or component values to merge with: the
+	// annotations are applied as-is to this cluster's per-pod internal Services.
 	// +optional
 	InternalConnectivity *InternalConnectivityConfiguration `json:"internalConnectivity,omitempty"`
 	// Amount of members for this MongoDB Replica Set
