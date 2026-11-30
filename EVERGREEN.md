@@ -148,17 +148,6 @@ The two tasks need the Evergreen project expansions `ea_license_secret_role_arn`
 To test a different build, point `OPS_MANAGER_DEV_TARBALL_KEY` at the commit keyed object
 `ea/<branch>/<revision>/mongodb-mms-<version>-ea-dev.tar.gz` of that build.
 
-## E2E Test Path Filtering on PRs
-
-E2e builds are filtered by changed files through the variant-level `paths:` on the `production_code_paths` anchor in
-`.evergreen.yml`: e2e variants use a denylist (`**` minus `ci/**` and the release config) so they skip CI-only changes
-but run for everything else. PR e2e runs are additionally gated by `evergreen:*` labels (see "PR Labels"); without a
-label only the always-on checks run: unit tests, pre-commit, and the OCP version drift check.
-
-There is no project-level `ignore:` list. Every commit and PR triggers at least the always-on checks, so a green
-status always means CI ran. To make a file type skip e2e but still run lint/static, add a negation to
-`production_code_paths`.
-
 ## PR Labels
 
 Automatic PR checks are gated by GitHub PR labels via `required_labels` on the `github_pr_aliases` entries
