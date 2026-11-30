@@ -9,6 +9,7 @@ Prerequisites that the default local environment does not provide:
 """
 
 import json
+import os
 import re
 import time
 from typing import Optional
@@ -48,6 +49,8 @@ def operator_with_proxy(namespace: str, operator_installation_config: dict[str, 
     image = proxy_image()
     if image is None:
         skip("MDB_MONGODB_PROXY_IMAGE is not set")
+    if not os.environ.get("MDB_CUSTOM_AGENT_URL"):
+        skip("MDB_CUSTOM_AGENT_URL is not set")
     config = {
         **operator_installation_config,
         **proxy_helm_values(image),
@@ -491,6 +494,8 @@ def test_agent_runs_an_ephemeral_mongod_to_build_an_index(replica_set: MongoDB, 
         uri,
     )
 
+    before = {pod: len(ephemeral_starts(pod, namespace)) for pod in pods}
+
     om = replica_set.get_om_tester()
     put_index_configs(
         om,
@@ -524,7 +529,7 @@ def test_agent_runs_an_ephemeral_mongod_to_build_an_index(replica_set: MongoDB, 
     # publishes at the same time is refused (AUTOMATION_CONFIG_CONCURRENT_MODIFICATION), so the entry goes away now.
     put_index_configs(om, [])
 
-    started = {pod: ephemeral_starts(pod, namespace) for pod in pods}
+    started = {pod: ephemeral_starts(pod, namespace)[before[pod]:] for pod in pods}
     assert any(started.values()), f"no member got a start request with the role ephemeral: {started}"
     for pod in pods:
         for event in started[pod]:
