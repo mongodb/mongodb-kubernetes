@@ -23,7 +23,6 @@ docker_cleanup 2>&1| prepend "docker_cleanup"
 docker_create_kind_network
 docker_run_local_registry "kind-registry" "5000"
 
-# One login for the node image pulls of the parallel cluster creations below.
 ecr_login_for_kind_node_image 2>&1 | prepend "ecr_login"
 
 # To future maintainers: whenever modifying this bit, make sure you also update coredns.yaml

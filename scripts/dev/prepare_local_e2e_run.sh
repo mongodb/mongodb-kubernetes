@@ -85,9 +85,7 @@ test -f "docker/mongodb-kubernetes-tests/.test_identifiers" && rm "docker/mongod
 # when DEPLOY_OPERATOR=true, but they're required even for local operator runs).
 # Add Helm ownership metadata so that when Helm runs (in this script or in pytest)
 # it can adopt these resources instead of failing with "invalid ownership metadata".
-# The release must be the one that Helm installs later: the e2e fixtures name it
-# mongodb-kubernetes-operator for a single-cluster run and mongodb-kubernetes-operator-multi-cluster
-# for a multi-cluster one (MULTI_CLUSTER_OPERATOR_NAME in tests/constants.py).
+# The release must match the one Helm installs later; the multi-cluster e2e fixtures add a "-multi-cluster" suffix.
 operator_release="mongodb-kubernetes-operator"
 # shellcheck disable=SC2154
 if [[ "${KUBE_ENVIRONMENT_NAME}" == "multi" ]]; then
@@ -113,7 +111,7 @@ done
     fi
 
     # shellcheck disable=SC2128
-  helm upgrade --install mongodb-kubernetes-operator helm_chart --set "$(echo "${helm_values}" | tr ' ' ',')"
+  helm upgrade --install "${operator_release}" helm_chart --set "$(echo "${helm_values}" | tr ' ' ',')"
   fi
 ) 2>&1 | prepend "deploy operator"
 

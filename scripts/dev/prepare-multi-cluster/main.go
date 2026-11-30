@@ -83,9 +83,7 @@ func main() {
 	}
 
 	// Phase 2: Ensure namespaces + label istio-injection (parallel per member cluster)
-	// The label is applied in every mode, like prepare_namespace in scripts/funcs/multicluster.
-	// Tests that run without a mesh set it to "disabled" themselves (see multi_cluster_tls_no_mesh.py).
-	// Only the STRICT PeerAuthentication depends on mTLS.
+	// Label in every mode, matching prepare_namespace; no-mesh tests override it to "disabled".
 	fmt.Println("Phase 2: Ensuring namespaces")
 	ensureNamespace(ctx, clients[cfg.centralCluster], cfg.centralCluster, cfg.namespace, cfg.taskID, collectErrorFor(cfg.centralCluster))
 	runParallel(cfg.memberClusters, func(cluster string) {

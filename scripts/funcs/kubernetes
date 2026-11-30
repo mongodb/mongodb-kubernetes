@@ -277,16 +277,8 @@ delete_kind_network() {
   docker network rm kind
 }
 
-# Log docker in to the ECR registry that hosts the kind node image.
-#
-# The node image is pulled from an ECR mirror (kubernetes-versions.json), and the
-# recreate scripts rely on a docker login done earlier. A host without that login
-# or with an expired token, such as a fresh EVG spawn host, fails at the pull. The
-# login uses the AWS credentials of the sourced context. It does nothing for an
-# image that is not on ECR or is already cached locally. A failed login only warns:
-# the pull itself reports the real error if the image is missing. An Evergreen task
-# has logged in with configure_docker_auth, so there it returns at once; only a task
-# has EVR_TASK_ID, a spawn host does not.
+# A host without a valid ECR login (e.g. a fresh spawn host) cannot pull the kind node image.
+# Evergreen tasks (EVR_TASK_ID set) are already logged in by configure_docker_auth.
 ecr_login_for_kind_node_image() {
   local kind_node_image ecr_registry ecr_region
   if [[ -n "${EVR_TASK_ID:-}" ]]; then
@@ -303,8 +295,7 @@ ecr_login_for_kind_node_image() {
     return 0
   fi
   echo "Logging in to ECR registry ${ecr_registry} (region ${ecr_region}) for kind node image"
-  # The private context template sets the AWS keys to "undefined" for SSO users. Drop
-  # them as configure_container_auth.sh does, or aws would send them instead of the profile.
+  # SSO users get AWS keys set to "undefined", which aws would use instead of the profile.
   if ! (
     [[ "${AWS_ACCESS_KEY_ID:-undefined}" != "undefined" ]] || unset AWS_ACCESS_KEY_ID
     [[ "${AWS_SECRET_ACCESS_KEY:-undefined}" != "undefined" ]] || unset AWS_SECRET_ACCESS_KEY

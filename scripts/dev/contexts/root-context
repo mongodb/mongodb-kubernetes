@@ -92,7 +92,7 @@ else
 fi
 export KUBECONFIG
 
-# The Evergreen hosts install Go here; a Linux container or laptop may not.
+# Only Evergreen hosts have Go under /opt/golang.
 if [[ "$(uname)" == "Linux" ]]; then
   go_root_dir=/opt/golang/go1.26
   if [[ -d ${go_root_dir} ]]; then

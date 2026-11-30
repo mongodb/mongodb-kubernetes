@@ -11,7 +11,7 @@ test "${MDB_BASH_DEBUG:-0}" -eq 1 && set -x
 
 source scripts/dev/set_env_context.sh
 
-# A slow or unreachable Cloud QA must not make prepare-local-e2e wait forever.
+# Bound each call so an unreachable OM cannot hang prepare-local-e2e.
 om_curl() {
   curl --max-time 30 --retry 2 --retry-delay 2 --show-error "$@"
 }
