@@ -98,6 +98,9 @@ functions:
     params:
       working_dir: src/github.com/mongodb/mongodb-kubernetes
       <<: *e2e_include_expansions_in_env
+      # The setup task resolves AGENT_VERSION from this URL, so the operator image
+      # matches the archive the build used. Remove this when the released Agent
+      # supports -mongodProxyAddress and the tests can use it.
       env:
         MDB_CUSTOM_AGENT_URL: ${mdb_custom_agent_url}
       add_to_path:
