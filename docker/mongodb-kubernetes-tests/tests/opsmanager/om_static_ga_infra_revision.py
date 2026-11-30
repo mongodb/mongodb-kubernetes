@@ -14,6 +14,7 @@ STATIC_GA_ARCHITECTURE = "static-ga"
 NON_STATIC_ARCHITECTURE = "non-static"
 REPLICA_SET_NAME = "mdb"
 AGENT_CONTAINER_NAME = "mongodb-agent"
+INFRA_REVISION_ENV = "MONGODB_AGENT_INFRA_REVISION"
 CUSTOM_AGENT_URL_ENV = "MDB_CUSTOM_AGENT_URL"
 
 # Dev OM build that supports desiredInfraRevision; replace with a released version once OM ships the field.
@@ -106,7 +107,7 @@ def test_statefulset_uses_on_delete_update_strategy(replica_set: MongoDB):
 
 
 def assert_infra_revisions_match(replica_set: MongoDB, namespace: str) -> str:
-    """Asserts that each member's INFRA_REVISION, the automation config desiredInfraRevision and the StatefulSet
+    """Asserts that each member's infra revision env, the automation config desiredInfraRevision and the StatefulSet
     status.updateRevision agree, and returns that revision."""
     update_revision = replica_set.read_statefulset().status.update_revision
     assert update_revision, f"StatefulSet {REPLICA_SET_NAME} has no status.updateRevision"
@@ -117,9 +118,9 @@ def assert_infra_revisions_match(replica_set: MongoDB, namespace: str) -> str:
         pod_name = f"{REPLICA_SET_NAME}-{idx}"
 
         infra_revision = KubernetesTester.run_command_in_pod_container(
-            pod_name, namespace, ["printenv", "INFRA_REVISION"], container=AGENT_CONTAINER_NAME
+            pod_name, namespace, ["printenv", INFRA_REVISION_ENV], container=AGENT_CONTAINER_NAME
         ).strip()
-        assert infra_revision, f"INFRA_REVISION is not set on the mongodb-agent container of pod {pod_name}"
+        assert infra_revision, f"{INFRA_REVISION_ENV} is not set on the mongodb-agent container of pod {pod_name}"
 
         matching = [p for p in processes if p["name"] in (pod_name, f"k8s/{namespace}/{pod_name}")]
         assert len(matching) == 1, (
@@ -130,7 +131,7 @@ def assert_infra_revisions_match(replica_set: MongoDB, namespace: str) -> str:
         assert desired_infra_revision, f"automation config process for pod {pod_name} has no desiredInfraRevision"
 
         assert infra_revision == update_revision, (
-            f"pod {pod_name} INFRA_REVISION {infra_revision!r} does not match "
+            f"pod {pod_name} {INFRA_REVISION_ENV} {infra_revision!r} does not match "
             f"StatefulSet status.updateRevision {update_revision!r}"
         )
         assert desired_infra_revision == update_revision, (
