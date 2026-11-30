@@ -139,11 +139,6 @@ create_image_registries_secret() {
       echo "Using Docker config: ${config_file}"
     fi
 
-    if kubectl --context "${context}" get secret "${secret_name}" -n "${namespace}" &>/dev/null; then
-      echo "${context}: Secret ${namespace}/${secret_name} already exists, skipping"
-      return
-    fi
-
     # shellcheck disable=SC2154
     if kubectl --context "${context}" get namespace "${namespace}"; then
       echo "${context}: Applying ${namespace}/${secret_name} pull secret"
@@ -280,6 +275,35 @@ delete_kind_network() {
   fi
 
   docker network rm kind
+}
+
+# A host without a valid ECR login (e.g. a fresh spawn host) cannot pull the kind node image.
+# Evergreen tasks (EVR_TASK_ID set) are already logged in by configure_docker_auth.
+ecr_login_for_kind_node_image() {
+  local kind_node_image ecr_registry ecr_region
+  if [[ -n "${EVR_TASK_ID:-}" ]]; then
+    return 0
+  fi
+  kind_node_image="${KIND_NODE_IMAGE:-$(scripts/get-kind-image.sh max)}"
+  if [[ ! "${kind_node_image}" =~ ^([0-9]+\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com) ]]; then
+    return 0
+  fi
+  ecr_registry="${BASH_REMATCH[1]}"
+  ecr_region="${BASH_REMATCH[2]}"
+  if docker image inspect "${kind_node_image}" >/dev/null 2>&1; then
+    echo "Kind node image ${kind_node_image} already present locally; skipping ECR login"
+    return 0
+  fi
+  echo "Logging in to ECR registry ${ecr_registry} (region ${ecr_region}) for kind node image"
+  # SSO users get AWS keys set to "undefined", which aws would use instead of the profile.
+  if ! (
+    [[ "${AWS_ACCESS_KEY_ID:-undefined}" != "undefined" ]] || unset AWS_ACCESS_KEY_ID
+    [[ "${AWS_SECRET_ACCESS_KEY:-undefined}" != "undefined" ]] || unset AWS_SECRET_ACCESS_KEY
+    aws ecr get-login-password --region "${ecr_region}" \
+      | docker login --username AWS --password-stdin "${ecr_registry}"
+  ); then
+    echo "WARN: ECR login failed; the node-image pull will fail unless the image is cached" >&2
+  fi
 }
 
 docker_run_local_registry() {
