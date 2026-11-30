@@ -2618,7 +2618,7 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 	mongosMemberCluster := r.mongosMemberClusters[0]
 	mongosOptionsFunc := r.getMongosOptions(ctx, *sc, opts, log, mongosMemberCluster)
 	mongosOptions := mongosOptionsFunc(*r.sc)
-	mongosInternalClusterPath := fmt.Sprintf("%s/%s", util.InternalClusterAuthMountPath, mongosOptions.InternalClusterHash)
+	mongosInternalClusterPath := fmt.Sprintf("%s%s", util.InternalClusterAuthMountPath, mongosOptions.InternalClusterHash)
 	mongosMemberCertPath := fmt.Sprintf("%s/%s", util.TLSCertMountPath, mongosOptions.CertificateHash)
 	if mongosOptions.CertificateHash == "" {
 		mongosMemberCertPath = util.PEMKeyFilePathInContainer
@@ -2629,7 +2629,7 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 	configSrvOptionsFunc := r.getConfigServerOptions(ctx, *sc, opts, log, configSrvMemberCluster)
 	configSrvOptions := configSrvOptionsFunc(*r.sc)
 
-	configSrvInternalClusterPath := fmt.Sprintf("%s/%s", util.InternalClusterAuthMountPath, configSrvOptions.InternalClusterHash)
+	configSrvInternalClusterPath := fmt.Sprintf("%s%s", util.InternalClusterAuthMountPath, configSrvOptions.InternalClusterHash)
 	configSrvMemberCertPath := fmt.Sprintf("%s/%s", util.TLSCertMountPath, configSrvOptions.CertificateHash)
 	if configSrvOptions.CertificateHash == "" {
 		configSrvMemberCertPath = util.PEMKeyFilePathInContainer
@@ -2651,7 +2651,7 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 	for shardIdx := 0; shardIdx < r.sc.Spec.ShardCount; shardIdx++ {
 		shardOptionsFunc := r.getShardOptions(ctx, *sc, shardIdx, opts, log, r.shardsMemberClustersMap[shardIdx][0])
 		shardOptions := shardOptionsFunc(*r.sc)
-		shardInternalClusterPaths = append(shardInternalClusterPaths, fmt.Sprintf("%s/%s", util.InternalClusterAuthMountPath, shardOptions.InternalClusterHash))
+		shardInternalClusterPaths = append(shardInternalClusterPaths, fmt.Sprintf("%s%s", util.InternalClusterAuthMountPath, shardOptions.InternalClusterHash))
 		shardMemberCertPath := fmt.Sprintf("%s/%s", util.TLSCertMountPath, shardOptions.CertificateHash)
 		desiredShardProcesses, desiredShardMemberOptions := r.createDesiredShardProcessesAndMemberOptions(shardIdx, shardMemberCertPath, existingDeployment)
 		shards[shardIdx], _ = buildReplicaSetFromProcesses(r.sc.ShardACRsName(shardIdx), desiredShardProcesses, sc, desiredShardMemberOptions, existingDeployment)
