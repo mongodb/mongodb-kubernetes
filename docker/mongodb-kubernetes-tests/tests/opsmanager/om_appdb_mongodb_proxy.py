@@ -7,7 +7,7 @@ minutes and 4 GB), so the test is kept apart from replicaset/replica_set_mongodb
 Cloud Manager.
 
 The prerequisites are those of replicaset/replica_set_mongodb_proxy.py (Kubernetes 1.36 or newer,
-MDB_MONGODB_PROXY_IMAGE); the test is skipped when MDB_MONGODB_PROXY_IMAGE is not set.
+MDB_MONGODB_PROXY_IMAGE, MDB_CUSTOM_AGENT_URL).
 
 The AppDB of this Ops Manager runs through the same proxy. The test waits for the AppDB to reach Running before it
 creates the replica set.
@@ -27,7 +27,6 @@ from kubetester.mongodb_proxy import (
     proxy_image,
     restart_counts,
     run_operator_in_cluster,
-    static_ga_agent_containers,
     wait_for_new_mongod,
 )
 from kubetester.operator import Operator
@@ -70,10 +69,6 @@ def ops_manager(namespace: str, custom_version: Optional[str], custom_appdb_vers
     resource.set_appdb_version(custom_appdb_version)
     # The replica set below runs through the proxy, and so does the AppDB that follows the resource.
     resource["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = "static-ga"
-    # The released Agent does not support -mongodProxyAddress, so run the branch Agent image.
-    resource["spec"]["applicationDatabase"].setdefault("podSpec", {}).setdefault("podTemplate", {}).setdefault(
-        "spec", {}
-    )["containers"] = static_ga_agent_containers()
 
     try_load(resource)
     return resource
@@ -86,10 +81,6 @@ def replica_set(ops_manager: MongoDBOpsManager, namespace: str, custom_mdb_versi
     ).configure(ops_manager, REPLICA_SET_NAME)
     resource.set_version(custom_mdb_version)
     resource["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = "static-ga"
-    # The released Agent does not support -mongodProxyAddress, so run the branch Agent image.
-    resource["spec"].setdefault("podSpec", {}).setdefault("podTemplate", {}).setdefault("spec", {})[
-        "containers"
-    ] = static_ga_agent_containers()
     try_load(resource)
     return resource
 
