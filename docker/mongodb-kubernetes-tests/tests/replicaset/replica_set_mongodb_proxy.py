@@ -9,7 +9,6 @@ Prerequisites that the default local environment does not provide:
 """
 
 import json
-import os
 import re
 import time
 from typing import Optional
@@ -44,13 +43,13 @@ from pytest import fixture, mark, skip
 from tests.conftest import get_default_operator, local_operator
 
 
-@fixture(scope="module")
+@fixture(scope="module", autouse=True)
 def operator_with_proxy(namespace: str, operator_installation_config: dict[str, str]) -> Operator:
     image = proxy_image()
     if image is None:
         skip("MDB_MONGODB_PROXY_IMAGE is not set")
-    if not os.environ.get("MDB_CUSTOM_AGENT_URL"):
-        skip("MDB_CUSTOM_AGENT_URL is not set")
+    if not operator_installation_config.get("agent.customAgentUrl"):
+        skip("the operator has no custom Agent URL")
     config = {
         **operator_installation_config,
         **proxy_helm_values(image),
