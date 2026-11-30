@@ -1012,6 +1012,144 @@ func TestReconcileCreateMultiClusterShardedCluster(t *testing.T) {
 	}
 }
 
+// TestReconcileCreateMultiClusterShardedClusterWithInternalConnectivityAnnotations covers
+// spec.internalConnectivity.annotations on the internal Services of a multi-cluster sharded
+// cluster: the top-level value merges with per-component and per-member-cluster entries (per key,
+// most specific wins), placeholders are substituted, and the annotations land on the per-pod
+// internal services of each tier in each member cluster.
+func TestReconcileCreateMultiClusterShardedClusterWithInternalConnectivityAnnotations(t *testing.T) {
+	memberClusters := test.NewMemberClusters(
+		test.MemberClusterDetails{
+			ClusterName:           "member-cluster-1",
+			ShardMap:              []int{2, 3},
+			NumberOfConfigServers: 2,
+			NumberOfMongoses:      2,
+		},
+		test.MemberClusterDetails{
+			ClusterName:           "member-cluster-2",
+			ShardMap:              []int{2, 3},
+			NumberOfConfigServers: 1,
+			NumberOfMongoses:      1,
+		},
+	)
+
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().
+		WithMultiClusterSetup(memberClusters).
+		Build()
+
+	sc.Spec.InternalConnectivity = &mdbv1.InternalConnectivityConfiguration{Annotations: map[string]string{
+		"top":      "level",
+		"tier":     "top",
+		"conflict": "top",
+	}}
+	// The config server tier has no component-level configuration: it gets the top-level value as-is.
+	sc.Spec.ShardSpec.InternalConnectivity = &mdbv1.InternalConnectivityConfiguration{Annotations: map[string]string{
+		"tier": "shard",
+	}}
+	sc.Spec.MongosSpec.InternalConnectivity = &mdbv1.InternalConnectivityConfiguration{Annotations: map[string]string{
+		"tier": "mongos",
+		"sts":  "{statefulSetName}",
+	}}
+	// A per-member-cluster entry on the shard tier: it wins over the top-level value on "conflict"
+	// and exercises the clusterName/clusterIndex placeholders. ClusterSpecList[1] is member-cluster-2.
+	sc.Spec.ShardSpec.ClusterSpecList[1].InternalConnectivity = &mdbv1.InternalConnectivityConfiguration{Annotations: map[string]string{
+		"conflict": "cluster-2",
+		"cluster":  "{clusterName}-{clusterIndex}",
+	}}
+
+	omConnectionFactory := om.NewDefaultCachedOMConnectionFactory()
+
+	fakeClient := mock.NewEmptyFakeClientBuilder().WithObjects(sc).WithObjects(mock.GetDefaultResources()...).Build()
+	kubeClient := kubernetesClient.NewClient(fakeClient)
+	memberClusterMap := getFakeMultiClusterMapWithConfiguredInterceptor(memberClusters.ClusterNames, omConnectionFactory, true, true)
+
+	reconciler, reconcilerHelper, err := newShardedClusterReconcilerForMultiCluster(ctx, false, sc, memberClusterMap, kubeClient, omConnectionFactory)
+	clusterMapping := reconcilerHelper.deploymentState.ClusterMapping
+	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+		allHostnames, _ := generateAllHosts(sc, memberClusters.MongosDistribution, clusterMapping, memberClusters.ConfigServerDistribution, memberClusters.ShardDistribution, test.ClusterLocalDomains, test.NoneExternalClusterDomains)
+		connection.(*om.MockedOmConnection).AddHosts(allHostnames)
+	})
+
+	require.NoError(t, err)
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+
+	configSrvExpectedAnnotations := map[string]string{"top": "level", "tier": "top", "conflict": "top"}
+
+	for clusterIdx, clusterSpecItem := range sc.Spec.ShardSpec.ClusterSpecList {
+		memberClusterChecks := newClusterChecks(t, clusterSpecItem.ClusterName, clusterIdx, sc.Namespace, memberClusterMap[clusterSpecItem.ClusterName])
+
+		configSrvStsName := fmt.Sprintf("%s-config-%d", sc.Name, clusterIdx)
+		configMembers := memberClusters.ConfigServerDistribution[clusterSpecItem.ClusterName]
+		memberClusterChecks.checkInternalServiceAnnotations(ctx, configSrvStsName, configMembers, configSrvExpectedAnnotations)
+
+		mongosStsName := fmt.Sprintf("%s-mongos-%d", sc.Name, clusterIdx)
+		mongosMembers := memberClusters.MongosDistribution[clusterSpecItem.ClusterName]
+		mongosExpectedAnnotations := map[string]string{"top": "level", "tier": "mongos", "conflict": "top", "sts": mongosStsName}
+		memberClusterChecks.checkInternalServiceAnnotations(ctx, mongosStsName, mongosMembers, mongosExpectedAnnotations)
+
+		shardExpectedAnnotations := map[string]string{"top": "level", "tier": "shard", "conflict": "top"}
+		if clusterSpecItem.ClusterName == "member-cluster-2" {
+			shardExpectedAnnotations = map[string]string{"top": "level", "tier": "shard", "conflict": "cluster-2", "cluster": "member-cluster-2-1"}
+		}
+		for shardIdx := 0; shardIdx < memberClusters.ShardCount(); shardIdx++ {
+			shardStsName := fmt.Sprintf("%s-%d-%d", sc.Name, shardIdx, clusterIdx)
+			shardMembers := memberClusters.ShardDistribution[shardIdx][clusterSpecItem.ClusterName]
+			memberClusterChecks.checkInternalServiceAnnotations(ctx, shardStsName, shardMembers, shardExpectedAnnotations)
+		}
+	}
+
+	// Annotations applied by other tools survive a reconcile: service.Merge keeps existing keys.
+	podServiceKey := kube.ObjectKey(sc.Namespace, fmt.Sprintf("%s-config-0-0-svc", sc.Name))
+	podService := corev1.Service{}
+	require.NoError(t, memberClusterMap["member-cluster-1"].Get(ctx, podServiceKey, &podService))
+	podService.Annotations["external"] = "kept"
+	require.NoError(t, memberClusterMap["member-cluster-1"].Update(ctx, &podService))
+
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+
+	require.NoError(t, memberClusterMap["member-cluster-1"].Get(ctx, podServiceKey, &podService))
+	assert.Equal(t, map[string]string{"top": "level", "tier": "top", "conflict": "top", "external": "kept"}, podService.Annotations)
+}
+
+// TestReconcileMultiClusterShardedClusterUnknownPlaceholderFails pins down that an unresolvable
+// placeholder (e.g. a typo) in a top-level internalConnectivity annotation fails the reconcile
+// loudly when it is processed for a per-pod internal service instead of being silently dropped.
+func TestReconcileMultiClusterShardedClusterUnknownPlaceholderFails(t *testing.T) {
+	memberClusters := test.NewMemberClusters(
+		test.MemberClusterDetails{
+			ClusterName:           "member-cluster-1",
+			ShardMap:              []int{2},
+			NumberOfConfigServers: 1,
+			NumberOfMongoses:      1,
+		},
+	)
+
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().
+		WithMultiClusterSetup(memberClusters).
+		Build()
+	sc.Spec.InternalConnectivity = &mdbv1.InternalConnectivityConfiguration{Annotations: map[string]string{
+		"typo": "{unknown}",
+	}}
+
+	omConnectionFactory := om.NewDefaultCachedOMConnectionFactory()
+
+	fakeClient := mock.NewEmptyFakeClientBuilder().WithObjects(sc).WithObjects(mock.GetDefaultResources()...).Build()
+	kubeClient := kubernetesClient.NewClient(fakeClient)
+	memberClusterMap := getFakeMultiClusterMapWithConfiguredInterceptor(memberClusters.ClusterNames, omConnectionFactory, true, true)
+
+	reconciler, reconcilerHelper, err := newShardedClusterReconcilerForMultiCluster(ctx, false, sc, memberClusterMap, kubeClient, omConnectionFactory)
+	clusterMapping := reconcilerHelper.deploymentState.ClusterMapping
+	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+		allHostnames, _ := generateAllHosts(sc, memberClusters.MongosDistribution, clusterMapping, memberClusters.ConfigServerDistribution, memberClusters.ShardDistribution, test.ClusterLocalDomains, test.NoneExternalClusterDomains)
+		connection.(*om.MockedOmConnection).AddHosts(allHostnames)
+	})
+
+	require.NoError(t, err)
+	checkReconcileFailed(ctx, t, reconciler, sc, true, "failed to process annotations in internal service", kubeClient)
+}
+
 func TestMultiClusterShardedShardRemovalCleansUpOpsManagerAndClearsRecord(t *testing.T) {
 	memberClusters := test.NewMemberClusters(
 		test.MemberClusterDetails{
