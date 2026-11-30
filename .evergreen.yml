@@ -161,6 +161,8 @@ variables:
         variant: init_test_run
       - name: build_test_image
         variant: init_test_run
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_init_om_images_ubi
         variant: init_test_run
       - name: publish_helm_chart
@@ -2476,7 +2478,7 @@ buildvariants:
     tags: [ "staging", "cloudqa", "e2e_test_suite", "static", "static_light" ]
     run_on:
       - ubuntu2404-large
-    <<: *base_no_om_image_dependency
+    <<: *base_om7_dependency
     tasks:
       - name: e2e_static_operator_task_group
 

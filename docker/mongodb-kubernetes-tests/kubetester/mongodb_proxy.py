@@ -5,6 +5,7 @@ import os
 import time
 from typing import Optional
 
+from kubernetes.client.rest import ApiException
 from kubetester.kubetester import KubernetesTester
 
 PROXY_SOCKET = "/var/run/mongodb-proxy/proxy.sock"
@@ -115,8 +116,11 @@ def wait_for_new_mongod(pod: str, namespace: str, old_identity: str, timeout_sec
     """Waits until the pod runs a mongod other than old_identity and the proxy reports it running."""
 
     def restarted() -> bool:
-        identity = mongod_identity(pod, namespace)
-        return bool(identity) and identity != old_identity and query_proxy(pod, namespace)["state"] == "running"
+        try:
+            identity = mongod_identity(pod, namespace)
+            return bool(identity) and identity != old_identity and query_proxy(pod, namespace)["state"] == "running"
+        except (ApiException, AssertionError):
+            return False
 
     wait_until(f"{pod} to run a new mongod", restarted, timeout_seconds)
 
