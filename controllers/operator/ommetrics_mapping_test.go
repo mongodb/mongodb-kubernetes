@@ -10,11 +10,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	mdbmulti "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/deployment"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/pkg/images"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
@@ -66,6 +68,9 @@ type fakeDeployment struct{ uid, name string }
 
 func (d fakeDeployment) TelemetryIdentifier() string      { return d.uid }
 func (d fakeDeployment) OpsManagerDeploymentName() string { return d.name }
+func (d fakeDeployment) DeploymentTopology() v1.DeploymentTopology {
+	return v1.DeploymentTopologySingleCluster
+}
 
 // monitoringMappingConnectionFactory mocks an Ops Manager version that supports OTLP metrics.
 func monitoringMappingConnectionFactory() *om.CachedOMConnectionFactory {
@@ -254,7 +259,7 @@ func TestReplicaSetReconcile_ExportsEvenWhenLaterStepsFail(t *testing.T) {
 		Get: mock.GetFakeClientInterceptorGetFunc(omConnectionFactory, false, false),
 	})
 	recorder := &recordedMonitoringMapping{}
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, recorder)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, recorder, certs.CertManagerReadiness{})
 
 	checkReconcilePending(ctx, t, reconciler, rs, "StatefulSet not ready", kubeClient, 3)
 
