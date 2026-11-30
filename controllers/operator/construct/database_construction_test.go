@@ -1015,8 +1015,18 @@ func TestStaticAgentContainerRunsLauncherFromInitImage(t *testing.T) {
 
 	agent := AgentContainer(sts)
 	require.NotNil(t, agent)
-	assert.Equal(t, staticAgentLauncherCommand, agent.Command)
+	assert.Equal(t, staticAgentLauncherCommand(false), agent.Command)
 	assert.Empty(t, agent.Args)
+}
+
+func TestStaticAgentLauncherCommandLinksTheLegacyLibOnlyForLegacyStatic(t *testing.T) {
+	legacy := staticAgentLauncherCommand(false)
+	assert.Contains(t, legacy[2], "ln -sf /mnt/init-database/scripts/agent-launcher-lib.sh /opt/scripts/agent-launcher-lib.sh")
+	assert.Contains(t, legacy[2], "exec "+staticAgentLauncherPath)
+
+	staticGA := staticAgentLauncherCommand(true)
+	assert.NotContains(t, staticGA[2], "ln -sf ")
+	assert.Contains(t, staticGA[2], "exec "+staticAgentLauncherPath)
 }
 
 func TestDatabaseLauncherSettingsPath(t *testing.T) {

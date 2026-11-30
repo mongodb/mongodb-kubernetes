@@ -969,7 +969,7 @@ func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb
 		container.WithEnvs(staticContainersEnvVars(usesProxy)...),
 		container.WithEnvs(readinessEnvironmentVariablesToEnvVars(opts.AgentConfig.ReadinessProbe.EnvironmentVariables)...),
 		// Skip the agent image's shim, which waits for the holder container that no longer exists.
-		container.WithCommand(staticAgentLauncherCommand),
+		container.WithCommand(staticAgentLauncherCommand(usesProxy)),
 		container.WithVolumeMounts(volumeMounts),
 		configureContainerSecurityContext,
 	)}

@@ -20,12 +20,16 @@ const (
 	staticDatabaseReadinessProbeCmd = initDatabaseMountPath + "/probes/readinessprobe"
 )
 
-// staticAgentLauncherCommand runs the launcher from the init-database image. The launcher sources its lib from the
-// same directory, so nothing is copied or linked first. The check fails with the cause when the cluster dropped the
-// image volume, instead of exec failing on a missing file.
-var staticAgentLauncherCommand = []string{
-	"/bin/bash", "-c",
-	initDatabaseImageVolumeCheck(staticAgentLauncherPath) + "exec " + staticAgentLauncherPath,
+// staticAgentLauncherCommand runs the launcher from the init-database image. The check fails with the cause when
+// the cluster dropped the image volume, instead of exec failing on a missing file. A legacy static Pod can pin an
+// init-database image whose launcher sources /opt/scripts/agent-launcher-lib.sh, so link the lib there for legacy
+// static. static-ga launches from the image and needs no link.
+func staticAgentLauncherCommand(usesProxy bool) []string {
+	command := initDatabaseImageVolumeCheck(staticAgentLauncherPath)
+	if !usesProxy {
+		command += "ln -sf " + initDatabaseMountPath + "/scripts/agent-launcher-lib.sh " + PvcMountPathScripts + "/agent-launcher-lib.sh && "
+	}
+	return []string{"/bin/bash", "-c", command + "exec " + staticAgentLauncherPath}
 }
 
 func initDatabaseImageVolumeCheck(requiredFile string) string {
