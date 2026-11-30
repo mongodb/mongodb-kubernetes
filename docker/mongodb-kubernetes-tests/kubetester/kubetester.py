@@ -37,7 +37,7 @@ SSL_CA_CERT = "/var/run/secrets/kubernetes.io/serviceaccount/..data/ca.crt"
 EXTERNALLY_MANAGED_TAG = "EXTERNALLY_MANAGED_BY_KUBERNETES"
 MAX_TAG_LEN = 32
 
-# The proxy listens on a unix socket. The agent reads the address from MDB_MONGODB_PROXY_ADDRESS.
+# The proxy listens on a unix socket. The operator writes the address into the Agent settings file.
 PROXY_SOCKET = "/var/run/mongodb-proxy/proxy.sock"
 PROXY_ADDRESS = f"unix://{PROXY_SOCKET}"
 
@@ -213,7 +213,10 @@ def assert_statefulset_architecture(statefulset: client.V1StatefulSet | client.V
         (env for env in agent_container.env if env.name == "MDB_STATIC_CONTAINERS_ARCHITECTURE"), None
     )
     assert static_env_var is not None and static_env_var.value == "static-ga"
-    assert agent_container.command == ["/mnt/init-database/scripts/agent-launcher.sh"]
+    # The launcher runs from the init-database image volume, behind the image-presence check.
+    assert agent_container.command[:2] == ["/bin/bash", "-c"]
+    assert agent_container.command[-1].endswith("/mnt/init-database/scripts/agent-launcher.sh")
+    assert not any(env.name == "MDB_MONGODB_PROXY_ADDRESS" for env in agent_container.env or [])
     assert database_container is not None
     assert database_container.command == ["/mnt/proxy/proxy"]
     assert pod_spec.share_process_namespace is not True
@@ -228,8 +231,6 @@ def assert_statefulset_architecture(statefulset: client.V1StatefulSet | client.V
     proxy_volume = next((volume for volume in pod_spec.volumes or [] if volume.name == "mongodb-proxy"), None)
     assert proxy_volume is not None and proxy_volume.image is not None
     assert proxy_volume.image.reference
-    proxy_address = next((env for env in agent_container.env if env.name == "MDB_MONGODB_PROXY_ADDRESS"), None)
-    assert proxy_address is not None and proxy_address.value == PROXY_ADDRESS
 
 
 def _static_container_skip_marker():

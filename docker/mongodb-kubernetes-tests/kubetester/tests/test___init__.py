@@ -199,17 +199,14 @@ class TestStaticGAArchitecture(unittest.TestCase):
                             value="true" if expect_error else "static-ga",
                         )
                     ]
-                    if not expect_error:
-                        agent_env.append(
-                            kubernetes.client.V1EnvVar(
-                                name="MDB_MONGODB_PROXY_ADDRESS",
-                                value="unix:///var/run/mongodb-proxy/proxy.sock",
-                            )
-                        )
                     containers.append(
                         kubernetes.client.V1Container(
                             name="mongodb-agent",
-                            command=["/mnt/init-database/scripts/agent-launcher.sh"],
+                            command=[
+                                "/bin/bash",
+                                "-c",
+                                "exec /mnt/init-database/scripts/agent-launcher.sh",
+                            ],
                             env=agent_env,
                         )
                     )
