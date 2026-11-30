@@ -106,6 +106,11 @@ def ops_manager(
     backup["opLogStores"][0]["mongodbResourceRef"]["name"] = f"queryable-oplog-{certificate_mode}"
     backup["blockStores"][0]["mongodbResourceRef"]["name"] = f"queryable-block-{certificate_mode}"
     backup["managedCertificate"] = {"duration": "24h", "renewBefore": "12h"}
+    # The daemon's heap is 90% of its limit, which leaves under 1 GiB for everything else. Mounting a second
+    # queryable snapshot then gets it OOMKilled with the fixture's default of 10G.
+    daemon_resources = backup["statefulSet"]["spec"]["template"]["spec"]["containers"][0]["resources"]
+    daemon_resources["requests"]["memory"] = "16G"
+    daemon_resources["limits"]["memory"] = "16G"
     if certificate_mode == "issuer":
         backup["managedCertificate"]["issuerRef"] = {"name": issuer, "kind": "Issuer"}
     resource["spec"]["configuration"]["mongodb.release.autoDownload.enterprise"] = "true"
