@@ -284,7 +284,8 @@ def get_candidate_env_vars_for_subscription(config: dict[str, str]) -> list[dict
     if config.get("operator.mdbDefaultArchitecture") != "static-ga":
         return []
     env = {
-        "MDB_DEFAULT_ARCHITECTURE": "static-ga",
+        "MDB_DEFAULT_ARCHITECTURE": "static",
+        "MDB_STATIC_GA_INTERNAL": "true",
         "MDB_MONGODB_PROXY_IMAGE": configured_proxy_image(config),
     }
     if custom_agent_url := config.get("agent.customAgentUrl"):
