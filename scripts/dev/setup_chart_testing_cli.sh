@@ -7,6 +7,8 @@
 set -Eeou pipefail
 
 source scripts/dev/set_env_context.sh
+# shellcheck source=scripts/funcs/install
+source scripts/funcs/install
 
 if [[ -n "${PROJECT_DIR:-}" ]]; then
   bindir="${PROJECT_DIR}/bin"
@@ -18,6 +20,6 @@ fi
 
 mkdir -p "${bindir}" "${tmpdir}"
 
-curl -s --retry 3 -L -o "${tmpdir}/chart-testing_3.13.0_linux_amd64.tar.gz" "https://github.com/helm/chart-testing/releases/download/v3.13.0/chart-testing_3.13.0_linux_amd64.tar.gz"
+curl_with_retry -L -o "${tmpdir}/chart-testing_3.13.0_linux_amd64.tar.gz" "https://github.com/helm/chart-testing/releases/download/v3.13.0/chart-testing_3.13.0_linux_amd64.tar.gz"
 tar xvf "${tmpdir}/chart-testing_3.13.0_linux_amd64.tar.gz" -C "${tmpdir}/"
 mv "${tmpdir}/ct" "${bindir}"
