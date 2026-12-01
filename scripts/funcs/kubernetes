@@ -369,7 +369,7 @@ print_worktree_prefix_help() {
 # (kind-<prefix><name>) to kind-<name>, which the tests and scripts expect. No-op without a prefix.
 kind_unprefix_contexts() {
   [[ -n "${WORKTREE_PREFIX:-}" ]] || return 0
-  sed "s/kind-${WORKTREE_PREFIX}/kind-/g" "$1" >"$1.renamed" && mv "$1.renamed" "$1"
+  sed -i.bak "s/kind-${WORKTREE_PREFIX}/kind-/g" "$1" && rm "$1.bak"
 }
 
 docker_network_connect_to_kind() {

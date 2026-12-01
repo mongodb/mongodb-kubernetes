@@ -14,6 +14,7 @@ from kubetester.mongodb import MongoDB
 from kubetester.operator import Operator
 from kubetester.phase import Phase
 from tests.conftest import default_external_domain, external_domain_fqdns, update_coredns_hosts
+from tests.kind_network import kind_lb_ip
 from tests.tls.managedcert_helper import leaf_secret_names, managed_cert_replica_set, managed_certificate_operator
 
 MDB_RESOURCE = "test-tls-rs-managedcert-external-domain"
@@ -45,11 +46,7 @@ def test_install_operator(operator: Operator):
 def test_update_coredns():
     # The external domain resolves to the LoadBalancer addresses the kind cluster hands out, the same
     # way tests/tls/tls_replica_set_process_hostnames.py sets it up.
-    hosts = [
-        ("172.18.255.200", f"{MDB_RESOURCE}-0.{default_external_domain()}"),
-        ("172.18.255.201", f"{MDB_RESOURCE}-1.{default_external_domain()}"),
-        ("172.18.255.202", f"{MDB_RESOURCE}-2.{default_external_domain()}"),
-    ]
+    hosts = [(kind_lb_ip("SINGLE", i), fqdn) for i, fqdn in enumerate(external_domain_fqdns(MDB_RESOURCE, 3))]
     update_coredns_hosts(hosts)
 
 

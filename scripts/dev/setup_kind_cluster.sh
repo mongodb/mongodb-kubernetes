@@ -68,12 +68,8 @@ reg_port='5000'
 # kind image source
 kind_image="${KIND_NODE_IMAGE:-$(scripts/get-kind-image.sh max)}"
 
-# A container on a macOS laptop reaches each apiserver as host.docker.internal, and a client in it can verify that
-# name against the certificate (the operator's member cluster health check does, with the CA of the kubeconfig). Kind's
-# certificate covers only localhost, 127.0.0.1, the node name and address, and the kubernetes.* names, so add it.
-# A kubeadm patch replaces the certSANs list instead of extending it: repeat kind's own two entries, or the host
-# kubeconfig (127.0.0.1) stops verifying. Kind applies a patch only to the kubeadm config of its own apiVersion, which
-# is v1beta3 or v1beta4 depending on the kind release and the node image, so there is one patch for each.
+# The devcontainer reaches each apiserver as host.docker.internal. A kubeadm patch replaces certSANs rather than
+# extending it, so repeat kind's own entries; kind applies only the patch matching its kubeadm apiVersion.
 kubeadm_cert_sans_patches() {
   local version
   for version in v1beta3 v1beta4; do

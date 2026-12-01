@@ -91,4 +91,5 @@ def test_kubeconfigs_stay_in_the_checkouts_and_out_of_the_home_directory(worktre
 def test_load_balancer_addresses_come_from_the_pool_of_the_worktree(worktrees):
     a, b = worktrees
     assert re.fullmatch(r"172\.18\.120\.21\d", lb_address(a, "kind-e2e-cluster-1"))
+    assert lb_address(a, "kind-kind") == "172.18.120.200"
     assert re.fullmatch(r"172\.18\.121\.(2[0-4]\d|250)", lb_address(b, "kind-kind"))
