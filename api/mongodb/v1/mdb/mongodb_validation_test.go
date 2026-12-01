@@ -2323,6 +2323,11 @@ func TestNoExternalDomainChanges(t *testing.T) {
 			errorMsg:    "Cannot remove externalDomain from an existing MongoDB resource",
 		},
 		{
+			name:    "multi cluster removing an empty external domain",
+			oldSpec: multiClusterShardedSpec([]string{"c1"}, map[string]*string{"c1": new("")}),
+			newSpec: multiClusterShardedSpec([]string{"c1"}, map[string]*string{"c1": nil}),
+		},
+		{
 			name:    "sharded cluster top level external domain unchanged",
 			oldSpec: shardedSpecWithExternalDomains(oldDomain, nil, nil, nil),
 			newSpec: shardedSpecWithExternalDomains(new("old.example.com"), nil, nil, nil),

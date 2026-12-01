@@ -185,3 +185,17 @@ func TestMongoDBMultiClusterCELValidation_AppDBRole(t *testing.T) {
 		})
 	}
 }
+
+func TestMongoDBMultiClusterCRDSchemaValidation_EmptyExternalDomain(t *testing.T) {
+	ctx := context.Background()
+	k8sClient := env.Shared(t).Client
+
+	mrs := newMongoDBMultiCluster(t, "")
+	setClusterSpecList(mrs, 1)
+	mrs.Spec.ClusterSpecList[0].ExternalAccessConfiguration = &mdbv1.ExternalAccessConfiguration{ExternalDomain: new("")}
+
+	err := k8sClient.Create(ctx, mrs)
+	require.Error(t, err)
+	assert.True(t, apierrors.IsInvalid(err), "expected an Invalid error, got: %v", err)
+	assert.Contains(t, err.Error(), "spec.clusterSpecList[0].externalAccess.externalDomain in body should be at least 1 chars long")
+}

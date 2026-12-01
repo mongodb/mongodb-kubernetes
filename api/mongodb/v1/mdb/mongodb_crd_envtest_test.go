@@ -405,6 +405,19 @@ func TestMongoDBCRDSchemaValidation(t *testing.T) {
 			},
 			errorContains: `spec.backup.snapshotSchedule.fullIncrementalDayOfWeek: Unsupported value: "January"`,
 		},
+		{
+			name: "non-empty externalDomain is accepted",
+			mutate: func(rs *mdbv1.MongoDB) {
+				rs.Spec.ExternalAccessConfiguration = &mdbv1.ExternalAccessConfiguration{ExternalDomain: new("example.com")}
+			},
+		},
+		{
+			name: "empty externalDomain is rejected",
+			mutate: func(rs *mdbv1.MongoDB) {
+				rs.Spec.ExternalAccessConfiguration = &mdbv1.ExternalAccessConfiguration{ExternalDomain: new("")}
+			},
+			errorContains: `spec.externalAccess.externalDomain in body should be at least 1 chars long`,
+		},
 	}
 
 	for _, tc := range tests {
