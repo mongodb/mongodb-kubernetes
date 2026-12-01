@@ -208,6 +208,88 @@ func (r *MongoDBSearchMetricsForwarderReconciler) deleteMetricsForwarderResource
 	}
 }
 
+// finalizeMetricsForwarderResourcesForDeletion is the finalizer-safe variant for
+// a deleting unsupported source: it aggregates unreachable clients and per-cluster
+// failures, continues reachable cleanup, waits until each collector Deployment is
+// actually gone before deleting that cluster's config/credentials, and treats any
+// explicitly selected owned resource that remains as pending.
+func (r *MongoDBSearchMetricsForwarderReconciler) finalizeMetricsForwarderResourcesForDeletion(ctx context.Context, search *searchv1.MongoDBSearch, log *zap.SugaredLogger) (bool, error) {
+	topologyState, err := r.loadTopologyState(ctx, search, log)
+	if err != nil {
+		// The finalizer must not release cleanup targets it could not read.
+		return false, fmt.Errorf("failed to read persisted metrics forwarder state for deletion: %w", err)
+	}
+	workList := append(r.buildClusterWorkList(search), r.workForRemovedClusters(search, topologyState, log)...)
+
+	pending := false
+	var errs error
+	for _, w := range workList {
+		if w.Client == nil {
+			errs = errors.Join(errs, fmt.Errorf("cluster %q: no Kubernetes client registered for metrics forwarder cleanup", w.ClusterName))
+			continue
+		}
+		clusterPending, err := r.deleteForwarderResourcesForCluster(ctx, search, w, log)
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("cluster %q: %w", w.ClusterName, err))
+			continue
+		}
+		pending = pending || clusterPending
+	}
+	return pending, errs
+}
+
+// deleteForwarderResourcesForCluster tears down one cluster in collector-before-
+// resource order and verifies completion. A collector that is still terminating
+// keeps the cluster's config and credentials untouched.
+func (r *MongoDBSearchMetricsForwarderReconciler) deleteForwarderResourcesForCluster(ctx context.Context, search *searchv1.MongoDBSearch, w clusterWorkItem, log *zap.SugaredLogger) (bool, error) {
+	found, err := deleteForwarderDeployment(ctx, search, w, log)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		return true, nil
+	}
+	if err := r.deleteMetricsForwarderResources(ctx, search, []clusterWorkItem{w}, log); err != nil {
+		return false, err
+	}
+	return r.forwarderResourcesRemain(ctx, search, w)
+}
+
+// forwarderResourcesRemain reports whether any explicitly selected, owned
+// forwarder resource still exists after the delete requests.
+func (r *MongoDBSearchMetricsForwarderReconciler) forwarderResourcesRemain(ctx context.Context, search *searchv1.MongoDBSearch, w clusterWorkItem) (bool, error) {
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex), Namespace: search.Namespace,
+	}}
+	if owned, err := ownedForwarderResourceExists(ctx, w.Client, search, "Deployment", deployment); err != nil || owned {
+		return owned, err
+	}
+	for _, singleton := range []struct {
+		kind string
+		obj  client.Object
+	}{
+		{"ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}},
+		{"agent-key Secret", &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderAgentKeySecretNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}},
+		{"CA ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderCACertConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}},
+	} {
+		owned, err := ownedForwarderResourceExists(ctx, w.Client, search, singleton.kind, singleton.obj)
+		if err != nil || owned {
+			return owned, err
+		}
+	}
+	return false, nil
+}
+
+func ownedForwarderResourceExists(ctx context.Context, c kubernetesClient.Client, search *searchv1.MongoDBSearch, kind string, obj client.Object) (bool, error) {
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed checking %s %s/%s: %w", kind, obj.GetNamespace(), obj.GetName(), err)
+	}
+	return khandler.HasSearchOwnership(obj, search) && obj.GetLabels()[khandler.MongoDBSearchComponentLabel] == metricsForwarderLabelName, nil
+}
+
 func (r *MongoDBSearchMetricsForwarderReconciler) reconcileCore(ctx context.Context, mdbSearch *searchv1.MongoDBSearch, log *zap.SugaredLogger) workflow.Status {
 	deleting := !mdbSearch.DeletionTimestamp.IsZero()
 	cleaningRemovedOperator := operatorClusterNotInSearchSpec(mdbSearch, r.operatorClusterName)
@@ -228,17 +310,24 @@ func (r *MongoDBSearchMetricsForwarderReconciler) reconcileCore(ctx context.Cont
 
 	fwdCtx, groupId, fwdStatus, supported := r.resolveForwarderContext(mdbSearch, searchSource)
 	if !supported {
-		r.deleteMetricsForwarderResourcesFromState(ctx, mdbSearch, log)
 		if deleting {
 			// An unsupported source has no project config to deregister hosts with;
-			// never hold the CR hostage on the finalizer for cleanup we cannot do.
-			if controllerutil.RemoveFinalizer(mdbSearch, util.SearchMetricsForwarderFinalizer) {
-				if err := r.kubeClient.Update(ctx, mdbSearch); err != nil {
-					return workflow.Failed(fmt.Errorf("failed to remove finalizer for unsupported metrics forwarder source: %w", err))
-				}
-				return workflow.OK()
+			// release the finalizer only after the collector is gone and the owned
+			// forwarder config/credentials are actually absent. Any remaining
+			// resource or per-cluster failure retains the finalizer.
+			pending, err := r.finalizeMetricsForwarderResourcesForDeletion(ctx, mdbSearch, log)
+			if err != nil {
+				return workflow.Failed(fmt.Errorf("failed to clean up metrics forwarder resources for an unsupported source: %w", err))
 			}
+			if pending {
+				return workflow.Pending("Waiting for metrics forwarder resources to be fully deleted")
+			}
+			if err := removeFinalizerFrom(ctx, r.kubeClient, mdbSearch, util.SearchMetricsForwarderFinalizer, log); err != nil {
+				return workflow.Failed(fmt.Errorf("failed to remove finalizer for unsupported metrics forwarder source: %w", err))
+			}
+			return workflow.OK()
 		}
+		r.deleteMetricsForwarderResourcesFromState(ctx, mdbSearch, log)
 		if mdbSearch.Spec.Observability.MetricsForwarder.Mode == searchv1.MetricsForwarderModeAuto {
 			mdbSearch.Status.MetricsForwarder = nil
 			return workflow.OK()
@@ -919,6 +1008,13 @@ func (o metricsForwarderStateOwner) GetName() string {
 	return o.Name + "-metrics-forwarder"
 }
 
+// metricsForwarderStateConfigMapName is the persisted metrics-forwarder
+// topology state ConfigMap name. It is central-only bookkeeping that must be
+// protected from member-cluster finalization sweeps.
+func metricsForwarderStateConfigMapName(search *searchv1.MongoDBSearch) string {
+	return metricsForwarderStateOwner{MongoDBSearch: search}.GetName() + "-state"
+}
+
 func (o metricsForwarderStateOwner) GetNamespace() string {
 	return o.Namespace
 }
@@ -1394,9 +1490,18 @@ func (r *MongoDBSearchMetricsForwarderReconciler) clearMetricsForwarderStatus(ct
 }
 
 func (r *MongoDBSearchMetricsForwarderReconciler) ensureFinalizer(ctx context.Context, search *searchv1.MongoDBSearch, log *zap.SugaredLogger) error {
-	if finalizerAdded := controllerutil.AddFinalizer(search, util.SearchMetricsForwarderFinalizer); finalizerAdded {
+	// ensureFinalizer runs after shouldSkipCluster localized in-memory
+	// spec.clusters and after validation may have mutated the object. Re-read
+	// before the metadata write so the persisted spec stays unlocalized and
+	// concurrently added finalizers (for example the main Search finalizer) are
+	// not overwritten.
+	current := &searchv1.MongoDBSearch{}
+	if err := r.kubeClient.Get(ctx, search.NamespacedName(), current); err != nil {
+		return err
+	}
+	if finalizerAdded := controllerutil.AddFinalizer(current, util.SearchMetricsForwarderFinalizer); finalizerAdded {
 		log.Info("Adding finalizer to the MongoDBSearch resource")
-		if err := r.kubeClient.Update(ctx, search); err != nil {
+		if err := r.kubeClient.Update(ctx, current); err != nil {
 			return err
 		}
 	}
@@ -1415,54 +1520,56 @@ func (r *MongoDBSearchMetricsForwarderReconciler) preDeletionCleanup(ctx context
 	// Ops Manager hosts to clean up.
 	workList = append(workList, r.workForRemovedClusters(search, topologyState, log)...)
 
-	// Check for running Deployments. If any exist, delete them and requeue. We must
-	// not deregister OM hosts while any forwarder pod is still running — a live collector would
-	// push metrics for those hosts, causing OM to implicitly re-add them and making the
-	// deregistration a no-op. We gate on the Deployments being fully gone (no running pods)
-	// rather than a fixed timer: once the Deployment is deleted and all its pods have terminated,
-	// there is no collector left to scrape and forward metrics.
-	//
-	// Checking before deleting ensures the requeue happens: if we deleted first and then checked,
-	// the check could find the object already gone (e.g. fake client in tests) and skip the wait.
-	anyDepFound := false
+	// Per cluster, delete the collector Deployment first and wait until it is
+	// actually gone before deregistering that cluster's Ops Manager hosts. Once
+	// the hosts are deregistered, delete its config/credentials and verify they
+	// are absent. A failure in one cluster is accumulated and must not stop the
+	// others from making independent progress.
+	var cleanupErrs error
+	var missingClients []string
+	pending := false
 	for _, w := range workList {
 		if w.Client == nil {
+			missingClients = append(missingClients, w.ClusterName)
 			continue
 		}
 		found, err := deleteForwarderDeployment(ctx, search, w, log)
 		if err != nil {
-			return workflow.Failed(err)
-		}
-		if found {
-			anyDepFound = true
-			log.Infof("Deleting metrics forwarder Deployment %s (cluster=%q) before deregistering Ops Manager hosts", search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex), w.ClusterName)
-		}
-	}
-	if anyDepFound {
-		return workflow.Pending("Waiting for metrics forwarder Deployment to be fully deleted before deregistering Ops Manager hosts")
-	}
-
-	// All Deployments are gone: deregister hosts, clean up remaining resources, and remove finalizer.
-	for _, w := range workList {
-		if w.Client == nil {
+			cleanupErrs = errors.Join(cleanupErrs, fmt.Errorf("cluster=%q: failed deleting metrics forwarder Deployment: %w", w.ClusterName, err))
 			continue
 		}
+		if found {
+			pending = true
+			log.Infof("Deleting metrics forwarder Deployment %s (cluster=%q) before deregistering Ops Manager hosts", search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex), w.ClusterName)
+			continue
+		}
+
 		clusterState := topologyState.Clusters[w.ClusterName]
 		mongotHostsToDelete := mongotPodsForFullCleanup(search, w.ClusterIndex, clusterState)
 		if err := r.cleanupRemovedMongotPods(ctx, search, mongotHostsToDelete, groupID, projectConfig, agentSecretName, log); err != nil {
-			return workflow.Failed(fmt.Errorf("cluster=%q: %w", w.ClusterName, err))
+			cleanupErrs = errors.Join(cleanupErrs, fmt.Errorf("cluster=%q: failed deregistering Ops Manager hosts: %w", w.ClusterName, err))
+			continue
 		}
+
+		clusterPending, err := r.deleteForwarderResourcesForCluster(ctx, search, w, log)
+		if err != nil {
+			cleanupErrs = errors.Join(cleanupErrs, fmt.Errorf("cluster=%q: failed deleting metrics forwarder resources: %w", w.ClusterName, err))
+			continue
+		}
+		pending = pending || clusterPending
 	}
 
-	if err := r.deleteMetricsForwarderResources(ctx, search, workList, log); err != nil {
-		return workflow.Failed(err)
+	if len(missingClients) > 0 {
+		cleanupErrs = errors.Join(cleanupErrs, fmt.Errorf("no Kubernetes client registered for metrics forwarder cleanup in cluster(s): %s", strings.Join(missingClients, ", ")))
+	}
+	if cleanupErrs != nil {
+		return workflow.Failed(cleanupErrs)
+	}
+	if pending {
+		return workflow.Pending("Waiting for metrics forwarder resources to be fully deleted before releasing the finalizer")
 	}
 
-	if finalizerRemoved := controllerutil.RemoveFinalizer(search, util.SearchMetricsForwarderFinalizer); !finalizerRemoved {
-		return workflow.Failed(fmt.Errorf("failed to remove finalizer"))
-	}
-
-	if err := r.kubeClient.Update(ctx, search); err != nil {
+	if err := removeFinalizerFrom(ctx, r.kubeClient, search, util.SearchMetricsForwarderFinalizer, log); err != nil {
 		return workflow.Failed(fmt.Errorf("failed to update resource with removed finalizer: %w", err))
 	}
 

@@ -3,17 +3,18 @@ package operator
 import (
 	"context"
 	"errors"
-	"maps"
-	"slices"
+	"fmt"
 	"time"
 
 	"go.uber.org/zap"
 	"golang.org/x/xerrors"
-	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -148,7 +149,7 @@ func newMongoDBSearchReconciler(
 	}
 }
 
-// +kubebuilder:rbac:groups=mongodb.com,resources={mongodbsearch,mongodbsearch/status},verbs=*,namespace=placeholder
+// +kubebuilder:rbac:groups=mongodb.com,resources={mongodbsearch,mongodbsearch/status,mongodbsearch/finalizers},verbs=*,namespace=placeholder
 func (r *MongoDBSearchReconciler) Reconcile(ctx context.Context, request reconcile.Request) (res reconcile.Result, e error) {
 	log := zap.S().With("MongoDBSearch", request.NamespacedName)
 	log.Info("-> MongoDBSearch.Reconcile")
@@ -158,9 +159,15 @@ func (r *MongoDBSearchReconciler) Reconcile(ctx context.Context, request reconci
 		return result, err
 	}
 
+	// Lifecycle handling comes immediately after the fetch: every live CR is
+	// registered for finalization before pause or validation, while a deleting
+	// CR only runs cleanup, whether or not reconciliation is paused. Both metadata operations use the original,
+	// unlocalized object so LocalizeToCluster can never narrow the persisted spec.
 	if !mdbSearch.DeletionTimestamp.IsZero() {
-		log.Infof("MongoDBSearch %s/%s is deleting; skipping main-controller reconcile", mdbSearch.Namespace, mdbSearch.Name)
-		return reconcile.Result{}, nil
+		return r.reconcileDeletion(ctx, mdbSearch, log)
+	}
+	if err := ensureFinalizerOn(ctx, r.kubeClient, mdbSearch, util.SearchFinalizer, log); err != nil {
+		return reconcile.Result{}, err
 	}
 
 	// Short-circuit: the disable-reconciliation annotation allows to
@@ -317,37 +324,264 @@ func (r *MongoDBSearchReconciler) getSourceMongoDBForSearch(ctx context.Context,
 	return getSearchSource(ctx, kubeClient, r.watch, search, log)
 }
 
-// OnDelete runs one best-effort cleanup pass when a MongoDBSearch is deleted.
-// Kubernetes garbage collection only works within a single cluster: resources
-// on the CR's own cluster carry owner references and are collected by
-// Kubernetes, while an owner reference on a member-cluster object pointing at
-// the central-cluster CR does nothing. This pass therefore deletes
-// member-cluster resources itself, selecting them by the search-name and
-// search-namespace labels. A same-name successor CR created within the
-// deletion window may transiently match that selection — an accepted race.
-// There are no retries and no post-restart recovery: anything this pass misses
-// is logged and left to manual cleanup.
-func (r *MongoDBSearchReconciler) OnDelete(ctx context.Context, obj runtime.Object, log *zap.SugaredLogger) error {
-	search, ok := obj.(*searchv1.MongoDBSearch)
-	if !ok {
-		return xerrors.Errorf("expected a deleted MongoDBSearch, got %T", obj)
+// reconcileDeletion runs the finalizer lifecycle for an already-deleting
+// MongoDBSearch. It deliberately bypasses source lookup, validation, image
+// checks and cluster localization: none of them are needed to release owned
+// resources, and a bad spec or missing source must never block deletion.
+func (r *MongoDBSearchReconciler) reconcileDeletion(ctx context.Context, search *searchv1.MongoDBSearch, log *zap.SugaredLogger) (reconcile.Result, error) {
+	if !controllerutil.ContainsFinalizer(search, util.SearchFinalizer) {
+		log.Infof("MongoDBSearch %s/%s is deleting without the removal finalizer; nothing to finalize", search.Namespace, search.Name)
+		return reconcile.Result{}, nil
 	}
 
-	for _, clusterName := range slices.Sorted(maps.Keys(r.memberClusterClientsMap)) {
-		memberClient := r.memberClusterClientsMap[clusterName]
-		errs := deleteOwnedClusterResources(ctx, memberClient, clusterName, search, log)
-		// deleteOwnedClusterResources' kind list has no Deployment, but Search
-		// also owns per-cluster Envoy and metrics-forwarder Deployments.
-		if err := memberClient.DeleteAllOf(ctx, &appsv1.Deployment{}, &mdbv1.MongodbCleanUpOptions{Namespace: search.Namespace, Labels: search.GetOwnerLabels()}); err != nil {
-			errs = errors.Join(errs, err)
+	// A paused deletion skips the cleanup, like the other removal finalizers: the annotation is the
+	// documented way to finish a deletion whose cleanup cannot succeed. The finalizer is still released,
+	// otherwise it would hold the resource forever.
+	if search.IsReconciliationDisabled() {
+		log.Infof("MongoDBSearch %s/%s cleanup skipped due to %s annotation",
+			search.Namespace, search.Name, util.DisableReconciliationAnnotation)
+	} else {
+		// Metrics owns a separate cleanup (foreground collector termination and
+		// Ops Manager host deregistration) with its own finalizer. Wait for it
+		// explicitly rather than relying on event ordering; metrics never waits for
+		// this controller, so the two cannot deadlock.
+		if controllerutil.ContainsFinalizer(search, util.SearchMetricsForwarderFinalizer) {
+			log.Infof("MongoDBSearch %s/%s is waiting for the metrics forwarder finalizer to be removed", search.Namespace, search.Name)
+			return workflow.Pending("Waiting for the metrics forwarder finalizer to be removed").WithRetry(10).ReconcileResult()
 		}
-		if errs != nil {
-			log.Warnf("Failed to clean up resources of deleted MongoDBSearch %s on cluster %q: %v", search.NamespacedName(), clusterName, errs)
+
+		pending, err := r.finalizeMemberClusterResources(ctx, search, log)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if pending {
+			return reconcile.Result{RequeueAfter: finalizationPendingRequeue}, nil
 		}
 	}
 
+	if err := removeFinalizerFrom(ctx, r.kubeClient, search, util.SearchFinalizer, log); err != nil {
+		return reconcile.Result{}, err
+	}
 	r.watch.RemoveDependentWatchedResources(search.NamespacedName())
-	return nil
+	return reconcile.Result{}, nil
+}
+
+// finalizeMemberClusterResources sweeps every registered member cluster,
+// including clusters no longer listed in spec.clusters. Local (central) objects
+// are intentionally left to owner-reference garbage collection after the
+// finalizer is released: waiting for that GC from inside the finalizer would
+// deadlock, and a hub whose own cluster is member-registered must not delete
+// central state through the member alias. A member whose locality probe cannot
+// be resolved is skipped with an error so the finalizer is retained; the other
+// member clients still run.
+func (r *MongoDBSearchReconciler) finalizeMemberClusterResources(ctx context.Context, search *searchv1.MongoDBSearch, log *zap.SugaredLogger) (bool, error) {
+	var errs error
+	pending := false
+
+	for clusterName, memberClient := range r.memberClusterClientsMap {
+		if memberClient == nil {
+			errs = errors.Join(errs, fmt.Errorf("no Kubernetes client registered for cluster %q", clusterName))
+			continue
+		}
+		local, err := mongoDBSearchIsLocal(ctx, memberClient, search)
+		if err != nil {
+			// Locality is unresolved, so neither answer is safe: sweeping could
+			// delete objects owner-reference GC owns, and skipping could leak
+			// them. Report it, keep the finalizer, and let other members progress.
+			errs = errors.Join(errs, fmt.Errorf("failed probing whether MongoDBSearch %s is local to cluster %q: %w", search.NamespacedName(), clusterName, err))
+			continue
+		}
+		clusterPending, err := deleteOwnedSearchClusterResourcesForFinalization(ctx, memberClient, clusterName, search, local, log)
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("failed deleting member resources in cluster %q: %w", clusterName, err))
+		}
+		pending = pending || clusterPending
+	}
+
+	required, err := r.requiredCleanupClusters(ctx, search)
+	if err != nil {
+		return pending, errors.Join(errs, err)
+	}
+	for clusterName := range required {
+		if _, ok := r.memberClusterClientsMap[clusterName]; !ok {
+			errs = errors.Join(errs, fmt.Errorf("no Kubernetes client registered for cluster %q", clusterName))
+		}
+	}
+
+	return pending, errs
+}
+
+// requiredCleanupClusters returns the cluster names that need a registered Kubernetes client for
+// cleanup. In hub mode that is every named current spec cluster plus every cluster still recorded
+// in the persisted metrics topology: a cluster removed from the spec can still own resources, and
+// a missing client must not be reported as successful cleanup. Operator-per-cluster mode has no
+// sibling clients by design and only cleans its own cluster, so it requires none.
+func (r *MongoDBSearchReconciler) requiredCleanupClusters(ctx context.Context, search *searchv1.MongoDBSearch) (map[string]struct{}, error) {
+	required := make(map[string]struct{})
+	if r.operatorClusterName != "" {
+		return required, nil
+	}
+
+	for _, cluster := range search.Spec.Clusters {
+		if cluster.Name != "" {
+			required[cluster.Name] = struct{}{}
+		}
+	}
+
+	store := NewStateStore[searchTopologyState](metricsForwarderStateOwner{MongoDBSearch: search}, search.GetOwnerReferences(), r.kubeClient)
+	topology, err := store.ReadState(ctx)
+	if apierrors.IsNotFound(err) {
+		return required, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the persisted metrics topology for cleanup verification: %w", err)
+	}
+	for clusterName := range topology.Clusters {
+		if clusterName != "" {
+			required[clusterName] = struct{}{}
+		}
+	}
+	return required, nil
+}
+
+// searchLocalityProbeTimeout bounds the member cached read that proves whether a
+// MongoDBSearch CR incarnation is local to that member. A member with the Search
+// CRD installed but without list/watch RBAC for it never syncs that informer, so
+// an unbounded cached Get would block this reconcile forever.
+const searchLocalityProbeTimeout = 5 * time.Second
+
+// mongoDBSearchIsLocal reports whether this member client can read the exact CR incarnation. Owner
+// references alone do not prove locality: a hub writes them for objects it provisions, and an old
+// router bug could leave a matching reference on a member that does not even have the CRD, where
+// native garbage collection will never remove the object.
+//
+// Only a definitive answer resolves locality. A missing object or GVK means the CR is not local; a
+// bounded read that times out (for example because the member cache cannot sync the GVK) or that is
+// forbidden/transient is returned as an error so cleanup keeps the finalizer and retries instead of
+// treating the unresolved client as non-local and deleting objects that owner-reference GC owns.
+func mongoDBSearchIsLocal(ctx context.Context, c kubernetesClient.Client, search *searchv1.MongoDBSearch) (bool, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, searchLocalityProbeTimeout)
+	defer cancel()
+
+	existing := &searchv1.MongoDBSearch{}
+	if err := c.Get(probeCtx, search.NamespacedName(), existing); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return existing.UID == search.UID, nil
+}
+
+// deleteOwnedSearchClusterResourcesForFinalization reaps the label-owned Search
+// resources that will not be collected by native garbage collection and reports
+// whether any remain. Resources carrying a valid local owner reference (central
+// state, credentials and workloads) are left to GC; that is what makes a named
+// central-as-member topology safe: its named-member workloads carry no owner
+// reference even though the member client addresses the central API, so they are
+// deleted here instead of leaking. Required central bookkeeping ConfigMaps are
+// protected by name as well, because the generic finalization helper only knows
+// about "<name>-state".
+func deleteOwnedSearchClusterResourcesForFinalization(ctx context.Context, c kubernetesClient.Client, clusterName string, search *searchv1.MongoDBSearch, local bool, log *zap.SugaredLogger) (bool, error) {
+	listOptions := &client.ListOptions{
+		Namespace:     search.Namespace,
+		LabelSelector: labels.SelectorFromValidatedSet(search.GetOwnerLabels()),
+	}
+	kinds := []struct {
+		kind string
+		list client.ObjectList
+	}{
+		{kind: "Services", list: &corev1.ServiceList{}},
+		{kind: "StatefulSets", list: &appsv1.StatefulSetList{}},
+		{kind: "ConfigMaps", list: &corev1.ConfigMapList{}},
+		{kind: "Secrets", list: &corev1.SecretList{}},
+		{kind: "Deployments", list: &appsv1.DeploymentList{}},
+	}
+
+	var errs error
+	for _, entry := range kinds {
+		if err := c.List(ctx, entry.list, listOptions); err != nil {
+			errs = errors.Join(errs, xerrors.Errorf("failed listing %s of MongoDBSearch %s in cluster %q: %w", entry.kind, search.NamespacedName(), clusterName, err))
+			continue
+		}
+		items, err := meta.ExtractList(entry.list)
+		if err != nil {
+			errs = errors.Join(errs, xerrors.Errorf("failed extracting %s of MongoDBSearch %s in cluster %q: %w", entry.kind, search.NamespacedName(), clusterName, err))
+			continue
+		}
+		for _, item := range items {
+			obj, ok := item.(client.Object)
+			if !ok {
+				continue
+			}
+			switch {
+			case isProtectedSearchBookkeeping(obj, search):
+				log.Infof("Preserving central Search bookkeeping %T %s/%s in cluster %s during finalization", obj, obj.GetNamespace(), obj.GetName(), clusterName)
+				continue
+			case local && hasLocalSearchOwnerReference(obj, search):
+				log.Infof("Leaving %T %s/%s in cluster %s to owner-reference garbage collection", obj, obj.GetNamespace(), obj.GetName(), clusterName)
+				continue
+			}
+			if err := c.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+				errs = errors.Join(errs, xerrors.Errorf("failed deleting %T %s/%s in cluster %q: %w", obj, obj.GetNamespace(), obj.GetName(), clusterName, err))
+			}
+		}
+	}
+
+	pending := false
+	for _, entry := range kinds {
+		if err := c.List(ctx, entry.list, listOptions); err != nil {
+			errs = errors.Join(errs, xerrors.Errorf("failed verifying removal of %s of MongoDBSearch %s in cluster %q: %w", entry.kind, search.NamespacedName(), clusterName, err))
+			continue
+		}
+		items, err := meta.ExtractList(entry.list)
+		if err != nil {
+			errs = errors.Join(errs, xerrors.Errorf("failed extracting %s of MongoDBSearch %s in cluster %q: %w", entry.kind, search.NamespacedName(), clusterName, err))
+			continue
+		}
+		for _, item := range items {
+			obj, ok := item.(client.Object)
+			if !ok || isProtectedSearchBookkeeping(obj, search) || (local && hasLocalSearchOwnerReference(obj, search)) {
+				continue
+			}
+			pending = true
+			log.Infof("%s associated with %s are still present in cluster %s after the delete request", entry.kind, search.NamespacedName(), clusterName)
+			break
+		}
+	}
+	return pending, errs
+}
+
+// protectedSearchBookkeepingConfigMapNames are the central-only state stores.
+// "<name>-state" is the generic source StateStore; the other two are Search's
+// routing state and metrics-forwarder topology state.
+func protectedSearchBookkeepingConfigMapNames(search *searchv1.MongoDBSearch) map[string]struct{} {
+	return map[string]struct{}{
+		search.Name + "-state":                     {},
+		searchcontroller.SearchStateCMName(search): {},
+		metricsForwarderStateConfigMapName(search): {},
+	}
+}
+
+func isProtectedSearchBookkeeping(obj client.Object, search *searchv1.MongoDBSearch) bool {
+	cm, ok := obj.(*corev1.ConfigMap)
+	if !ok {
+		return false
+	}
+	_, protected := protectedSearchBookkeepingConfigMapNames(search)[cm.Name]
+	return protected
+}
+
+// hasLocalSearchOwnerReference reports whether the object names this
+// MongoDBSearch incarnation as an owner. It is only meaningful together with a
+// proven local cluster; a reference alone does not make native GC applicable.
+func hasLocalSearchOwnerReference(obj client.Object, search *searchv1.MongoDBSearch) bool {
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.Kind == "MongoDBSearch" && ref.Name == search.Name && ref.UID == search.UID {
+			return true
+		}
+	}
+	return false
 }
 
 // deleteMemberSearchResources reaps one removed cluster's label-owned Search
@@ -437,11 +671,11 @@ func centralMongoDBSearchResourceWatches(r *MongoDBSearchReconciler) []mongoDBSe
 	searchOwnerHandler := handler.EnqueueRequestsFromMapFunc(khandler.EnqueueMemberClusterObjectToSearch)
 	searchOwnerPredicates := []predicate.Predicate{watch.PredicatesForMultiClusterSearchResource()}
 	return []mongoDBSearchResourceWatch{
-		// The delete override runs the one-shot best-effort cleanup pass with the
-		// deleted CR object; create/update events enqueue normally.
+		// Finalization runs from Reconcile under the SearchFinalizer; delete
+		// events use the standard enqueue handler like every other event.
 		{
 			obj:     &searchv1.MongoDBSearch{},
-			handler: &ResourceEventHandler{deleter: r},
+			handler: &handler.EnqueueRequestForObject{},
 		},
 		{
 			obj:     &mdbv1.MongoDB{},
