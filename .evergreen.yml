@@ -1898,21 +1898,9 @@ buildvariants:
 
   - name: e2e_mdb_openshift_ubi_cloudqa
     batchtime: 60
-    expansions:
-      # Four OpenShift variants share one cluster, so every concurrent
-      # test's operator pod competes for the same CPU.
-      MDB_OPERATOR_CPU_REQUEST: 100m
     display_name: e2e_mdb_openshift_ubi_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite" ]
-    depends_on:
-      - name: build_operator_ubi
-        variant: init_test_run
-      - name: build_init_database_image_ubi
-        variant: init_test_run
-      - name: build_database_image_ubi
-        variant: init_test_run
-      - name: build_test_image
-        variant: init_test_run
+    <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-small
     tasks:
@@ -1920,19 +1908,9 @@ buildvariants:
 
   - name: e2e_static_openshift_mdb_ubi_cloudqa
     batchtime: 60
-    expansions:
-      # Four OpenShift variants share one cluster, so every concurrent
-      # test's operator pod competes for the same CPU.
-      MDB_OPERATOR_CPU_REQUEST: 100m
     display_name: e2e_static_openshift_mdb_ubi_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite" ]
-    depends_on:
-      - name: build_operator_ubi
-        variant: init_test_run
-      - name: build_test_image
-        variant: init_test_run
-      - name: build_init_database_image_ubi
-        variant: init_test_run
+    <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-small
     tasks:
@@ -1941,19 +1919,9 @@ buildvariants:
 
   - name: e2e_static_openshift_mdb_ubi9_slim_cloudqa
     batchtime: 60
-    expansions:
-      # Four OpenShift variants share one cluster, so every concurrent
-      # test's operator pod competes for the same CPU.
-      MDB_OPERATOR_CPU_REQUEST: 100m
     display_name: e2e_static_openshift_mdb_ubi9_slim_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite", "cloudqa", "static" ]
-    depends_on:
-      - name: build_operator_ubi
-        variant: init_test_run
-      - name: build_test_image
-        variant: init_test_run
-      - name: build_init_database_image_ubi
-        variant: init_test_run
+    <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-small
     tasks:
@@ -1962,10 +1930,6 @@ buildvariants:
 
   - name: e2e_mdb_openshift_search_ubi_cloudqa
     batchtime: 60
-    expansions:
-      # Four OpenShift variants share one cluster, so every concurrent
-      # test's operator pod competes for the same CPU.
-      MDB_OPERATOR_CPU_REQUEST: 100m
     display_name: e2e_mdb_openshift_search_ubi_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite" ]
     run_on:
