@@ -11,7 +11,6 @@ include:
   - filename: .evergreen-tasks.yml
   - filename: .evergreen-mco.yml
   - filename: .evergreen-snippets.yml
-  - filename: .evergreen-release.yml
   - filename: .evergreen-release-publish.yml
 
 variables:
@@ -314,9 +313,6 @@ patch_aliases:
   - alias: "release_current_agents_manually"
     variant_tags: [ "release_current_agents_manually" ]
     task: ".*"
-  - alias: "smoke_test_release"
-    variant_tags: [ "e2e_smoke_release_test_suite" ]
-    task_tags: [ "patch-run" ]
   - alias: "smoke_test"
     variant_tags: [ "e2e_smoke_test_suite" ]
     task_tags: [ "patch-run" ]
@@ -361,10 +357,6 @@ patch_aliases:
   - alias: "voyage"
     description: "Run Voyage variants"
     variant_tags: [ "e2e_voyage_test_suite" ]
-    task: ".*"
-  - alias: "deprecated-release"
-    description: "Legacy release process (rebuilds and retests before publishing)"
-    variant_tags: [ "deprecated-release" ]
     task: ".*"
   - alias: "release-publish"
     description: "New release process (publishes already-promoted images without rebuilding)"
@@ -452,12 +444,10 @@ github_checks_aliases:
   - variant: ".*"
     task: ".*"
 
-# Triggered on git tag. A decider task inspects the tag annotation:
-# "[new]" → release-publish pipeline, otherwise → deprecated-release.
-# The decider creates an Evergreen patch via the matching alias.
+# Triggered on version git tags; run the publish-only release pipeline.
 git_tag_aliases:
   - git_tag: "^1\\.\\d+\\.\\d+$" # Bump with major releases
-    variant_tags: [ "release-decider" ]
+    variant_tags: [ "release-publish" ]
     task: ".*"
 
 tasks:
