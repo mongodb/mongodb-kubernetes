@@ -2323,6 +2323,23 @@ func TestNoExternalDomainChanges(t *testing.T) {
 			errorMsg:    "Cannot remove externalDomain from an existing MongoDB resource",
 		},
 		{
+			name:    "replica set removing an empty external domain",
+			oldSpec: replicaSetSpecWithExternalDomain(new("")),
+			newSpec: replicaSetSpecWithExternalDomain(nil),
+		},
+		{
+			name:    "sharded cluster removing an empty top level external domain inherited by every tier",
+			oldSpec: MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster, ExternalAccessConfiguration: &ExternalAccessConfiguration{ExternalDomain: new("")}}},
+			newSpec: MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}},
+		},
+		{
+			name:        "sharded cluster removing a non-empty tier override is still rejected",
+			oldSpec:     MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster, ExternalAccessConfiguration: &ExternalAccessConfiguration{ExternalDomain: new("")}}, ShardedClusterSpec: ShardedClusterSpec{ShardSpec: &ShardedClusterComponentSpec{ExternalAccessConfiguration: &ExternalAccessConfiguration{ExternalDomain: new("shard.example.com")}}}},
+			newSpec:     MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster, ExternalAccessConfiguration: &ExternalAccessConfiguration{ExternalDomain: new("")}}, ShardedClusterSpec: ShardedClusterSpec{ShardSpec: &ShardedClusterComponentSpec{}}},
+			expectError: true,
+			errorMsg:    "Cannot remove externalDomain for shard",
+		},
+		{
 			name:    "multi cluster removing an empty external domain",
 			oldSpec: multiClusterShardedSpec([]string{"c1"}, map[string]*string{"c1": new("")}),
 			newSpec: multiClusterShardedSpec([]string{"c1"}, map[string]*string{"c1": nil}),
