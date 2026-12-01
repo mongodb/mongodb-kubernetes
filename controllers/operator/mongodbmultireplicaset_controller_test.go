@@ -302,7 +302,7 @@ func TestMultiReplicaSetAgentHostname(t *testing.T) {
 					}
 					agent := operatorConstruct.AgentContainer(sts)
 					require.NotNil(t, agent)
-					assert.Equal(t, corev1.EnvVar{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: hostname}, agent.Env[len(agent.Env)-1])
+					assert.Equal(t, corev1.EnvVar{Name: "MONGODB_AGENT_OVERRIDE_LOCAL_HOST", Value: hostname}, agent.Env[len(agent.Env)-1])
 					assert.Contains(t, agent.Env, operatorConstruct.PodNameEnvVar())
 					assert.Empty(t, sts.Spec.Template.Spec.Containers[0].Args)
 					for _, c := range append(sts.Spec.Template.Spec.Containers, sts.Spec.Template.Spec.InitContainers...) {

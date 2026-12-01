@@ -101,9 +101,9 @@ fi
 
 agentOpts=(-f /etc/mongodb-agent/automation-agent.conf)
 
-# TODO(KUBE-761): once every supported agent reads MONGODB_AGENT_OVERRIDE_LOCAL_HOST, set that instead and drop this flag.
-if [[ ${MDB_AGENT_HOSTNAME_OVERRIDE+x} ]]; then
-  agentOpts+=("-overrideLocalHost=${MDB_AGENT_HOSTNAME_OVERRIDE}")
+# TODO(KUBE-761): drop this flag once every supported agent reads MONGODB_AGENT_OVERRIDE_LOCAL_HOST itself.
+if [[ ${MONGODB_AGENT_OVERRIDE_LOCAL_HOST+x} ]]; then
+  agentOpts+=("-overrideLocalHost=${MONGODB_AGENT_OVERRIDE_LOCAL_HOST}")
 fi
 
 # Remove stale agent health status file if exists.

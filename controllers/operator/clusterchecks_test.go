@@ -289,7 +289,7 @@ func (c *clusterChecks) checkAgentHostnames(ctx context.Context, expectedPodName
 	for _, sts := range stsList.Items {
 		agent := construct.AgentContainer(sts)
 		require.NotNil(c.t, agent, "clusterName: %s, sts: %s", c.clusterName, sts.Name)
-		hostname := env.ToMap(agent.Env...)["MDB_AGENT_HOSTNAME_OVERRIDE"]
+		hostname := env.ToMap(agent.Env...)["MONGODB_AGENT_OVERRIDE_LOCAL_HOST"]
 		for i := range int(*sts.Spec.Replicas) {
 			podName := fmt.Sprintf("%s-%d", sts.Name, i)
 			expected, ok := expectedPodNameToHostnameMap[podName]

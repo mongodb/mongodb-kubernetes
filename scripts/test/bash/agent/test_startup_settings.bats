@@ -9,7 +9,7 @@ setup() {
     export BASE_URL="https://ops-manager.example.com"
     export GROUP_ID="project"
     export MDB_STATIC_CONTAINERS_ARCHITECTURE=""
-    unset MDB_AGENT_HOSTNAME_OVERRIDE
+    unset MONGODB_AGENT_OVERRIDE_LOCAL_HOST
     export AGENT_FLAGS="-logLevel=DEBUG,"
     export MDB_LOG_FILE_AUTOMATION_AGENT_VERBOSE="${MMS_LOG_DIR}/verbose.log"
     export MDB_LOG_FILE_AUTOMATION_AGENT="${MMS_LOG_DIR}/agent.log"
@@ -79,7 +79,7 @@ PY
 
 @test "static shim bootstraps the launcher without positional arguments" {
     export MDB_STATIC_CONTAINERS_ARCHITECTURE=true
-    export MDB_AGENT_HOSTNAME_OVERRIDE="pod-0.example.com"
+    export MONGODB_AGENT_OVERRIDE_LOCAL_HOST="pod-0.example.com"
     run bash "${FIXTURE_ROOT}/shim.sh"
     [ "${status}" -eq 0 ]
     [ "$(cat "${CAPTURE_FILE}")" = $'-f\n/etc/mongodb-agent/automation-agent.conf\n-overrideLocalHost=pod-0.example.com' ]
@@ -89,7 +89,7 @@ PY
     for architecture in "" true; do
         export MDB_STATIC_CONTAINERS_ARCHITECTURE="${architecture}"
         for hostname in "pod-0.example.com" "pod-0-svc.ns.svc.custom.local" ""; do
-            export MDB_AGENT_HOSTNAME_OVERRIDE="${hostname}"
+            export MONGODB_AGENT_OVERRIDE_LOCAL_HOST="${hostname}"
             run bash "${FIXTURE_ROOT}/scripts/agent-launcher.sh"
             [ "${status}" -eq 0 ]
             [ "$(cat "${CAPTURE_FILE}")" = "$(printf '%s\n' -f /etc/mongodb-agent/automation-agent.conf "-overrideLocalHost=${hostname}")" ]
@@ -98,10 +98,10 @@ PY
 }
 
 @test "hostname is passed through without shell evaluation" {
-    export MDB_AGENT_HOSTNAME_OVERRIDE='$(not-a-command); $HOME, "host"'
+    export MONGODB_AGENT_OVERRIDE_LOCAL_HOST='$(not-a-command); $HOME, "host"'
     run bash "${FIXTURE_ROOT}/scripts/agent-launcher.sh"
     [ "${status}" -eq 0 ]
-    [ "$(cat "${CAPTURE_FILE}")" = "$(printf '%s\n' -f /etc/mongodb-agent/automation-agent.conf "-overrideLocalHost=${MDB_AGENT_HOSTNAME_OVERRIDE}")" ]
+    [ "$(cat "${CAPTURE_FILE}")" = "$(printf '%s\n' -f /etc/mongodb-agent/automation-agent.conf "-overrideLocalHost=${MONGODB_AGENT_OVERRIDE_LOCAL_HOST}")" ]
 }
 
 @test "a leftover hostname ConfigMap file is ignored" {

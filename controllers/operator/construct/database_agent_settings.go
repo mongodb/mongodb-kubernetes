@@ -201,7 +201,7 @@ func agentSettingsConfigMap(sts appsv1.StatefulSet, settings mdbv1.StartupParame
 	}, nil
 }
 
-const agentHostnameOverrideEnv = "MDB_AGENT_HOSTNAME_OVERRIDE"
+const agentHostnameOverrideEnv = "MONGODB_AGENT_OVERRIDE_LOCAL_HOST"
 
 // applyAgentSettings finishes the agent part of the pod template: the settings mount, the override
 // key volume, the hostname env and the rollout hash. DatabaseStatefulSetHelper runs it after the
