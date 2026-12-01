@@ -489,6 +489,11 @@ func (in *DbCommonSpec) DeepCopyInto(out *DbCommonSpec) {
 		*out = new(ExternalAccessConfiguration)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.InternalConnectivity != nil {
+		in, out := &in.InternalConnectivity, &out.InternalConnectivity
+		*out = new(InternalConnectivityConfiguration)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Persistent != nil {
 		in, out := &in.Persistent, &out.Persistent
 		*out = new(bool)
@@ -1035,11 +1040,6 @@ func (in *MongoDbSpec) DeepCopyInto(out *MongoDbSpec) {
 	if in.PodSpec != nil {
 		in, out := &in.PodSpec, &out.PodSpec
 		*out = new(MongoDbPodSpec)
-		(*in).DeepCopyInto(*out)
-	}
-	if in.InternalConnectivity != nil {
-		in, out := &in.InternalConnectivity, &out.InternalConnectivity
-		*out = new(InternalConnectivityConfiguration)
 		(*in).DeepCopyInto(*out)
 	}
 	if in.MemberConfig != nil {

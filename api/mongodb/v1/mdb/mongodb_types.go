@@ -363,10 +363,11 @@ type ClusterSpecItem struct {
 	// ExternalAccessConfiguration provides external access configuration for Multi-Cluster.
 	// +optional
 	ExternalAccessConfiguration *ExternalAccessConfiguration `json:"externalAccess,omitempty"`
-	// InternalConnectivity customizes this member cluster's per-pod internal Services. It is merged
-	// on top of the top-level spec.internalConnectivity and the per-component (spec.shard/configSrv/mongos)
-	// values (per annotation key, the most specific entry wins). It is only honoured by the MongoDB
-	// kind's multi-cluster sharded topology.
+	// InternalConnectivity customizes this member cluster's per-pod internal Services. The
+	// per-member-cluster entries are merged on top of the top-level spec.internalConnectivity
+	// (and, on the MongoDB kind, the per-component spec.shard/configSrv/mongos) values (per
+	// annotation key, the most specific entry wins). It is honoured by the MongoDB kind's
+	// multi-cluster sharded topology and by the MongoDBMultiCluster kind.
 	// +optional
 	InternalConnectivity *InternalConnectivityConfiguration `json:"internalConnectivity,omitempty"`
 	// Amount of members for this MongoDB Replica Set
@@ -530,6 +531,14 @@ type DbCommonSpec struct {
 	// +optional
 	ExternalAccessConfiguration *ExternalAccessConfiguration `json:"externalAccess,omitempty"`
 
+	// InternalConnectivity customizes the multi-cluster per-pod internal Services
+	// ("<pod>-svc") the operator creates for this resource. Per-component (spec.shard,
+	// spec.configSrv, spec.mongos) and per-member-cluster (clusterSpecList[]) entries are merged
+	// on top of this one; more specific entries win on annotation key conflicts. On the MongoDB
+	// kind it has no effect on single-cluster deployments.
+	// +optional
+	InternalConnectivity *InternalConnectivityConfiguration `json:"internalConnectivity,omitempty"`
+
 	Persistent *bool `json:"persistent,omitempty"`
 	// The type of MongoDB deployment. One of 'ReplicaSet', 'ShardedCluster' and 'Standalone'.
 	// Standalone is deprecated and will not be supported in the next major version, migrate to a
@@ -606,13 +615,6 @@ type MongoDbSpec struct {
 	Members int             `json:"members,omitempty"`
 	PodSpec *MongoDbPodSpec `json:"podSpec,omitempty"`
 
-	// InternalConnectivity customizes the multi-cluster per-pod internal Services
-	// ("<pod>-svc") the operator creates for this MongoDB resource. Per-component (spec.shard,
-	// spec.configSrv, spec.mongos) and per-member-cluster (clusterSpecList[]) entries are merged
-	// on top of this one; more specific entries win on annotation key conflicts. It has no effect
-	// on single-cluster deployments.
-	// +optional
-	InternalConnectivity *InternalConnectivityConfiguration `json:"internalConnectivity,omitempty"`
 	// DEPRECATED please use `spec.statefulSet.spec.serviceName` to provide a custom service name.
 	// this is an optional service, it will get the name "<rsName>-service" in case not provided
 	Service string `json:"service,omitempty"`
@@ -1122,6 +1124,14 @@ func (d *DbCommonSpec) GetAdditionalMongodConfig() *AdditionalMongodConfig {
 	}
 
 	return d.AdditionalMongodConfig
+}
+
+// GetInternalConnectivityAnnotations returns the top-level internal connectivity annotations, or nil.
+func (d *DbCommonSpec) GetInternalConnectivityAnnotations() map[string]string {
+	if d.InternalConnectivity == nil {
+		return nil
+	}
+	return d.InternalConnectivity.Annotations
 }
 
 func (d *DbCommonSpec) GetRole() string {
@@ -2755,10 +2765,7 @@ func (m *MongoDbSpec) EffectiveExternalDomain(component *ShardedClusterComponent
 // the top-level value applies to all internal Services of the resource. Returns nil when no
 // annotations are configured at any level.
 func (m *MongoDbSpec) EffectiveInternalConnectivityAnnotations(component *ShardedClusterComponentSpec, memberClusterName string) map[string]string {
-	var topLevel map[string]string
-	if m.InternalConnectivity != nil {
-		topLevel = m.InternalConnectivity.Annotations
-	}
+	topLevel := m.GetInternalConnectivityAnnotations()
 
 	// Replica sets (component == nil) have no per-component level, and in the MongoDB kind
 	// multi-cluster topologies are sharded-only, so there is no clusterSpecList to consult here.

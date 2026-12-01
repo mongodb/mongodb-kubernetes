@@ -1558,6 +1558,27 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileServices(ctx context.Context,
 	return nil
 }
 
+// applyInternalConnectivityAnnotationsToService merges the effective internalConnectivity
+// annotations (top-level spec.internalConnectivity.annotations merged with the clusterSpecList
+// item's annotations, per key the item wins) onto a per-pod internal service and substitutes
+// per-pod placeholders.
+func applyInternalConnectivityAnnotationsToService(svc *corev1.Service, clusterSpecItem mdb.ClusterSpecItem, mrs *mdbmultiv1.MongoDBMultiCluster, podNum int) error {
+	annotations := mrs.Spec.EffectiveInternalConnectivityAnnotations(clusterSpecItem.ClusterName)
+	if len(annotations) == 0 {
+		return nil
+	}
+
+	svc.Annotations = merge.StringToStringMap(svc.Annotations, annotations)
+	// Internal per-pod services exist only when no externalDomain is set, so externalDomain is nil here.
+	placeholderReplacer := create.GetMultiClusterMongoDBPlaceholderReplacer(mrs.Name, mrs.Name, mrs.Namespace, clusterSpecItem.ClusterName, mrs.ClusterNum(clusterSpecItem.ClusterName), nil, mrs.Spec.ClusterDomain, podNum)
+	if processedAnnotations, replacedFlag, err := placeholderReplacer.ProcessMap(svc.Annotations); err != nil {
+		return xerrors.Errorf("failed to process annotations in internal service %s in cluster %s: %w", svc.Name, clusterSpecItem.ClusterName, err)
+	} else if replacedFlag {
+		svc.Annotations = processedAnnotations
+	}
+	return nil
+}
+
 func ensureSRVService(ctx context.Context, client service.GetUpdateCreator, svc corev1.Service, clusterName string) error {
 	err := service.CreateOrUpdateService(ctx, client, svc)
 	if err != nil && !apiErrors.IsAlreadyExists(err) {
@@ -1596,6 +1617,9 @@ func ensureServices(ctx context.Context, client service.GetUpdateCreator, client
 		// we create regular pod-services only if we don't use external domains
 		if m.Spec.GetExternalDomainForMemberCluster(clusterSpecItem.ClusterName) == nil {
 			svc = getService(m, clusterSpecItem.ClusterName, podNum)
+			if err := applyInternalConnectivityAnnotationsToService(&svc, clusterSpecItem, m, podNum); err != nil {
+				return err
+			}
 			err := service.CreateOrUpdateService(ctx, client, svc)
 			if err != nil && !apiErrors.IsAlreadyExists(err) {
 				return xerrors.Errorf("failed to create pod service %s in cluster: %s, err: %w", svc.Name, clientClusterName, err)
