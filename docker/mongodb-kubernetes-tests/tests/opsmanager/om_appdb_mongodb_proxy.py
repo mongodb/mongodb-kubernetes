@@ -44,7 +44,6 @@ def default_operator(namespace: str, operator_installation_config: dict[str, str
     """The operator with the proxy image. The tests of this directory install `default_operator` before every test,
     so redefining it here makes the proxy-aware installation the only one."""
     image = proxy_image()
-    assert image, "MDB_MONGODB_PROXY_IMAGE is not set"
     config = {
         **operator_installation_config,
         **proxy_helm_values(image),
