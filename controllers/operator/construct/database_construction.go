@@ -58,11 +58,6 @@ const (
 	AgentAPIKeySecretPath = "/mongodb-automation/agent-api-key" //nolint
 	AgentAPIKeyVolumeName = "agent-api-key"                     //nolint
 
-	AgentSettingsFileName = "automation-agent.conf"
-	AgentSettingsVolume   = "agent-settings"
-	AgentSettingsPath     = "/etc/mongodb-agent"
-	AgentSettingsHash     = "mongodb.com/agent-startup-config-hash"
-
 	// ManagedServerCABundleHashAnnotation is the database pod template annotation holding the
 	// hash of the operator-managed server CA bundle the members trust.
 	ManagedServerCABundleHashAnnotation = "managedServerCABundleHash"
