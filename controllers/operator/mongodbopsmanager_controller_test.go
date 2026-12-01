@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -391,9 +392,11 @@ func TestOpsManagerReconciler_removeWatchedResources(t *testing.T) {
 	testOm := DefaultOpsManagerBuilder().Build()
 	testOm.Spec.Backup.Enabled = true
 	testOm.Spec.Backup.OplogStoreConfigs = []omv1.DataStoreConfig{{MongoDBResourceRef: userv1.MongoDBResourceRef{Name: resourceName}}}
+	testOm.UID = types.UID(uuid.NewString())
+	testOm.Finalizers = []string{util.OpsManagerFinalizer}
 
 	omConnectionFactory := om.NewDefaultCachedOMConnectionFactory()
-	reconciler, _, _ := defaultTestOmReconciler(ctx, t, nil, "", "", testOm, nil, omConnectionFactory, architectures.NonStatic)
+	reconciler, kubeClient, _ := defaultTestOmReconciler(ctx, t, nil, "", "", testOm, nil, omConnectionFactory, architectures.NonStatic)
 	reconciler.watchMongoDBResourcesReferencedByBackup(ctx, testOm, zap.S())
 
 	key := watch.Object{
@@ -406,14 +409,12 @@ func TestOpsManagerReconciler_removeWatchedResources(t *testing.T) {
 	assert.Contains(t, reconciler.resourceWatcher.GetWatchedResources()[key], mock.ObjectKeyFromApiObject(testOm))
 
 	// watched resources list is cleared when CR is deleted
-	reconciler.OnDelete(ctx, testOm, zap.S())
+	_, err := finalizeOpsManagerDeletion(ctx, t, reconciler, kubeClient, testOm)
+	require.NoError(t, err)
 	assert.Zero(t, len(reconciler.resourceWatcher.GetWatchedResources()))
 }
 
-// TestOpsManagerReconciler_OnDeleteClusterResourceCleanup verifies the DeleteAllOf behavior:
-// - In single-cluster mode: DeleteAllOf should NOT be called (OwnerReferences handle cleanup)
-// - In multi-cluster mode: DeleteAllOf SHOULD be called (can't use OwnerReferences cross-cluster)
-func TestOpsManagerOnDelete_RemovesManagedCertificateObjects(t *testing.T) {
+func TestOpsManagerDeletion_RemovesManagedCertificateObjects(t *testing.T) {
 	ctx := context.Background()
 
 	seed := func(t *testing.T, c client.Client, namespace, prefix string, deletedLabels, recreatedLabels, nameLabels map[string]string) {
@@ -466,6 +467,7 @@ func TestOpsManagerOnDelete_RemovesManagedCertificateObjects(t *testing.T) {
 				opsManager.Spec.Security = &omv1.MongoDBOpsManagerSecurity{ManagedCertificate: &omv1.ManagedCertificate{}}
 			}
 			opsManager.SetUID("deleted-uid")
+			opsManager.Finalizers = []string{util.OpsManagerFinalizer}
 			if tc.disabled {
 				opsManager.Annotations = map[string]string{util.DisableReconciliationAnnotation: "true"}
 			}
@@ -490,7 +492,13 @@ func TestOpsManagerOnDelete_RemovesManagedCertificateObjects(t *testing.T) {
 			}
 
 			reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), memberClustersMap, images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
-			reconciler.OnDelete(ctx, opsManager, zap.S())
+			_, err := finalizeOpsManagerDeletion(ctx, t, reconciler, central, opsManager)
+			if tc.missingWest {
+				// The reachable clusters are cleaned, but the finalizer stays until the missing one is back.
+				require.ErrorContains(t, err, "west")
+			} else {
+				require.NoError(t, err)
+			}
 
 			centralLeaf := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "central-leaf", Namespace: opsManager.Namespace}}
 			centralCA := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "central-ca", Namespace: opsManager.Namespace}}
@@ -527,7 +535,7 @@ func TestOpsManagerOnDelete_RemovesManagedCertificateObjects(t *testing.T) {
 	}
 }
 
-func TestOpsManagerOnDelete_AppDB(t *testing.T) {
+func TestOpsManagerDeletion_AppDB(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("internal multi-cluster AppDB member copies are removed", func(t *testing.T) {
@@ -541,6 +549,7 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 		opsManager.Spec.AppDB.ClusterSpecList = mdbv1.ClusterSpecList{{ClusterName: "east", Members: 1}}
 		opsManager.Spec.AppDB.Security = &mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}
 		opsManager.SetUID("deleted-uid")
+		opsManager.Finalizers = []string{util.OpsManagerFinalizer}
 
 		labels := certspkg.ManagedCertificateOwnerLabels(opsManager)
 		pemName := opsManager.Spec.AppDB.Name() + "-managed-cert-pem"
@@ -552,7 +561,8 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 
 		central := mock.NewEmptyFakeClientBuilder().WithObjects(opsManager.DeepCopy()).Build()
 		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), map[string]client.Client{"east": east}, images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
-		reconciler.OnDelete(ctx, opsManager, zap.S())
+		_, err := finalizeOpsManagerDeletion(ctx, t, reconciler, central, opsManager)
+		require.NoError(t, err)
 
 		assert.True(t, apiErrors.IsNotFound(east.Get(ctx, kube.ObjectKey(opsManager.Namespace, pemName), &corev1.Secret{})))
 		assert.True(t, apiErrors.IsNotFound(east.Get(ctx, kube.ObjectKey(opsManager.Namespace, bundleName), &corev1.ConfigMap{})))
@@ -568,13 +578,15 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 		opsManager.Spec.AppDB.ClusterSpecList = mdbv1.ClusterSpecList{{ClusterName: "appdb-east", Members: 1}}
 		opsManager.Spec.AppDB.Security = &mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}
 		opsManager.SetUID("deleted-uid")
+		opsManager.Finalizers = []string{util.OpsManagerFinalizer}
 
 		labels := certspkg.ManagedCertificateOwnerLabels(opsManager)
 		east := mock.NewEmptyFakeClientBuilder().Build()
 		require.NoError(t, east.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "appdb-pem", Namespace: opsManager.Namespace, Labels: labels}}))
 		central := mock.NewEmptyFakeClientBuilder().WithObjects(opsManager.DeepCopy()).Build()
 		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), map[string]client.Client{"appdb-east": east}, images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
-		reconciler.OnDelete(ctx, opsManager, zap.S())
+		_, err := finalizeOpsManagerDeletion(ctx, t, reconciler, central, opsManager)
+		require.NoError(t, err)
 
 		assert.True(t, apiErrors.IsNotFound(east.Get(ctx, kube.ObjectKey(opsManager.Namespace, "appdb-pem"), &corev1.Secret{})))
 	})
@@ -584,6 +596,7 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 		withExternalAppDBRef(opsManager, &omv1.ExternalAppDBRef{Name: "external-appdb", Kind: omv1.ExternalAppDBRefKindMongoDB})
 		opsManager.Spec.Security = nil
 		opsManager.SetUID("deleted-uid")
+		opsManager.Finalizers = []string{util.OpsManagerFinalizer}
 
 		databaseLabels := certspkg.ManagedCertificateOwnerLabels(&metav1.ObjectMeta{UID: "database-uid"})
 		opsManagerLabels := certspkg.ManagedCertificateOwnerLabels(opsManager)
@@ -593,90 +606,13 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "om-uid-secret", Namespace: opsManager.Namespace, Labels: opsManagerLabels}},
 		).Build()
 		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), nil, images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
-		reconciler.OnDelete(ctx, opsManager, zap.S())
+		_, err := finalizeOpsManagerDeletion(ctx, t, reconciler, central, opsManager)
+		require.NoError(t, err)
 
 		assert.NoError(t, central.Get(ctx, kube.ObjectKey(opsManager.Namespace, "external-appdb-cert"), &corev1.Secret{}))
 		assert.NoError(t, central.Get(ctx, kube.ObjectKey(opsManager.Namespace, "om-uid-secret"), &corev1.Secret{}),
 			"neither the app nor backup is managed, so an Ops Manager UID label is not swept")
 	})
-}
-
-func TestOpsManagerReconciler_OnDeleteClusterResourceCleanup(t *testing.T) {
-	multiClusterSpecItems := []omv1.ClusterSpecOMItem{
-		{ClusterName: "cluster-a", Members: 1},
-		{ClusterName: "cluster-b", Members: 1},
-	}
-
-	testCases := []struct {
-		name             string
-		isMultiCluster   bool
-		clusterSpecItems []omv1.ClusterSpecOMItem
-	}{
-		{
-			name:             "SingleCluster_SkipsDeleteAllOf",
-			isMultiCluster:   false,
-			clusterSpecItems: nil,
-		},
-		{
-			name:             "MultiCluster_CallsDeleteAllOf",
-			isMultiCluster:   true,
-			clusterSpecItems: multiClusterSpecItems,
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			deleteAllOfCallCount := 0
-			omConnectionFactory := om.NewDefaultCachedOMConnectionFactory()
-
-			omBuilder := DefaultOpsManagerBuilder()
-			var memberClustersMap map[string]client.Client
-
-			// Create fake client with interceptor that tracks DeleteAllOf calls
-			deleteAllOfInterceptor := func(ctx context.Context, client client.WithWatch, obj client.Object, opts ...client.DeleteAllOfOption) error {
-				deleteAllOfCallCount++
-				return nil
-			}
-
-			if tc.isMultiCluster {
-				omBuilder.SetOpsManagerTopology(omv1.ClusterTopologyMultiCluster).
-					SetOpsManagerClusterSpecList(tc.clusterSpecItems)
-				memberClustersMap = make(map[string]client.Client)
-				for _, clusterSpec := range tc.clusterSpecItems {
-					memberFakeClientBuilder := mock.NewEmptyFakeClientBuilder()
-					memberFakeClientBuilder.WithInterceptorFuncs(interceptor.Funcs{
-						Get:         mock.GetFakeClientInterceptorGetFunc(omConnectionFactory, true, true),
-						DeleteAllOf: deleteAllOfInterceptor,
-					})
-					memberClustersMap[clusterSpec.ClusterName] = memberFakeClientBuilder.Build()
-				}
-			}
-
-			testOm := omBuilder.Build()
-			assert.Equal(t, tc.isMultiCluster, testOm.Spec.IsMultiCluster(), "topology mismatch")
-
-			fakeClientBuilder := mock.NewEmptyFakeClientBuilder()
-			fakeClientBuilder.WithObjects(testOm.DeepCopy())
-			fakeClientBuilder.WithInterceptorFuncs(interceptor.Funcs{
-				Get:         mock.GetFakeClientInterceptorGetFunc(omConnectionFactory, true, true),
-				DeleteAllOf: deleteAllOfInterceptor,
-			})
-			kubeClient := kubernetesClient.NewClient(fakeClientBuilder.Build())
-
-			reconciler := NewOpsManagerReconciler(ctx, kubeClient, memberClustersMap, images.ImageUrls{}, "", "", architectures.NonStatic, "", omConnectionFactory.GetConnectionFunc, &MockedInitializer{expectedOmURL: testOm.CentralURL(), t: t}, func(baseUrl string, user string, publicApiKey string, ca *string) api.OpsManagerAdmin {
-				return api.NewMockedAdminProvider(baseUrl, user, publicApiKey, true).(*api.MockedOmAdmin)
-			})
-
-			reconciler.OnDelete(ctx, testOm, zap.S())
-
-			if tc.isMultiCluster {
-				assert.Greater(t, deleteAllOfCallCount, 0, "DeleteAllOf should be called in multi-cluster mode")
-			} else {
-				assert.Equal(t, 0, deleteAllOfCallCount, "DeleteAllOf should not be called in single-cluster mode; cleanup relies on OwnerReferences")
-			}
-		})
-	}
 }
 
 func resetCurrMockedAdmin(t *testing.T) {
@@ -1023,6 +959,7 @@ func TestOpsManagerDeletionWithoutTheLicenseSecretWaitsForIt(t *testing.T) {
 func newLicensedOpsManager(ctx context.Context, t *testing.T) (*omv1.MongoDBOpsManager, *OpsManagerReconciler, kubernetesClient.Client) {
 	t.Helper()
 	testOm := DefaultOpsManagerBuilder().SetBackup(omv1.MongoDBOpsManagerBackup{Enabled: false}).Build()
+	testOm.UID = types.UID(uuid.NewString())
 	testOm.Spec.License = &omv1.MongoDBOpsManagerLicense{
 		SecretRef: &omv1.SecretRef{Name: "om-license"},
 	}

@@ -11,6 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
@@ -32,7 +34,15 @@ func (m MongoDBOpsManagerValidator) ValidateCreate(_ context.Context, obj runtim
 }
 
 func (m MongoDBOpsManagerValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (warnings admission.Warnings, err error) {
-	return nil, newObj.(*MongoDBOpsManager).ProcessValidationsWebhook()
+	oldOM := oldObj.(*MongoDBOpsManager)
+	newOM := newObj.(*MongoDBOpsManager)
+	// Finalizer and pause bookkeeping are metadata-only writes, but admission validates the whole
+	// object on every update. An unchanged spec stored by an older operator must not make the
+	// removal finalizer impossible to add or remove. Changed specs are still validated.
+	if apiequality.Semantic.DeepEqual(oldOM.Spec, newOM.Spec) {
+		return nil, nil
+	}
+	return nil, newOM.ProcessValidationsWebhook()
 }
 
 // ValidateDelete does nothing as we assume validation on deletion is
