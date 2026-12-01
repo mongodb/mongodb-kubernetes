@@ -22,7 +22,10 @@ _SNIPPETS_OUTPUT_DIR=${_SNIPPETS_OUTPUT_DIR:-"output"}
 # it was fetching, so a second run repeats that fetch and nothing else. Retry only
 # errors from this list: a snippet that fails for any other reason is reported
 # once, because re-running it could fail differently and hide the first cause.
-SNIPPET_MAX_ATTEMPTS=${SNIPPET_MAX_ATTEMPTS:-2}
+# Three attempts with a 10s then 20s pause match the helm retry policy above
+# (HELM_INSTALL_ATTEMPTS and HELM_INSTALL_RETRY_DELAY_SECONDS), because the proxy
+# outage that hits one fetch usually hits the other.
+SNIPPET_MAX_ATTEMPTS=${SNIPPET_MAX_ATTEMPTS:-3}
 SNIPPET_RETRY_DELAY_SECONDS=${SNIPPET_RETRY_DELAY_SECONDS:-10}
 SNIPPET_NETWORK_ERRORS=(
   "server reported 618"
@@ -169,7 +172,7 @@ function run() {
     fi
     attempt=$((attempt + 1))
     echo "$(date +"%Y-%m-%d %H:%M:%S") Retrying ${cmd} after a network failure (attempt ${attempt}/${SNIPPET_MAX_ATTEMPTS})"
-    sleep "${SNIPPET_RETRY_DELAY_SECONDS}"
+    sleep "$((SNIPPET_RETRY_DELAY_SECONDS * (attempt - 1)))"
   done
   local duration=$((SECONDS - start_time))
   if [[ ${ret} == 0 ]]; then
@@ -216,7 +219,7 @@ function run_for_output() {
     fi
     attempt=$((attempt + 1))
     echo "$(date +"%Y-%m-%d %H:%M:%S") Retrying ${cmd} after a network failure (attempt ${attempt}/${SNIPPET_MAX_ATTEMPTS})"
-    sleep "${SNIPPET_RETRY_DELAY_SECONDS}"
+    sleep "$((SNIPPET_RETRY_DELAY_SECONDS * (attempt - 1)))"
   done
   local duration=$((SECONDS - start_time))
   if [[ ${ret} == 0 ]]; then
