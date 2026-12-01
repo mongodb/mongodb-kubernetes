@@ -55,9 +55,9 @@ LEGACY_SECRETS = [
 @fixture(scope="module")
 def multi_cluster_operator(cert_manager: str, namespace: str) -> Operator:
     """Installs the operator with operator-managed certificates enabled, after cert-manager, and with
-    automatic recovery turned off (see the module docstring). In multi-cluster mode the kubectl-mongodb
-    setup tool creates the operator RBAC, so the cert-manager RBAC is asked for there. This overrides
-    the fixture of the same name in tests/conftest.py for this module only."""
+    automatic recovery turned off (see the module docstring). The chart grants the cert-manager RBAC
+    from the security.managedCertificate.enabled value. This overrides the fixture of the same name in
+    tests/conftest.py for this module only."""
     operator_installation_config = get_multi_cluster_operator_installation_config(namespace)
     operator_installation_config["security.managedCertificate.enabled"] = "true"
     return get_multi_cluster_operator(
