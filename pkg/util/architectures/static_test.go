@@ -85,6 +85,28 @@ func TestIsRunningStaticArchitecture(t *testing.T) {
 	}
 }
 
+func TestApplyStaticGAOverride(t *testing.T) {
+	tests := []struct {
+		name                string
+		defaultArchitecture DefaultArchitecture
+		enabled             bool
+		want                DefaultArchitecture
+	}{
+		{name: "static with the internal switch", defaultArchitecture: Static, enabled: true, want: StaticGA},
+		{name: "non-static with the internal switch", defaultArchitecture: NonStatic, enabled: true, want: StaticGA},
+		{name: "static without the internal switch", defaultArchitecture: Static, enabled: false, want: Static},
+		{name: "static-ga without the internal switch", defaultArchitecture: StaticGA, enabled: false, want: StaticGA},
+	}
+	for _, tt := range tests {
+		testConfig := tt
+		t.Run(testConfig.name, func(t *testing.T) {
+			if got := ApplyStaticGAOverride(testConfig.defaultArchitecture, testConfig.enabled); got != testConfig.want {
+				t.Errorf("ApplyStaticGAOverride() = %v, want %v", got, testConfig.want)
+			}
+		})
+	}
+}
+
 func TestGetImageType(t *testing.T) {
 	tests := []struct {
 		name                string
