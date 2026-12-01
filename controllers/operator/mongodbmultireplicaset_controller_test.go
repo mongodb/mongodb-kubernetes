@@ -296,9 +296,9 @@ func TestMultiReplicaSetAgentHostname(t *testing.T) {
 
 					sts := appsv1.StatefulSet{}
 					require.NoError(t, member.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.MultiStatefulsetName(mrs.ClusterNum(item.ClusterName))), &sts))
-					hostname := "$(POD_NAME)-svc." + mrs.Namespace + ".svc." + mrs.Spec.GetClusterDomain()
+					hostname := "$(MDB_POD_NAME)-svc." + mrs.Namespace + ".svc." + mrs.Spec.GetClusterDomain()
 					if domain := mrs.Spec.GetExternalDomainForMemberCluster(item.ClusterName); domain != nil {
-						hostname = "$(POD_NAME)." + *domain
+						hostname = "$(MDB_POD_NAME)." + *domain
 					}
 					agent := operatorConstruct.AgentContainer(sts)
 					require.NotNil(t, agent)

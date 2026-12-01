@@ -44,7 +44,6 @@ func MultiClusterReplicaSetOptions(additionalOpts ...func(options *construct.Dat
 			StsLabels:               mdbm.GetOwnerLabels(),
 			OwnerReference:          nil,
 			MultiClusterMode:        true,
-			AgentHostnameOverride:   construct.AgentHostnameOverride(nil, true, mdbm.Namespace, mdbm.Spec.GetClusterDomain()),
 			StatefulSetSpecOverride: &stsSpec,
 			StsType:                 construct.MultiReplicaSet,
 			DownloadBase:            mdbm.Spec.GetDownloadBase(),

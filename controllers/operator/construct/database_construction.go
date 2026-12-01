@@ -170,7 +170,7 @@ type DatabaseStatefulSetOptions struct {
 	// The name override is used for naming the statefulset and the pod affinity label.
 	// The certificate secrets and other dependencies named using the resource name will use the `Name` field.
 	StatefulSetNameOverride string // this needs to be overriden of the
-	// AgentHostnameOverride is the advertised hostname, built on $(POD_NAME) so Kubernetes expands it per pod.
+	// AgentHostnameOverride is the advertised hostname, built on $(MDB_POD_NAME) so Kubernetes expands it per pod.
 	AgentHostnameOverride string
 
 	AgentDebug          bool

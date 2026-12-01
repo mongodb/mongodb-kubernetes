@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
+	"github.com/mongodb/mongodb-kubernetes/pkg/dns"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
@@ -289,12 +290,11 @@ func setAgentHostnameEnv(agent *corev1.Container, opts DatabaseStatefulSetOption
 	}
 }
 
-// ensurePodNameEnv adds POD_NAME unless the pod template already defines it, so the generated
-// hostname can reference it.
+// ensurePodNameEnv replaces any MDB_POD_NAME from the pod template, so a customer value cannot
+// change the generated hostname.
 func ensurePodNameEnv(agent *corev1.Container) {
-	if _, defined := env.ToMap(agent.Env...)[PodNameEnv]; !defined {
-		agent.Env = append(agent.Env, PodNameEnvVar())
-	}
+	agent.Env = slices.DeleteFunc(agent.Env, func(variable corev1.EnvVar) bool { return variable.Name == PodNameEnv })
+	agent.Env = append(agent.Env, PodNameEnvVar())
 }
 
 // appendHostnameEnv appends last because Kubernetes expands references using the entries that
@@ -345,22 +345,20 @@ func replaceVolume(template *corev1.PodTemplateSpec, volume corev1.Volume) {
 }
 
 // PodNameEnv holds the pod name from the Downward API so AgentHostnameOverride can reference it.
-const PodNameEnv = "POD_NAME"
+// The operator always sets it, so a customer POD_NAME or MDB_POD_NAME cannot change the advertised hostname.
+const PodNameEnv = "MDB_POD_NAME"
 
 // AgentHostnameOverride returns the hostname the agent advertises, or "" to keep the pod's own hostname.
 // It must match the hostnames the operator registers in the automation config (see pkg/dns).
 func AgentHostnameOverride(externalDomain *string, multiCluster bool, namespace, clusterDomain string) string {
+	podName := fmt.Sprintf("$(%s)", PodNameEnv)
+	if multiCluster {
+		return dns.GetMultiClusterPodServiceFQDNForPod(podName, namespace, externalDomain, clusterDomain)
+	}
 	if externalDomain != nil && *externalDomain != "" {
-		return fmt.Sprintf("$(%s).%s", PodNameEnv, *externalDomain)
+		return dns.GetPodExternalFQDN(podName, *externalDomain)
 	}
-	if !multiCluster {
-		return ""
-	}
-	domain := "cluster.local"
-	if clusterDomain != "" {
-		domain = strings.TrimPrefix(clusterDomain, ".")
-	}
-	return fmt.Sprintf("$(%s)-svc.%s.svc.%s", PodNameEnv, namespace, domain)
+	return ""
 }
 
 // PodNameEnvVar exposes the pod name through the Downward API.

@@ -280,7 +280,7 @@ func (c *clusterChecks) checkMMSCAConfigMap(ctx context.Context, configMapName s
 	assert.Contains(c.t, cm.Data, util.CaCertMMS, "clusterName: %s", c.clusterName)
 }
 
-// checkAgentHostnames expands each pod's $(POD_NAME)-based agent hostname and compares it with the
+// checkAgentHostnames expands each pod's $(MDB_POD_NAME)-based agent hostname and compares it with the
 // hostname the operator registers for that pod.
 func (c *clusterChecks) checkAgentHostnames(ctx context.Context, expectedPodNameToHostnameMap map[string]string) {
 	stsList := appsv1.StatefulSetList{}
@@ -294,7 +294,7 @@ func (c *clusterChecks) checkAgentHostnames(ctx context.Context, expectedPodName
 			podName := fmt.Sprintf("%s-%d", sts.Name, i)
 			expected, ok := expectedPodNameToHostnameMap[podName]
 			require.True(c.t, ok, "clusterName: %s, no expected hostname for pod %s", c.clusterName, podName)
-			assert.Equal(c.t, expected, strings.ReplaceAll(hostname, "$(POD_NAME)", podName), "clusterName: %s", c.clusterName)
+			assert.Equal(c.t, expected, strings.ReplaceAll(hostname, "$("+construct.PodNameEnv+")", podName), "clusterName: %s", c.clusterName)
 			checked++
 		}
 	}

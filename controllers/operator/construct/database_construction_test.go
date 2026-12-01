@@ -912,7 +912,7 @@ func TestShardedOptionsResolveExternalAccessPerTier(t *testing.T) {
 
 		require.NotNil(t, opts.ExternalAccessConfiguration)
 		assert.Equal(t, "config.example.com", *opts.ExternalAccessConfiguration.ExternalDomain)
-		assert.Equal(t, "$(POD_NAME).config.example.com", opts.AgentHostnameOverride,
+		assert.Equal(t, "$(MDB_POD_NAME).config.example.com", opts.AgentHostnameOverride,
 			"a tier with an external domain must advertise its external hostname")
 	})
 
@@ -936,7 +936,7 @@ func TestShardedOptionsResolveExternalAccessPerTier(t *testing.T) {
 
 		require.NotNil(t, opts.ExternalAccessConfiguration)
 		assert.Equal(t, "top.example.com", *opts.ExternalAccessConfiguration.ExternalDomain)
-		assert.Equal(t, "$(POD_NAME).top.example.com", opts.AgentHostnameOverride)
+		assert.Equal(t, "$(MDB_POD_NAME).top.example.com", opts.AgentHostnameOverride)
 	})
 
 	t.Run("shards get nothing when nothing is configured", func(t *testing.T) {
@@ -959,7 +959,7 @@ func TestReplicaSetOptionsCarryTopLevelExternalAccess(t *testing.T) {
 	require.NotNil(t, opts.ExternalAccessConfiguration)
 	assert.Equal(t, "rs.example.com", *opts.ExternalAccessConfiguration.ExternalDomain)
 	// An external domain means processes advertise their external hostname.
-	assert.Equal(t, "$(POD_NAME).rs.example.com", opts.AgentHostnameOverride)
+	assert.Equal(t, "$(MDB_POD_NAME).rs.example.com", opts.AgentHostnameOverride)
 }
 
 // The generated hostnames must stay equal to what the operator registers in the automation config,
@@ -969,7 +969,9 @@ func TestAgentHostnameOverrideMatchesDNS(t *testing.T) {
 		namespace = "ns"
 		podNum    = 1
 	)
-	expand := func(hostname, podName string) string { return strings.ReplaceAll(hostname, "$(POD_NAME)", podName) }
+	expand := func(hostname, podName string) string {
+		return strings.ReplaceAll(hostname, "$("+PodNameEnv+")", podName)
+	}
 	domain := "example.com"
 
 	for _, clusterDomain := range []string{"", "custom.local", ".custom.local"} {
@@ -983,6 +985,12 @@ func TestAgentHostnameOverrideMatchesDNS(t *testing.T) {
 		podName := dns.GetMultiPodName("my-rs", 0, podNum)
 		assert.Equal(t, dns.GetMultiClusterPodServiceFQDN("my-rs", namespace, 0, &domain, podNum, ""),
 			expand(AgentHostnameOverride(&domain, true, namespace, ""), podName))
+	})
+	t.Run("multi-cluster empty external domain", func(t *testing.T) {
+		podName := dns.GetMultiPodName("my-rs", 0, podNum)
+		empty := ""
+		assert.Equal(t, dns.GetMultiClusterPodServiceFQDN("my-rs", namespace, 0, &empty, podNum, ""),
+			expand(AgentHostnameOverride(&empty, true, namespace, ""), podName))
 	})
 	t.Run("single cluster external domain", func(t *testing.T) {
 		podName := dns.GetPodName("my-rs", podNum)
@@ -1001,10 +1009,11 @@ func TestAgentHostnameOverride(t *testing.T) {
 	}{
 		{name: "single cluster keeps the pod hostname"},
 		{name: "single cluster empty external domain", externalDomain: new("")},
-		{name: "single cluster external domain", externalDomain: new("example.com"), expected: "$(POD_NAME).example.com"},
-		{name: "multi-cluster default domain", multiCluster: true, expected: "$(POD_NAME)-svc.ns.svc.cluster.local"},
-		{name: "multi-cluster custom domain", multiCluster: true, clusterDomain: ".custom.local", expected: "$(POD_NAME)-svc.ns.svc.custom.local"},
-		{name: "multi-cluster external domain", externalDomain: new("example.com"), multiCluster: true, expected: "$(POD_NAME).example.com"},
+		{name: "single cluster external domain", externalDomain: new("example.com"), expected: "$(MDB_POD_NAME).example.com"},
+		{name: "multi-cluster default domain", multiCluster: true, expected: "$(MDB_POD_NAME)-svc.ns.svc.cluster.local"},
+		{name: "multi-cluster custom domain", multiCluster: true, clusterDomain: ".custom.local", expected: "$(MDB_POD_NAME)-svc.ns.svc.custom.local"},
+		{name: "multi-cluster external domain", externalDomain: new("example.com"), multiCluster: true, expected: "$(MDB_POD_NAME).example.com"},
+		{name: "multi-cluster empty external domain matches pkg/dns", externalDomain: new(""), multiCluster: true, expected: "$(MDB_POD_NAME)."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.expected, AgentHostnameOverride(tc.externalDomain, tc.multiCluster, "ns", tc.clusterDomain))

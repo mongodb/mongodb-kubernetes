@@ -526,7 +526,7 @@ func TestReconcileDatabaseAgentSettingsMultiCluster(t *testing.T) {
 	assert.Empty(t, agent.Args)
 	variables := env.ToMap(agent.Env...)
 	assert.NotContains(t, variables, "AGENT_FLAGS")
-	assert.NotContains(t, variables, "POD_NAME")
+	assert.NotContains(t, variables, construct.PodNameEnv)
 	assert.NotContains(t, variables, "MDB_AGENT_HOSTNAME_OVERRIDE")
 
 	cm, err := fakeClient.GetConfigMap(ctx, kube.ObjectKey(sts.Namespace, construct.AgentSettingsConfigMapName(sts)))
@@ -621,13 +621,13 @@ func TestDatabaseAgentSettingsHostname(t *testing.T) {
 			switch {
 			case tc.override != nil:
 				assert.Equal(t, corev1.EnvVar{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: *tc.override}, agent.Env[len(agent.Env)-1])
-				assert.NotContains(t, variables, "POD_NAME")
+				assert.NotContains(t, variables, construct.PodNameEnv)
 			case generated != "":
 				assert.Equal(t, corev1.EnvVar{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: generated}, agent.Env[len(agent.Env)-1])
-				assert.Equal(t, construct.PodNameEnvVar(), agent.Env[len(agent.Env)-2], "POD_NAME must precede the reference to it")
+				assert.Equal(t, construct.PodNameEnvVar(), agent.Env[len(agent.Env)-2], "MDB_POD_NAME must precede the reference to it")
 			default:
 				assert.NotContains(t, variables, "MDB_AGENT_HOSTNAME_OVERRIDE")
-				assert.NotContains(t, variables, "POD_NAME")
+				assert.NotContains(t, variables, construct.PodNameEnv)
 			}
 			for _, c := range created.Spec.Template.Spec.Containers {
 				for _, mount := range c.VolumeMounts {
@@ -669,10 +669,11 @@ func TestDatabaseAgentHostnameEnvFollowsMergedEnvironment(t *testing.T) {
 				{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: "discarded"},
 				{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
 				{Name: "Z_DOMAIN", Value: "example.com"},
+				{Name: construct.PodNameEnv, Value: "customer-value"},
 			}
 			mdb.Spec.PodSpec.PodTemplateWrapper.PodTemplate = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: name, Env: customEnv}}}}
 			options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), construct.WithDefaultArchitecture(architecture), func(opts *construct.DatabaseStatefulSetOptions) {
-				opts.AgentHostnameOverride = "$(POD_NAME).generated.example.com"
+				opts.AgentHostnameOverride = "$(MDB_POD_NAME).generated.example.com"
 			})
 			var sts appsv1.StatefulSet
 			reconcile := func() {
@@ -691,15 +692,17 @@ func TestDatabaseAgentHostnameEnvFollowsMergedEnvironment(t *testing.T) {
 			assert.Equal(t, corev1.EnvVar{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: "$(POD_NAME).$(Z_DOMAIN)"}, agent.Env[len(agent.Env)-1])
 			assert.Contains(t, agent.Env[:len(agent.Env)-1], customEnv[1])
 			assert.Contains(t, agent.Env[:len(agent.Env)-1], customEnv[2])
+			assert.Contains(t, agent.Env, customEnv[3], "a customer overrideLocalHost leaves the customer MDB_POD_NAME alone")
 			expected := append([]corev1.EnvVar(nil), agent.Env...)
 			reconcile()
 			assert.Equal(t, expected, construct.AgentContainer(sts).Env, "repeated reconciliation must not reorder or duplicate environment entries")
 			delete(mdb.Spec.Agent.StartupParameters, "overrideLocalHost")
 			reconcile()
 			agent = construct.AgentContainer(sts)
-			assert.Equal(t, corev1.EnvVar{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: "$(POD_NAME).generated.example.com"}, agent.Env[len(agent.Env)-1])
+			assert.Equal(t, corev1.EnvVar{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: "$(MDB_POD_NAME).generated.example.com"}, agent.Env[len(agent.Env)-1])
 			assert.Contains(t, agent.Env, customEnv[1], "customer POD_NAME must remain intact")
-			assert.Equal(t, 1, len(slices.DeleteFunc(slices.Clone(agent.Env), func(v corev1.EnvVar) bool { return v.Name != "POD_NAME" })), "POD_NAME must not be duplicated")
+			assert.Equal(t, construct.PodNameEnvVar(), agent.Env[len(agent.Env)-2], "the operator MDB_POD_NAME must replace a customer value")
+			assert.Equal(t, 1, len(slices.DeleteFunc(slices.Clone(agent.Env), func(v corev1.EnvVar) bool { return v.Name != construct.PodNameEnv })), "MDB_POD_NAME must not be duplicated")
 		})
 	}
 }
