@@ -3,7 +3,6 @@
 import json
 import os
 import time
-from typing import Optional
 
 from kubernetes.client.rest import ApiException
 from kubetester.kubetester import PROXY_ADDRESS, PROXY_SOCKET, KubernetesTester
@@ -12,8 +11,11 @@ AGENT_CONTAINER = "mongodb-agent"
 DATABASE_CONTAINER = "mongodb-enterprise-database"
 
 
-def proxy_image() -> Optional[str]:
-    return os.environ.get("MDB_MONGODB_PROXY_IMAGE") or None
+def proxy_image() -> str:
+    image = os.environ.get("MDB_MONGODB_PROXY_IMAGE")
+    if not image:
+        raise RuntimeError("MDB_MONGODB_PROXY_IMAGE is not set")
+    return image
 
 
 def proxy_helm_values(image: str) -> dict[str, str]:

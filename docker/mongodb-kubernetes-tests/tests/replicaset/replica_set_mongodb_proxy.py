@@ -46,7 +46,6 @@ from tests.conftest import get_default_operator, local_operator
 @fixture(scope="module", autouse=True)
 def operator_with_proxy(namespace: str, operator_installation_config: dict[str, str]) -> Operator:
     image = proxy_image()
-    assert image, "MDB_MONGODB_PROXY_IMAGE is not set"
     config = {
         **operator_installation_config,
         **proxy_helm_values(image),
