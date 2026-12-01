@@ -3691,7 +3691,7 @@ func TestAppDBManagedCertificateMigrationMultiClusterSeedsEveryHealthyCluster(t 
 		ac.Processes[0].SetArgs26Field("net.tls.certificateKeyFile", fmt.Sprintf("%s/certs/%s", util.SecretVolumeMountPath, "previous-hash"))
 		acBytes, err := json.Marshal(ac)
 		require.NoError(t, err)
-		for name, memberClient := range omReconciler.memberClustersMap {
+		for name, memberClient := range memberClientsFromProvider(omReconciler.memberClustersProvider) {
 			require.NoError(t, memberClient.Create(ctx, &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: legacyBaseName + certs.OperatorGeneratedCertSuffix, Namespace: mock.TestNamespace},
 				Data: map[string][]byte{
@@ -3711,9 +3711,9 @@ func TestAppDBManagedCertificateMigrationMultiClusterSeedsEveryHealthyCluster(t 
 			Data:       map[string]string{util.LatestHashSecretKey: "active", "active": string(managedCA)},
 		}))
 
-		reconciler, err := newAppDbMultiReconciler(ctx, central, opsManager, omReconciler.memberClustersMap, zap.S(), nil)
+		reconciler, err := newAppDbMultiReconciler(ctx, central, opsManager, memberClientsFromProvider(omReconciler.memberClustersProvider), zap.S(), nil)
 		require.NoError(t, err)
 		require.True(t, reconciler.seedManagedPEMSecretsFromLegacy(ctx, opsManager, zap.S()).IsOK())
-		assertSeeded(t, ctx, opsManager, omReconciler.memberClustersMap, legacyLeaf)
+		assertSeeded(t, ctx, opsManager, memberClientsFromProvider(omReconciler.memberClustersProvider), legacyLeaf)
 	})
 }

@@ -767,7 +767,7 @@ func TestShardedClusterManagedCertificate_CAFilePathIsBundleHash(t *testing.T) {
 	sc := test.DefaultClusterBuilder().SetSecurity(mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(sc)
-	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(nil), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{Ready: true})
 
 	// the first reconcile creates the Certificates, then cert-manager issues them
 	_, err := reconciler.Reconcile(ctx, requestFromObject(sc))
@@ -1208,7 +1208,7 @@ func TestShardedClusterManagedCertificate_DisallowedIssuerFailsReconcile(t *test
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(sc)
 	readiness := certs.CertManagerReadiness{Ready: true, AllowedIssuers: certs.ParseAllowedIssuers("Issuer/mdb-certs")}
-	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, readiness)
+	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(nil), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, readiness)
 
 	_, err := reconciler.Reconcile(ctx, requestFromObject(sc))
 	require.NoError(t, err)
@@ -1530,7 +1530,8 @@ func TestMultiReplicaSetManagedCertificate_UnfinishedMigrationRollbackRefused(t 
 
 	// the first member cluster is left half-migrated, with a managed -pem secret a renewal emptied
 	clusterName := clusters[0]
-	memberClient := reconciler.memberClusterClientsMap[clusterName]
+	memberClients, _ := memberClusterAndSecretClients(reconciler.memberClustersProvider.Entries())
+	memberClient := memberClients[clusterName]
 	managedPEM := mrs.Name + "-managed-cert-pem"
 	require.NoError(t, memberClient.Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: managedPEM, Namespace: mrs.Namespace},

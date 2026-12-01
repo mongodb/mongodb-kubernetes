@@ -1135,7 +1135,7 @@ func newOmLicenseReconciler(t *testing.T, opsManager *omv1.MongoDBOpsManager, ex
 	kubeClient := mock.NewEmptyFakeClientWithInterceptor(omConnectionFactory, objects...)
 	// The controller updates the resource it read, so sync the version the client holds.
 	require.NoError(t, kubeClient.Get(context.Background(), client.ObjectKeyFromObject(opsManager), opsManager))
-	return NewOpsManagerReconciler(context.Background(), kubeClient, nil, images.ImageUrls{}, "", "", architectures.NonStatic, "", omConnectionFactory.GetConnectionFunc, nil, nil)
+	return NewOpsManagerReconciler(context.Background(), kubeClient, multiClusterProviderFromClientMap(nil), images.ImageUrls{}, "", "", architectures.NonStatic, "", omConnectionFactory.GetConnectionFunc, nil, nil)
 }
 
 func emptyReceiptSecret(opsManager *omv1.MongoDBOpsManager, name string) corev1.Secret {

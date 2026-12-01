@@ -49,11 +49,11 @@ func TestMultiClusterShardedManagedCertificate_RetainsPreviousCAInEveryMemberClu
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(sc)
 	memberClients := getFakeMultiClusterMapWithClusters(memberClusters.ClusterNames, omConnectionFactory)
-	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, memberClients, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(memberClients), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{Ready: true})
 
 	// Register the agents the way the pods would when they start, so that Ops Manager reports the
 	// deployment as ready once the StatefulSets are created.
-	helper, err := NewShardedClusterReconcilerHelper(ctx, reconciler.ReconcileCommonController, nil, "", "", false, false, false, "", architectures.NonStatic, reconciler.defaultImageType, false, true, 1200, sc, memberClients, omConnectionFactory.GetConnectionFunc, zap.S(), testBackupEnableDelay, certs.CertManagerReadiness{Ready: true})
+	helper, err := NewShardedClusterReconcilerHelper(ctx, reconciler.ReconcileCommonController, nil, "", "", false, false, false, "", architectures.NonStatic, reconciler.defaultImageType, false, true, 1200, sc, reconciler.memberClustersProvider.Entries(), omConnectionFactory.GetConnectionFunc, zap.S(), testBackupEnableDelay, certs.CertManagerReadiness{Ready: true})
 	require.NoError(t, err)
 	clusterMapping := helper.deploymentState.ClusterMapping
 	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {

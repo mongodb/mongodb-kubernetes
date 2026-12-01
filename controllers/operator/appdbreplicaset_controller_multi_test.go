@@ -61,21 +61,21 @@ func TestAppDBManagedCABundleCopyCarriesOwnerUID(t *testing.T) {
 		Data:       map[string]string{"ca-pem": "issued"},
 	}))
 
-	appDB, err := NewAppDBReplicaSetReconciler(ctx, images.ImageUrls{}, "", manager, r.ReconcileCommonController, om.NewOpsManagerConnection, r.memberClustersMap, architectures.NonStatic, "", zap.S())
+	appDB, err := NewAppDBReplicaSetReconciler(ctx, images.ImageUrls{}, "", manager, r.ReconcileCommonController, om.NewOpsManagerConnection, r.memberClustersProvider.Entries(), architectures.NonStatic, "", zap.S())
 	require.NoError(t, err)
 	require.True(t, appDB.replicateTLSCAConfigMap(ctx, manager, zap.S()).IsOK())
 
 	copied := &corev1.ConfigMap{}
-	require.NoError(t, r.memberClustersMap["west"].Get(ctx, kube.ObjectKey(manager.Namespace, bundleName), copied))
+	require.NoError(t, r.memberClustersProvider.Entries()["west"].Client.Get(ctx, kube.ObjectKey(manager.Namespace, bundleName), copied))
 	assert.Equal(t, certs.ManagedCertificateOwnerLabels(manager), copied.Labels)
 }
 
 func TestAppDBManagedCertificatesMultiClusterDelivery(t *testing.T) {
 	ctx := t.Context()
 	manager, central, r := newMultiClusterManagedAppDB(t)
-	r.memberClustersMap["east"] = central
-	returning := r.memberClustersMap["west"]
-	delete(r.memberClustersMap, "west")
+	r.memberClustersProvider.Set(ctx, "east", multicluster.Entry{Client: central, ResourceName: "east"})
+	returning := r.memberClustersProvider.Entries()["west"].Client
+	r.memberClustersProvider.Delete(ctx, "west", "west")
 	preparation := r.ensureAppDBCertAndCA(ctx, manager, zap.S())
 	require.NotNil(t, preparation.condition)
 	leaf := getManagedCertificateObject(t, ctx, central, "managed-om-db-managed-cert")
@@ -96,7 +96,7 @@ func TestAppDBManagedCertificatesMultiClusterDelivery(t *testing.T) {
 	bundleBefore.UID = types.UID("managed-appdb-bundle")
 	require.NoError(t, central.Update(ctx, &bundleBefore))
 
-	reconciler, err := newAppDbMultiReconciler(ctx, central, manager, r.memberClustersMap, zap.S(), nil)
+	reconciler, err := newAppDbMultiReconciler(ctx, central, manager, memberClientsFromProvider(r.memberClustersProvider), zap.S(), nil)
 	require.NoError(t, err)
 	status := reconciler.replicateTLSCAConfigMap(ctx, manager, zap.S())
 	require.True(t, status.IsOK(), status.Message())
@@ -125,8 +125,8 @@ func TestAppDBManagedCertificatesMultiClusterDelivery(t *testing.T) {
 	assert.Equal(t, firstPEM.Data[firstHash], renewed.Data[firstHash])
 	assert.Equal(t, firstHash, string(renewed.Data[util.PreviousHashSecretKey]))
 
-	r.memberClustersMap["west"] = returning
-	reconciler, err = newAppDbMultiReconciler(ctx, central, manager, r.memberClustersMap, zap.S(), nil)
+	r.memberClustersProvider.Set(ctx, "west", multicluster.Entry{Client: returning, ResourceName: "west"})
+	reconciler, err = newAppDbMultiReconciler(ctx, central, manager, memberClientsFromProvider(r.memberClustersProvider), zap.S(), nil)
 	require.NoError(t, err)
 	status = reconciler.replicateTLSCAConfigMap(ctx, manager, zap.S())
 	require.True(t, status.IsOK(), status.Message())
@@ -181,13 +181,13 @@ func TestAppDBManagedMultiClusterOpsManagerTrust(t *testing.T) {
 	ctx := t.Context()
 	manager, central, r := newMultiClusterManagedAppDB(t)
 	manager.Spec.Security = &omv1.MongoDBOpsManagerSecurity{ManagedCertificate: &omv1.ManagedCertificate{}}
-	r.memberClustersMap["east"] = central
+	r.memberClustersProvider.Set(ctx, "east", multicluster.Entry{Client: central, ResourceName: "east"})
 	source := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
 		Name: manager.GetOpsManagerCA(), Namespace: manager.Namespace, UID: types.UID("managed-om-bundle"),
 		OwnerReferences: kube.BaseOwnerReference(manager),
 	}, Data: map[string]string{"mms-ca.crt": "OM CA"}}
 	require.NoError(t, central.Create(ctx, source))
-	reconciler, err := newAppDbMultiReconciler(ctx, central, manager, r.memberClustersMap, zap.S(), nil)
+	reconciler, err := newAppDbMultiReconciler(ctx, central, manager, memberClientsFromProvider(r.memberClustersProvider), zap.S(), nil)
 	require.NoError(t, err)
 	vars := &env.PodEnvVars{ProjectID: "appdb-project", SSLProjectConfig: env.SSLProjectConfig{SSLMMSCAConfigMap: source.Name, SSLRequireValidMMSServerCertificates: true}}
 	status := reconciler.replicateSSLMMSCAConfigMap(ctx, manager, vars, zap.S())
@@ -196,7 +196,7 @@ func TestAppDBManagedMultiClusterOpsManagerTrust(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, source.OwnerReferences, retained.OwnerReferences)
 	assert.Equal(t, source.ResourceVersion, retained.ResourceVersion, "AppDB must not rewrite its central OM trust source")
-	remote := kubernetesClient.NewClient(r.memberClustersMap["west"])
+	remote := kubernetesClient.NewClient(r.memberClustersProvider.Entries()["west"].Client)
 	copy, err := remote.GetConfigMap(ctx, client.ObjectKeyFromObject(source))
 	require.NoError(t, err)
 	assert.Equal(t, source.Data, copy.Data)
@@ -2412,7 +2412,7 @@ func TestManagedAppDBCABundleHashMultiCluster(t *testing.T) {
 		SetData(map[string]string{util.LatestHashSecretKey: "bundle-hash"}).
 		Build()))
 
-	internal, err := newAppDbMultiReconciler(ctx, central, manager, r.memberClustersMap, zap.S(), nil)
+	internal, err := newAppDbMultiReconciler(ctx, central, manager, memberClientsFromProvider(r.memberClustersProvider), zap.S(), nil)
 	require.NoError(t, err)
 	internalHash, err := internal.managedAppDBCABundleHash(ctx, manager)
 	require.NoError(t, err)

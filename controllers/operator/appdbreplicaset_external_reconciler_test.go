@@ -1191,6 +1191,7 @@ func TestExternalAppDBManagedCA(t *testing.T) {
 				require.NoError(t, central.Create(ctx, bundle))
 				if topology == mdbv1.ClusterTopologyMultiCluster {
 					memberClients["om-cluster-1"] = central
+					reconciler.memberClustersProvider.Set(ctx, "om-cluster-1", multicluster.Entry{Client: central, ResourceName: "om-cluster-1"})
 					sharedBundle := bundle.DeepCopy()
 					sharedBundle.ResourceVersion = ""
 					sharedBundle.UID = ""
@@ -1211,7 +1212,7 @@ func TestExternalAppDBManagedCA(t *testing.T) {
 				// referenced AppDB reports the hash so a handover does not drop it.
 				expectedCABundleHash := "bundle-hash"
 				assert.Equal(t, expectedCABundleHash, cfg.CABundleHash)
-				helper, err := NewOpsManagerReconcilerHelper(ctx, reconciler, testOm, memberClients, zap.S())
+				helper, err := NewOpsManagerReconcilerHelper(ctx, reconciler, testOm, reconciler.memberClustersProvider.Entries(), zap.S())
 				require.NoError(t, err)
 				require.NoError(t, reconciler.replicateAppDBTLSCAInMemberClusters(ctx, helper, cfg))
 				for _, member := range helper.getHealthyMemberClusters() {
