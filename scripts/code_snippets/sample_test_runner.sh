@@ -143,6 +143,8 @@ function snippets_junit_write_case() {
   fi
 }
 
+SNIPPET_EXECUTED="false"
+
 function run() {
   # shellcheck disable=SC1090
   source "${snippets_run_dir}/$1"
@@ -153,6 +155,8 @@ function run() {
     echo "Skipping ${cmd} as it is already executed."
     return 0
   fi
+
+  SNIPPET_EXECUTED="true"
 
   echo "$(date +"%Y-%m-%d %H:%M:%S") Executing ${cmd}"
 
@@ -192,52 +196,13 @@ function run() {
 }
 
 function run_for_output() {
-  # shellcheck disable=SC1090
-  source "${snippets_run_dir}/$1"
-  cmd=${1%.sh}
-
-  if grep -q "^${cmd}$" "${log_file}"; then
-    # The first execution already wrote the testcase. A skipped call adds none.
-    echo "Skipping ${cmd} as it is already executed."
-    return 0
-  fi
-
-  echo "$(date +"%Y-%m-%d %H:%M:%S") Executing ${cmd}"
-  stdout_file="log/${cmd}.stdout.log"
-  stderr_file="log/${cmd}.stderr.log"
-  : >"${stdout_file}"
-  : >"${stderr_file}"
-  local start_time=${SECONDS}
-  local attempt=1
-  while true; do
-    set +e
-    (set -e; set -x; "${cmd}" >>"${stdout_file}" 2>>"${stderr_file}")
-    ret=$?
-    set -e
-    if [[ ${ret} -eq 0 ]] || ! snippet_should_retry "${attempt}" "${stderr_file}"; then
-      break
-    fi
-    attempt=$((attempt + 1))
-    echo "$(date +"%Y-%m-%d %H:%M:%S") Retrying ${cmd} after a network failure (attempt ${attempt}/${SNIPPET_MAX_ATTEMPTS})"
-    sleep "$((SNIPPET_RETRY_DELAY_SECONDS * (attempt - 1)))"
-  done
-  local duration=$((SECONDS - start_time))
-  if [[ ${ret} == 0 ]]; then
+  # Same execution and retry rules as run(). The only difference is that the
+  # snippet's stdout is published for later steps, so it calls run() and tees.
+  local rc=0
+  SNIPPET_EXECUTED="false"
+  run "$1" || rc=$?
+  if [[ ${rc} -eq 0 && ${SNIPPET_EXECUTED} == "true" ]]; then
     tee "${_SNIPPETS_OUTPUT_DIR}/${cmd}.out" < "${stdout_file}"
-  else
-    echo "Error running: ${cmd}"
   fi
-
-  if [[ ${ret} == 0 ]]; then
-    echo "${cmd}" >> "${log_file}"
-  fi
-
-  if [[ ${DEBUG} == "true" || ${ret} != 0 ]]; then
-      cat "${stdout_file}"
-      cat "${stderr_file}"
-  fi
-
-  snippets_junit_write_case "${cmd}" "${ret}" "${duration}"
-
-  return "${ret}"
+  return "${rc}"
 }
