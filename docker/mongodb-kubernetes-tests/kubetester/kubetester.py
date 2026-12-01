@@ -162,12 +162,7 @@ def released_agent_config(config: dict[str, str]) -> dict[str, str]:
 
 
 def with_static_ga_internal(config: dict[str, str]) -> dict[str, str]:
-    """Select static-ga through the internal operator switch.
-
-    The test vocabulary keeps ``operator.mdbDefaultArchitecture=static-ga``. The operator accepts only
-    ``static`` and ``non-static`` for that public value. It promotes ``static`` to static-ga when
-    ``MDB_STATIC_GA_INTERNAL`` is true.
-    """
+    """Install static-ga through MDB_STATIC_GA_INTERNAL instead of the public default."""
     config = config.copy()
     if config.get("operator.mdbDefaultArchitecture") != "static-ga":
         return config
