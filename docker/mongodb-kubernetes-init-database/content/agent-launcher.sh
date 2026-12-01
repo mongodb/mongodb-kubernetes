@@ -101,7 +101,7 @@ fi
 
 agentOpts=(-f /etc/mongodb-agent/automation-agent.conf)
 
-# Newer agents will read MDB_AGENT_HOSTNAME_OVERRIDE directly. Drop this flag once every supported agent version does.
+# TODO(KUBE-761): once every supported agent reads MONGODB_AGENT_OVERRIDE_LOCAL_HOST, set that instead and drop this flag.
 if [[ ${MDB_AGENT_HOSTNAME_OVERRIDE+x} ]]; then
   agentOpts+=("-overrideLocalHost=${MDB_AGENT_HOSTNAME_OVERRIDE}")
 fi
