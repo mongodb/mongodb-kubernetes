@@ -2068,7 +2068,7 @@ buildvariants:
 
   - name: e2e_smoke_ibm_power
     display_name: e2e_smoke_ibm_power
-    tags: [ "staging", "e2e_smoke_test_suite" ]
+    tags: [ "staging", "e2e_smoke_test_suite", "hardware_limited" ]
     run_on:
       - rhel9-power-small
       - rhel9-power-large
@@ -2089,7 +2089,7 @@ buildvariants:
 
   - name: e2e_static_smoke_ibm_power
     display_name: e2e_static_smoke_ibm_power
-    tags: [ "staging", "e2e_smoke_test_suite", "static" ]
+    tags: [ "staging", "e2e_smoke_test_suite", "static", "hardware_limited" ]
     run_on:
       - rhel9-power-small
       - rhel9-power-large
@@ -2110,7 +2110,7 @@ buildvariants:
 
   - name: e2e_static_smoke_ibm_power_ubi9_slim
     display_name: e2e_static_smoke_ibm_power_ubi9_slim
-    tags: [ "staging", "e2e_smoke_test_suite", "static" ]
+    tags: [ "staging", "e2e_smoke_test_suite", "static", "hardware_limited" ]
     run_on:
       - rhel9-power-small
       - rhel9-power-large
@@ -2131,7 +2131,7 @@ buildvariants:
 
   - name: e2e_smoke_ibm_z
     display_name: e2e_smoke_ibm_z
-    tags: [ "staging", "e2e_smoke_test_suite" ]
+    tags: [ "staging", "e2e_smoke_test_suite", "hardware_limited" ]
     run_on:
       - rhel9-zseries-small
       - rhel9-zseries-large
@@ -2152,7 +2152,7 @@ buildvariants:
 
   - name: e2e_static_smoke_ibm_z
     display_name: e2e_static_smoke_ibm_z
-    tags: [ "staging", "e2e_smoke_test_suite", "static" ]
+    tags: [ "staging", "e2e_smoke_test_suite", "static", "hardware_limited" ]
     run_on:
       - rhel9-zseries-small
       - rhel9-zseries-large
@@ -2171,7 +2171,7 @@ buildvariants:
 
   - name: e2e_static_smoke_ibm_z_ubi9_slim
     display_name: e2e_static_smoke_ibm_z_ubi9_slim
-    tags: [ "staging", "e2e_smoke_test_suite", "static" ]
+    tags: [ "staging", "e2e_smoke_test_suite", "static", "hardware_limited" ]
     run_on:
       - rhel9-zseries-small
       - rhel9-zseries-large
@@ -2515,7 +2515,7 @@ buildvariants:
 
   - name: init_test_run_ibm_power
     display_name: init_test_run_ibm_power
-    tags: [ "staging" ]
+    tags: [ "staging", "hardware_limited" ]
     run_on:
       - rhel9-power-small
       - rhel9-power-large
@@ -2527,7 +2527,7 @@ buildvariants:
 
   - name: init_test_run_ibm_z
     display_name: init_test_run_ibm_z
-    tags: [ "staging" ]
+    tags: [ "staging", "hardware_limited" ]
     run_on:
       - rhel9-zseries-small
       - rhel9-zseries-large
@@ -2725,13 +2725,13 @@ buildvariants:
     display_name: notify_master_build_status
     # Only runs on commit builds (not patches) because of Evergreen bug DEVPROD-27436:
     # depends_on with name:"*" creates phantom dependencies for tasks with patchable:false
-    # The IBM Z variants are excluded because the zseries queue can block this task
-    # for hours. notify_master_failures.py reports their results when they finish
-    # before the report and lists them as skipped otherwise.
+    # Variants tagged hardware_limited are excluded because their shared static queues
+    # (zseries, Power) can block this task for days. notify_master_failures.py reports
+    # their results when they finish before the report and lists them as skipped otherwise.
     allowed_requesters: [ "commit" ]
     depends_on:
       - name: "*"
-        variant: ".staging !.cloudqa !init_test_run_ibm_z !e2e_smoke_ibm_z !e2e_static_smoke_ibm_z !e2e_static_smoke_ibm_z_ubi9_slim"
+        variant: ".staging !.cloudqa !.hardware_limited"
         status: "*"
     run_on:
       - ubuntu2404-small
