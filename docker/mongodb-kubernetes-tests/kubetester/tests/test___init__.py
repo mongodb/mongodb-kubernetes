@@ -9,6 +9,7 @@ from kubetester.kubetester import (
     assert_container_count_with_static,
     assert_statefulset_architecture,
     get_migration_target_architecture,
+    with_static_ga_internal,
 )
 
 
@@ -167,6 +168,21 @@ class TestCreateOrUpdate(unittest.TestCase):
 
 
 class TestStaticGAArchitecture(unittest.TestCase):
+    def test_operator_install_selects_static_ga_through_the_internal_switch(self):
+        config = with_static_ga_internal(
+            {"operator.mdbDefaultArchitecture": "static-ga", "customEnvVars": "OM_DEBUG_HTTP=true"}
+        )
+        self.assertEqual(config["operator.mdbDefaultArchitecture"], "static")
+        self.assertEqual(config["customEnvVars"], r"OM_DEBUG_HTTP=true\&MDB_STATIC_GA_INTERNAL=true")
+
+    def test_operator_install_leaves_the_public_defaults_unchanged(self):
+        for architecture in ("static", "non-static"):
+            with self.subTest(architecture=architecture):
+                source = {"operator.mdbDefaultArchitecture": architecture}
+                config = with_static_ga_internal(source)
+                self.assertEqual(config, source)
+                self.assertIsNot(config, source)
+
     def test_migration_target_and_skip_marker(self):
         for current, expected in (
             ("non-static", "static-ga"),
