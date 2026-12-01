@@ -13,8 +13,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	"github.com/mongodb/mongodb-kubernetes/pkg/util/contains"
 )
 
 type Getter interface {
@@ -111,6 +109,74 @@ func CreateOrUpdate(ctx context.Context, getUpdateCreator GetUpdateCreator, secr
 	return nil
 }
 
+// OwnerConflictError reports that a Secret exists and is not controlled by the
+// resource that wants to write it.
+type OwnerConflictError struct {
+	NamespacedName types.NamespacedName
+}
+
+func (e OwnerConflictError) Error() string {
+	return fmt.Sprintf("secret %s/%s already exists and is not managed by the operator", e.NamespacedName.Namespace, e.NamespacedName.Name)
+}
+
+// CheckOwned returns an OwnerConflictError unless the Secret's controller owner
+// reference has the UID in ownerRefs[0].
+func CheckOwned(s corev1.Secret, ownerRefs []metav1.OwnerReference) error {
+	key := types.NamespacedName{Name: s.Name, Namespace: s.Namespace}
+	if len(ownerRefs) == 0 {
+		return fmt.Errorf("no owner references provided for secret %s/%s", key.Namespace, key.Name)
+	}
+	ref := metav1.GetControllerOf(&s)
+	if ref == nil || ref.UID != ownerRefs[0].UID {
+		return OwnerConflictError{NamespacedName: key}
+	}
+	return nil
+}
+
+// CreateOrUpdateIfOwned creates the Secret when it does not exist. When it
+// exists, its controller owner reference must have the UID in ownerRefs[0].
+// The update carries the resourceVersion read during the check, so a Secret
+// changed after the check (including an ownerReference change in place)
+// conflicts instead of being overwritten.
+func CreateOrUpdateIfOwned(ctx context.Context, c GetUpdateCreator, desired corev1.Secret, ownerRefs []metav1.OwnerReference) error {
+	if len(ownerRefs) == 0 {
+		return fmt.Errorf("no owner references provided for secret %s/%s", desired.Namespace, desired.Name)
+	}
+	key := types.NamespacedName{Name: desired.Name, Namespace: desired.Namespace}
+	// Set the references we check, so a create and an update both carry them.
+	desired.OwnerReferences = ownerRefs
+
+	existing, err := c.GetSecret(ctx, key)
+	if err != nil {
+		if !apiErrors.IsNotFound(err) {
+			return err
+		}
+		if err := c.CreateSecret(ctx, desired); err != nil {
+			if !apiErrors.IsAlreadyExists(err) {
+				return err
+			}
+			// A concurrent reconcile of this same resource may have created it.
+			// Refuse only when the winner is a different resource.
+			created, getErr := c.GetSecret(ctx, key)
+			if getErr != nil {
+				return err
+			}
+			if err := CheckOwned(created, ownerRefs); err != nil {
+				return err
+			}
+			return nil
+		}
+		return nil
+	}
+
+	if err := CheckOwned(existing, ownerRefs); err != nil {
+		return err
+	}
+
+	desired.ResourceVersion = existing.ResourceVersion
+	return c.UpdateSecret(ctx, desired)
+}
+
 // HasAllKeys returns true if the provided secret contains an element for every
 // key provided. False if a single element is absent
 func HasAllKeys(secret corev1.Secret, keys ...string) bool {
@@ -155,17 +221,6 @@ func Exists(ctx context.Context, secretGetter Getter, nsName types.NamespacedNam
 		return false, err
 	}
 	return true, nil
-}
-
-// HasOwnerReferences checks whether an existing secret has a given set of owner references.
-func HasOwnerReferences(secret corev1.Secret, ownerRefs []metav1.OwnerReference) bool {
-	secretRefs := secret.GetOwnerReferences()
-	for _, ref := range ownerRefs {
-		if !contains.OwnerReferences(secretRefs, ref) {
-			return false
-		}
-	}
-	return true
 }
 
 // CreateOrUpdateIfNeeded creates a secret if it doesn't exist, or updates it if needed.
