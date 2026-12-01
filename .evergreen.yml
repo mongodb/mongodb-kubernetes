@@ -1897,6 +1897,7 @@ buildvariants:
       - name: e2e_vm_migration_task_group
 
   - name: e2e_mdb_openshift_ubi_cloudqa
+    batchtime: 60
     display_name: e2e_mdb_openshift_ubi_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite" ]
     depends_on:
@@ -1914,6 +1915,7 @@ buildvariants:
       - name: e2e_mdb_openshift_ubi_cloudqa_task_group
 
   - name: e2e_static_openshift_mdb_ubi_cloudqa
+    batchtime: 60
     display_name: e2e_static_openshift_mdb_ubi_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite" ]
     depends_on:
@@ -1947,6 +1949,7 @@ buildvariants:
       - name: e2e_mdb_container_image_type_task_group
 
   - name: e2e_mdb_openshift_search_ubi_cloudqa
+    batchtime: 60
     display_name: e2e_mdb_openshift_search_ubi_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite" ]
     run_on:
