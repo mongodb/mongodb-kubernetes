@@ -13,6 +13,7 @@ if [[ "${MDB_DEFAULT_ARCHITECTURE:-}" != "static-ga" ]]; then
   return 0
 fi
 
+export MDB_CUSTOM_AGENT_URL="${MDB_CUSTOM_AGENT_URL:-${mdb_custom_agent_url:-}}"
 export MDB_CUSTOM_AGENT_URL="${MDB_CUSTOM_AGENT_URL:-https://mciuploads.s3.amazonaws.com/mms-automation/mongodb-mms-build-agent/builds/patches/6b09670a8c231a000704821f/automation-agent/local/mongodb-mms-automation-agent-110.0.0.9494-1.rhel8_x86_64.tar.gz}"
 export MDB_AGENT_REGISTRY="${MDB_AGENT_REGISTRY:-268558157000.dkr.ecr.us-east-1.amazonaws.com/dev}"
 export MDB_AGENT_IMAGE_REPOSITORY="${MDB_AGENT_REGISTRY}/mongodb-agent"
