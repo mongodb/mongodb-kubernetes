@@ -455,8 +455,11 @@ func getCentralRules() []rbacv1.PolicyRule {
 			APIGroups: []string{"mongodbcommunity.mongodb.com"},
 		},
 		{
-			Verbs:     []string{"*"},
-			Resources: []string{"voyageais", "voyageais/finalizers", "voyageais/status"},
+			Verbs: []string{"*"},
+			Resources: []string{
+				"voyageais", "voyageais/finalizers", "voyageais/status",
+				"voyagerouters", "voyagerouters/finalizers", "voyagerouters/status",
+			},
 			APIGroups: []string{"ai.mongodb.com"},
 		},
 	}
