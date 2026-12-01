@@ -262,6 +262,56 @@ func TestClusterRole_GetsCertManagerRules_WhenGrantedLater(t *testing.T) {
 	assert.True(t, containsCertManagerRules(centralRole), "the second run has to add the cert-manager rules to the existing cluster role")
 }
 
+func TestCentralRoles_GrantVoyageRouterAccess(t *testing.T) {
+	for _, clusterScoped := range []bool{true, false} {
+		t.Run(fmt.Sprintf("clusterScoped=%t", clusterScoped), func(t *testing.T) {
+			ctx := context.Background()
+			flags := testFlags(t, false)
+			flags.ClusterScoped = clusterScoped
+
+			clientMap := getClientResources(ctx, flags)
+			require.NoError(t, EnsureMultiClusterResources(ctx, flags, clientMap))
+
+			var centralRules []rbacv1.PolicyRule
+			if clusterScoped {
+				centralRules = getClusterRole(t, ctx, clientMap, flags, buildCentralEntityClusterRole(false).Name).Rules
+			} else {
+				role, err := clientMap[flags.CentralCluster].RbacV1().Roles(flags.CentralClusterNamespace).Get(ctx, buildCentralEntityRole(flags.CentralClusterNamespace, false).Name, metav1.GetOptions{})
+				require.NoError(t, err)
+				centralRules = role.Rules
+			}
+
+			for _, resource := range []string{"voyagerouters", "voyagerouters/finalizers", "voyagerouters/status"} {
+				assert.True(t, grantsResource(centralRules, "ai.mongodb.com", resource), "the central role must grant %s", resource)
+			}
+
+			var memberRules []rbacv1.PolicyRule
+			if clusterScoped {
+				role, err := clientMap[flags.MemberClusters[0]].RbacV1().ClusterRoles().Get(ctx, buildMemberEntityClusterRole().Name, metav1.GetOptions{})
+				require.NoError(t, err)
+				memberRules = role.Rules
+			} else {
+				role, err := clientMap[flags.MemberClusters[0]].RbacV1().Roles(flags.MemberClusterNamespace).Get(ctx, buildMemberEntityRole(flags.MemberClusterNamespace).Name, metav1.GetOptions{})
+				require.NoError(t, err)
+				memberRules = role.Rules
+			}
+
+			for _, resource := range []string{"voyagerouters", "voyagerouters/finalizers", "voyagerouters/status"} {
+				assert.False(t, grantsResource(memberRules, "ai.mongodb.com", resource), "the member role must not grant %s", resource)
+			}
+		})
+	}
+}
+
+func grantsResource(rules []rbacv1.PolicyRule, apiGroup, resource string) bool {
+	for _, rule := range rules {
+		if slices.Contains(rule.APIGroups, apiGroup) && slices.Contains(rule.Resources, resource) {
+			return true
+		}
+	}
+	return false
+}
+
 func getClusterRole(t *testing.T, ctx context.Context, clientMap map[string]KubeClient, flags Flags, name string) rbacv1.ClusterRole {
 	t.Helper()
 	role, err := clientMap[flags.CentralCluster].RbacV1().ClusterRoles().Get(ctx, name, metav1.GetOptions{})
