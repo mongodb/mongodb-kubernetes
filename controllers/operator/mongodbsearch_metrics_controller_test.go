@@ -538,8 +538,8 @@ func TestEnsureMetricsForwarderDeployment_ReportsReplicaFailure(t *testing.T) {
 		}},
 	}
 	c := mock.NewEmptyFakeClientBuilder().WithObjects(existing).Build()
-	r := newMongoDBSearchMetricsForwarderReconciler(c, testDefaultImage, corev1.PullAlways, nil, "")
-	work := r.buildClusterWorkList(search)[0]
+	r := newMongoDBSearchMetricsForwarderReconciler(c, testDefaultImage, corev1.PullAlways, multiClusterProviderFromClientMap(nil), "")
+	work := r.buildClusterWorkList(search, memberClusterClients(r.memberClustersProvider.Entries()), "")[0]
 
 	err := r.ensureMetricsForwarderDeployment(t.Context(), search, []byte("receivers: {}"), testGroupID, "agent-key-secret", "", work, zap.S())
 
@@ -959,7 +959,7 @@ func TestReconcile_DeploymentReplicaFailureSurfacesInStatus(t *testing.T) {
 	central := mock.NewEmptyFakeClientBuilder().
 		WithObjects(mdb, search, projectCM, newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace), failing).
 		Build()
-	r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, nil, "")
+	r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, multiClusterProviderFromClientMap(nil), "")
 	r.omRequester = newStubOMAgentRequester(testGroupID)
 
 	reconcileMetricsForwarder(t, r, testNamespace, testSearchName)

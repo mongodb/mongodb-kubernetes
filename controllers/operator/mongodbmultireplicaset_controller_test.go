@@ -145,11 +145,11 @@ func TestMultiReplicaSetManagedCABundleOrderingAndRolloutGate(t *testing.T) {
 		}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}))
 	}
 
-	changed, err := reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "")
+	changed, err := reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "", reconciler.memberClustersProvider.Entries())
 	require.NoError(t, err)
 	assert.True(t, changed, "a member-cluster StatefulSet with the previous bundle must force the automation config first")
 
-	rolled, err := reconciler.managedCABundleRolloutComplete(ctx, mrs)
+	rolled, err := reconciler.managedCABundleRolloutComplete(ctx, mrs, reconciler.memberClustersProvider.Entries())
 	require.NoError(t, err)
 	assert.False(t, rolled, "every declared member cluster must have rolled before the leaf re-issue")
 
@@ -165,7 +165,7 @@ func TestMultiReplicaSetManagedCABundleOrderingAndRolloutGate(t *testing.T) {
 		require.NoError(t, members[clusterName].Update(ctx, pod))
 	}
 
-	rolled, err = reconciler.managedCABundleRolloutComplete(ctx, mrs)
+	rolled, err = reconciler.managedCABundleRolloutComplete(ctx, mrs, reconciler.memberClustersProvider.Entries())
 	require.NoError(t, err)
 	assert.True(t, rolled)
 }
@@ -199,7 +199,7 @@ func TestMultiReplicaSetManagedCABundleAdoptionKeepsAutomationConfigAfterStatefu
 		require.NoError(t, members[clusterName].Create(ctx, sts))
 	}
 
-	changed, err := reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "")
+	changed, err := reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "", reconciler.memberClustersProvider.Entries())
 	require.NoError(t, err)
 	assert.False(t, changed, "the pods still mount the legacy Secret, so the StatefulSets go first")
 
@@ -211,7 +211,7 @@ func TestMultiReplicaSetManagedCABundleAdoptionKeepsAutomationConfigAfterStatefu
 		require.NoError(t, members[clusterName].Update(ctx, sts))
 	}
 
-	changed, err = reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "")
+	changed, err = reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "", reconciler.memberClustersProvider.Entries())
 	require.NoError(t, err)
 	assert.True(t, changed, "a StatefulSet that mounts managed certificates is already managed, even without the annotation")
 
@@ -221,7 +221,7 @@ func TestMultiReplicaSetManagedCABundleAdoptionKeepsAutomationConfigAfterStatefu
 		sts.Annotations = map[string]string{util.AppDBMigrationReadyAnnotation: trueString}
 		require.NoError(t, members[clusterName].Update(ctx, sts))
 	}
-	changed, err = reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "")
+	changed, err = reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "", reconciler.memberClustersProvider.Entries())
 	require.NoError(t, err)
 	assert.False(t, changed, "released AppDB pods still run headless agents even when their certs are already managed")
 }
@@ -2821,6 +2821,15 @@ func multiClusterProviderFromClientMap(memberClusterMap map[string]client.Client
 		provider.Set(context.Background(), clusterName, multicluster.Entry{Client: memberClient, ResourceName: clusterName})
 	}
 	return provider
+}
+
+// memberClientsFromProvider returns the member cluster clients currently registered in the provider.
+func memberClientsFromProvider(provider *multicluster.Provider) map[string]client.Client {
+	memberClients := map[string]client.Client{}
+	for clusterName, entry := range provider.Entries() {
+		memberClients[clusterName] = entry.Client
+	}
+	return memberClients
 }
 
 func getFakeMultiClusterMap(omConnectionFactory *om.CachedOMConnectionFactory) map[string]client.Client {

@@ -573,10 +573,10 @@ func newRotationTestMultiClusterAppDB(t *testing.T) (*omv1.MongoDBOpsManager, ku
 			Data:       map[string]string{"east": "1", "west": "1"},
 		})
 	r := newManagedCertificateTestReconciler(t.Context(), c)
-	r.memberClustersMap = map[string]client.Client{
+	r.memberClustersProvider = multiClusterProviderFromClientMap(map[string]client.Client{
 		"east": newRotationTestClient(t),
 		"west": newRotationTestClient(t),
-	}
+	})
 	r.certManagerReadiness = certspkg.CertManagerReadiness{Ready: true}
 	return om, c, r
 }
