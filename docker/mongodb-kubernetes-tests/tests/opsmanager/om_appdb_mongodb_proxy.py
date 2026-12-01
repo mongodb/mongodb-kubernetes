@@ -32,7 +32,7 @@ from kubetester.mongodb_proxy import (
 from kubetester.operator import Operator
 from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
-from pytest import fixture, mark, skip
+from pytest import fixture, mark
 from tests.conftest import get_default_operator, local_operator
 
 OM_RESOURCE_NAME = "om-proxy"
@@ -44,10 +44,6 @@ def default_operator(namespace: str, operator_installation_config: dict[str, str
     """The operator with the proxy image. The tests of this directory install `default_operator` before every test,
     so redefining it here makes the proxy-aware installation the only one."""
     image = proxy_image()
-    if image is None:
-        skip("MDB_MONGODB_PROXY_IMAGE is not set")
-    if not operator_installation_config.get("agent.customAgentUrl"):
-        skip("the operator has no custom Agent URL")
     config = {
         **operator_installation_config,
         **proxy_helm_values(image),
