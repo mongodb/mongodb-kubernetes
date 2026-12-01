@@ -427,6 +427,11 @@ const (
 	MongoDBMultiClusterFinalizer = "mongodb.com/v1.mongoDBMultiClusterRemovalFinalizer"
 
 	OpsManagerLicenseFinalizer = "mongodb.com/v1.opsManagerLicenseRemovalFinalizer"
+
+	// The Ops Manager and Search finalizers keep their CR until the operator has removed the
+	// resources it owns, including those in member clusters where owner references cannot garbage collect.
+	OpsManagerFinalizer = "mongodb.com/v1.opsManagerRemovalFinalizer"
+	SearchFinalizer     = "mongodb.com/v1.searchRemovalFinalizer"
 )
 
 const (
