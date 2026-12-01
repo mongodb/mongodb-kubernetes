@@ -3,10 +3,10 @@
 Each variant needs to be tagged with one or more tags referencing related build scenario:
 
 - pr_patch: for patches created by GitHub PRs
-- staging: for builds triggered when merging to master or a release branch. The manual `staging` patch alias selects
-  only e2e-light tasks from `e2e_test_suite` variants; it does not select other variants tagged `staging`, run the full
-  E2E suite, or promote. The expensive full E2E variants and their prerequisites are run on demand with the
-  `test_all` patch alias instead.
+- staging: for builds triggered when merging to master or a release branch. Normal merge builds run e2e-light tasks and
+  do not promote. The `staging` patch alias selects only e2e-light tasks from `e2e_test_suite` variants; it does not
+  select other variants tagged `staging`, run the full E2E suite, or promote. Full E2E variants and their prerequisites,
+  followed by success-gated mckci promotion, can be run with the `test_all` patch alias.
 - release-publish: publish-only release process (no rebuild/retest), triggered by matching version tags without
   annotation-prefix selection. See .evergreen-release-publish.yml.
 
@@ -15,9 +15,11 @@ Examples: `migrate_all_agents`, `e2e_operator_perf` or `publish_om80_images`.
 
 This configuration allows us to run all the associated tasks for each scenario from evergreen command line.
 This is especially helpful when making changes to `staging` or `release` variants and testing them using Evergreen
-command line patches. The `test_all` alias runs the full E2E set and prerequisites for a selected merge
-commit, then promotes through mckci only if the patch succeeds. Starting that alias is a manual action; merges do not
-automatically promote. Other aliases can also be used to test tasks that normally run on git tags.
+command line patches. Normal merge builds run e2e-light and do not promote. The `test_all` alias runs the full E2E set
+and prerequisites for a selected merge commit, then promotes through mckci only if the tests succeed. Run it manually
+against a pinned SHA, or configure one Evergreen Project Settings Periodic Build to run every four hours using
+`.evergreen.yml` and the `test_all` patch alias (requester `ad_hoc`). This periodic build is a configuration option,
+not a claim that it is already configured. Other aliases can also be used to test tasks that normally run on git tags.
 
 See https://docs.devprod.prod.corp.mongodb.com/evergreen/Project-Configuration/Project-and-Distro-Settings#project-aliases
 
@@ -44,8 +46,10 @@ evergreen patch -p mongodb-kubernetes -a staging -d "Test staging e2e-light task
 
 ### Full E2E test and promote a merge commit:
 
-Use this manual patch alias to run the expensive full E2E variants and their prerequisites against a specific merge
-commit. On success, the alias runs mckci promotion. It does not run automatically as part of a merge.
+Run this patch manually against a pinned merge commit SHA. It runs the full E2E variants and their prerequisites, then
+runs mckci promotion only if the tests succeed. Alternatively, this `test_all` alias can be configured as one Evergreen
+Project Settings Periodic Build scheduled every four hours, using `.evergreen.yml` and requester `ad_hoc`. The periodic
+build must be configured in Project Settings; it is not implied to be already configured here.
 
 ```shell
 evergreen patch -p mongodb-kubernetes --alias test_all --ref <merge-commit-sha> -d "Test all and promote <sha>" -f -y --param BUILD_SCENARIO=staging
@@ -156,11 +160,12 @@ Automatic PR checks are gated by GitHub PR labels via `required_labels` on the `
 in
 `.evergreen.yml` ([Evergreen docs](https://docs.devprod.prod.corp.mongodb.com/evergreen/Project-Configuration/Project-and-Distro-Settings#label-based-pr-testing)).
 Without any label only the always-on PR checks run: unit tests, lint/pre-commit, and the OCP version drift check. The
-`evergreen:e2e-light` label remains available to select e2e-light tasks on PR patches. Separately, the manual
-`staging` patch alias selects only e2e-light tasks from `e2e_test_suite` variants; it does not select other variants
-tagged `staging`, run the full E2E suite, or promote. Full E2E variants and their prerequisites are run with a separate
-manual `test_all` patch against a chosen merge commit, with mckci promotion only after all tests in that
-patch pass.
+`evergreen:e2e-light` label remains available to select e2e-light tasks on PR patches. Normal merge builds run
+e2e-light and do not promote. The `staging` patch alias selects only e2e-light tasks from `e2e_test_suite` variants;
+it does not select other variants tagged `staging`, run the full E2E suite, or promote. Full E2E variants and their
+prerequisites run through `test_all` against a pinned merge commit, manually or via one Evergreen Project Settings
+Periodic Build scheduled every four hours with `.evergreen.yml` and requester `ad_hoc`; mckci promotion runs only after
+all tests pass. The periodic build is a configuration option, not a claim that it is already configured.
 
 | Label                      | Variant tag(s)       | What runs                                                                                                      |
 |----------------------------|----------------------|----------------------------------------------------------------------------------------------------------------|
@@ -204,11 +209,14 @@ Start with `evergreen:e2e-light` and add `e2e-medium`, `e2e-default` or a dimens
 almost always the better choice.
 
 **Do not use `evergreen:e2e-all` routinely.** It remains extremely expensive (~1370 tasks, about 2.5x `e2e-default`)
-and MUST only be applied manually by a human engineer. It runs again on every push while the label is on. The `staging`
-alias selects e2e-light tasks, not the full E2E suite; use the separate manual `test_all` patch for a full
-run against a chosen merge commit, with mckci promotion only after all its tests pass. The label may still be needed for
-variants outside that alias, such as release checks. AI agents and automation must never apply it. A human who needs the
-label applies it by hand and removes it once the run has finished, so later pushes do not schedule the whole set again.
+and MUST only be applied manually by a human engineer. It runs again on every push while the label is on. Normal merge
+builds run e2e-light and do not promote; the `staging` alias likewise selects e2e-light tasks, not the full E2E suite.
+Use `test_all` for a full run against a pinned merge commit, manually or through one Evergreen Project Settings
+Periodic Build scheduled every four hours using `.evergreen.yml` and requester `ad_hoc`; mckci promotion occurs only
+after all tests pass. This periodic build is a configuration option, not a claim that it is already configured. The
+label may still be needed for variants outside that alias, such as release checks. AI agents and automation must never
+apply it. A human who needs the label applies it by hand and removes it once the run has finished, so later pushes do
+not schedule the whole set again.
 
 ## Manual Variant Aliases
 
@@ -233,8 +241,8 @@ They can be triggered manually via CLI aliases; most can also be pulled into a P
 
 | Alias                             | Description                                                     |
 |-----------------------------------|-----------------------------------------------------------------|
-| `staging`                         | Manual patch alias: selects only e2e-light tasks from `e2e_test_suite` variants; does not select other `staging`-tagged variants, run full E2E, or promote |
-| `test_all`                         | Manual full E2E variants and prerequisites against a chosen merge commit; mckci promotion only after all tests pass |
+| `staging`                         | Patch alias: selects only e2e-light tasks from `e2e_test_suite` variants; does not select other `staging`-tagged variants, run full E2E, or promote |
+| `test_all`                         | Full E2E variants and prerequisites against a pinned merge commit; run manually or via one four-hour Evergreen Project Settings Periodic Build (`.evergreen.yml`, requester `ad_hoc`); mckci promotion only after all tests pass |
 | `preflight_release_test`          | Release-style preflight only (no image push, no Pyxis submit)   |
 | `release-publish`                 | Publish-only release process (publishes already-promoted images) |
 | `release_specific_agent_manually` | Release a specific agent version manually                       |
@@ -258,9 +266,10 @@ evergreen patch --alias race
 evergreen patch --alias static
 ```
 
-For a full E2E run and success-gated promotion, use `test_all` with `--ref` pinned to the merge commit SHA
-as shown in [Example commands](#example-commands). This patch must be started manually; merging does not promote
-automatically.
+For a full E2E run and success-gated promotion, run `test_all` against a pinned merge commit SHA as shown in
+[Example commands](#example-commands). This can be started manually or run by one Evergreen Project Settings Periodic
+Build configured for every four hours with `.evergreen.yml` and requester `ad_hoc`. Normal merge builds run e2e-light
+and do not promote. Configuring a periodic build is an option described here, not a statement that one is already set up.
 
 ### When to Use
 
