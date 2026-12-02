@@ -20,7 +20,7 @@ from tests.conftest import (
 from tests.multicluster.conftest import cluster_spec_list
 
 
-# ClusterMongoDBRole support is opt-in: the operator reconciles ClusterMongoDBRoles only once its
+# ClusterMongoDBRole support is opt-in: the operator uses ClusterMongoDBRoles only once its
 # member ServiceAccount on the central cluster holds the RBAC. The central cluster is not in
 # MEMBER_CLUSTERS, so register it as a member and render the --operator-clustermongodbrole RBAC.
 @fixture(scope="module")
@@ -401,7 +401,7 @@ def test_install_operator_with_clustermongodbroles_disabled(multi_cluster_operat
 def test_replicaset_is_failed(replica_set: MongoDB):
     replica_set.assert_reaches_phase(
         Phase.Failed,
-        msg_regexp="RoleRefs are not supported because ClusterMongoDBRole support is not enabled",
+        msg_regexp="cannot use ClusterMongoDBRole",
     )
 
 
