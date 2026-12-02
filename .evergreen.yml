@@ -1385,6 +1385,7 @@ task_groups:
     <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
     tasks:
       - e2e_meko_mck_upgrade
+      - e2e_multi_cluster_replica_set_operator_upgrade
 
   - name: e2e_multi_cluster_2_clusters_task_group
     max_hosts: -1

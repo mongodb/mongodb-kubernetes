@@ -1233,6 +1233,11 @@ tasks:
     commands:
       - func: e2e_test
 
+  - name: e2e_multi_cluster_replica_set_operator_upgrade
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
   - name: e2e_multi_cluster_tls_no_mesh
     tags: [ "patch-run" ]
     commands:
