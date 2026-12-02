@@ -143,9 +143,8 @@ function snippets_junit_write_case() {
   fi
 }
 
-SNIPPET_EXECUTED="false"
-
 function run() {
+  local publish=${2:-}
   # shellcheck disable=SC1090
   source "${snippets_run_dir}/$1"
   cmd=${1%.sh}
@@ -155,8 +154,6 @@ function run() {
     echo "Skipping ${cmd} as it is already executed."
     return 0
   fi
-
-  SNIPPET_EXECUTED="true"
 
   echo "$(date +"%Y-%m-%d %H:%M:%S") Executing ${cmd}"
 
@@ -181,6 +178,9 @@ function run() {
   local duration=$((SECONDS - start_time))
   if [[ ${ret} == 0 ]]; then
     echo "${cmd}" >> "${log_file}"
+    if [[ -n ${publish} ]]; then
+      tee "${_SNIPPETS_OUTPUT_DIR}/${cmd}.out" < "${stdout_file}"
+    fi
   else
     echo "Error running: ${cmd}"
   fi
@@ -196,13 +196,5 @@ function run() {
 }
 
 function run_for_output() {
-  # Same execution and retry rules as run(). The only difference is that the
-  # snippet's stdout is published for later steps, so it calls run() and tees.
-  local rc=0
-  SNIPPET_EXECUTED="false"
-  run "$1" || rc=$?
-  if [[ ${rc} -eq 0 && ${SNIPPET_EXECUTED} == "true" ]]; then
-    tee "${_SNIPPETS_OUTPUT_DIR}/${cmd}.out" < "${stdout_file}"
-  fi
-  return "${rc}"
+  run "$1" publish
 }
