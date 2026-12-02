@@ -38,9 +38,9 @@ const (
 	DefaultEnvImageType                              = "MDB_DEFAULT_IMAGE_TYPE"
 	Static                       DefaultArchitecture = "static"
 	NonStatic                    DefaultArchitecture = "non-static"
-	// StaticGA is internal. Only StaticGAInternalEnv selects it.
+	// StaticGA is internal. The internal switch or the architecture annotation selects it.
 	StaticGA DefaultArchitecture = "static-ga"
-	// StaticGAInternalEnv forces static-ga and overrides the default and the annotation.
+	// StaticGAInternalEnv promotes the static default to static-ga.
 	StaticGAInternalEnv = "MDB_STATIC_GA_INTERNAL"
 	// MdbAssumeEnterpriseImage allows the customer to override the version image detection used by the operator to
 	// set up the automation config.
@@ -58,25 +58,35 @@ func IsRunningStaticArchitecture(annotations map[string]string, defaultArchitect
 	return GetArchitecture(annotations, defaultArchitecture) != NonStatic
 }
 
-// staticGAInternal forces static-ga for every resource. Set it once at startup.
-var staticGAInternal bool
-
-// SetStaticGAInternal forces static-ga when enabled.
-func SetStaticGAInternal(enabled bool) {
-	staticGAInternal = enabled
-}
-
 func GetArchitecture(annotations map[string]string, defaultArchitecture DefaultArchitecture) DefaultArchitecture {
-	if staticGAInternal {
-		return StaticGA
-	}
-	if architecture := DefaultArchitecture(annotations[ArchitectureAnnotation]); architecture == Static || architecture == NonStatic {
+	if architecture := DefaultArchitecture(annotations[ArchitectureAnnotation]); isKnownArchitecture(architecture) {
 		return architecture
 	}
-	if defaultArchitecture == Static {
+	if defaultArchitecture == Static || defaultArchitecture == StaticGA {
+		return defaultArchitecture
+	}
+	return NonStatic
+}
+
+func isKnownArchitecture(architecture DefaultArchitecture) bool {
+	return architecture == Static || architecture == NonStatic || architecture == StaticGA
+}
+
+// ParseDefaultArchitecture returns the operator default for the configured value. Only static and non-static are
+// public values, so anything else falls back to non-static.
+func ParseDefaultArchitecture(value string) DefaultArchitecture {
+	if DefaultArchitecture(value) == Static {
 		return Static
 	}
 	return NonStatic
+}
+
+// ApplyStaticGAOverride promotes the static default to static-ga when the internal switch is enabled.
+func ApplyStaticGAOverride(defaultArchitecture DefaultArchitecture, enabled bool) DefaultArchitecture {
+	if enabled && defaultArchitecture == Static {
+		return StaticGA
+	}
+	return defaultArchitecture
 }
 
 // GetImageType returns the official MongoDB container image type: the ContainerImageTypeAnnotation, then the operator

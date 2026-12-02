@@ -5,8 +5,6 @@ import (
 )
 
 func TestIsRunningStaticArchitecture(t *testing.T) {
-	SetStaticGAInternal(false)
-
 	tests := []struct {
 		name                string
 		annotations         map[string]string
@@ -25,9 +23,9 @@ func TestIsRunningStaticArchitecture(t *testing.T) {
 			want:                true,
 		},
 		{
-			name:                "only default and is the internal value",
+			name:                "only default and is static-ga",
 			defaultArchitecture: StaticGA,
-			want:                false,
+			want:                true,
 		},
 		{
 			name:                "only default and is non-static",
@@ -41,19 +39,19 @@ func TestIsRunningStaticArchitecture(t *testing.T) {
 			want:                true,
 		},
 		{
-			name:                "only annotation and is the internal value",
+			name:                "only annotation and is static-ga",
 			annotations:         map[string]string{ArchitectureAnnotation: string(StaticGA)},
 			defaultArchitecture: "",
-			want:                false,
+			want:                true,
 		},
 		{
-			name:                "internal annotation is ignored over non-static default",
+			name:                "static-ga annotation takes precedence over non-static default",
 			annotations:         map[string]string{ArchitectureAnnotation: string(StaticGA)},
 			defaultArchitecture: NonStatic,
-			want:                false,
+			want:                true,
 		},
 		{
-			name:                "non-static annotation over the internal default",
+			name:                "non-static annotation takes precedence over static-ga default",
 			annotations:         map[string]string{ArchitectureAnnotation: string(NonStatic)},
 			defaultArchitecture: StaticGA,
 			want:                false,
@@ -87,32 +85,44 @@ func TestIsRunningStaticArchitecture(t *testing.T) {
 	}
 }
 
-func TestStaticGAInternalForcesStaticGA(t *testing.T) {
-	SetStaticGAInternal(true)
-	t.Cleanup(func() { SetStaticGAInternal(false) })
+func TestParseDefaultArchitecture(t *testing.T) {
+	tests := []struct {
+		value string
+		want  DefaultArchitecture
+	}{
+		{value: string(Static), want: Static},
+		{value: string(NonStatic), want: NonStatic},
+		{value: string(StaticGA), want: NonStatic},
+		{value: "broken", want: NonStatic},
+		{value: "", want: NonStatic},
+	}
+	for _, tt := range tests {
+		testConfig := tt
+		t.Run(testConfig.value, func(t *testing.T) {
+			if got := ParseDefaultArchitecture(testConfig.value); got != testConfig.want {
+				t.Errorf("ParseDefaultArchitecture(%q) = %v, want %v", testConfig.value, got, testConfig.want)
+			}
+		})
+	}
+}
 
+func TestApplyStaticGAOverride(t *testing.T) {
 	tests := []struct {
 		name                string
-		annotations         map[string]string
 		defaultArchitecture DefaultArchitecture
+		enabled             bool
+		want                DefaultArchitecture
 	}{
-		{name: "static default", defaultArchitecture: Static},
-		{name: "non-static default", defaultArchitecture: NonStatic},
-		{name: "static annotation over non-static default", annotations: map[string]string{ArchitectureAnnotation: string(Static)}, defaultArchitecture: NonStatic},
-		{name: "non-static annotation over static default", annotations: map[string]string{ArchitectureAnnotation: string(NonStatic)}, defaultArchitecture: Static},
-		{name: "internal annotation", annotations: map[string]string{ArchitectureAnnotation: string(StaticGA)}, defaultArchitecture: NonStatic},
+		{name: "static with the internal switch", defaultArchitecture: Static, enabled: true, want: StaticGA},
+		{name: "non-static with the internal switch", defaultArchitecture: NonStatic, enabled: true, want: NonStatic},
+		{name: "static without the internal switch", defaultArchitecture: Static, enabled: false, want: Static},
+		{name: "non-static without the internal switch", defaultArchitecture: NonStatic, enabled: false, want: NonStatic},
 	}
 	for _, tt := range tests {
 		testConfig := tt
 		t.Run(testConfig.name, func(t *testing.T) {
-			if got := GetArchitecture(testConfig.annotations, testConfig.defaultArchitecture); got != StaticGA {
-				t.Errorf("GetArchitecture() = %v, want %v", got, StaticGA)
-			}
-			if !IsRunningStaticArchitecture(testConfig.annotations, testConfig.defaultArchitecture) {
-				t.Error("IsRunningStaticArchitecture() = false, want true")
-			}
-			if got := GetImageType(testConfig.annotations, testConfig.defaultArchitecture, ""); got != ImageTypeUBI9 {
-				t.Errorf("GetImageType() = %v, want %v", got, ImageTypeUBI9)
+			if got := ApplyStaticGAOverride(testConfig.defaultArchitecture, testConfig.enabled); got != testConfig.want {
+				t.Errorf("ApplyStaticGAOverride() = %v, want %v", got, testConfig.want)
 			}
 		})
 	}
@@ -163,15 +173,15 @@ func TestGetImageType(t *testing.T) {
 			want:                ImageTypeUBI9,
 		},
 		{
-			name:                "internal default without the switch falls back to ubi8",
+			name:                "static-ga without configuration defaults to ubi9",
 			defaultArchitecture: StaticGA,
-			want:                ImageTypeUBI8,
+			want:                ImageTypeUBI9,
 		},
 		{
-			name:                "internal annotation without the switch is ignored",
+			name:                "static-ga annotation defaults to ubi9",
 			annotations:         map[string]string{ArchitectureAnnotation: string(StaticGA)},
 			defaultArchitecture: NonStatic,
-			want:                ImageTypeUBI8,
+			want:                ImageTypeUBI9,
 		},
 		{
 			name:                "static uses configured default",
@@ -316,9 +326,6 @@ func TestValidateDefaultImageType(t *testing.T) {
 }
 
 func TestGetArchitecture(t *testing.T) {
-	SetStaticGAInternal(false)
-	t.Cleanup(func() { SetStaticGAInternal(false) })
-
 	tests := []struct {
 		name                string
 		annotations         map[string]string
@@ -327,12 +334,12 @@ func TestGetArchitecture(t *testing.T) {
 	}{
 		{name: "empty default is non-static", want: NonStatic},
 		{name: "default static", defaultArchitecture: Static, want: Static},
-		{name: "internal default without the switch", defaultArchitecture: StaticGA, want: NonStatic},
+		{name: "default static-ga", defaultArchitecture: StaticGA, want: StaticGA},
 		{name: "unknown default is non-static", defaultArchitecture: "brokenValue", want: NonStatic},
-		{name: "annotation static", annotations: map[string]string{ArchitectureAnnotation: string(Static)}, defaultArchitecture: NonStatic, want: Static},
-		{name: "annotation static-ga is ignored", annotations: map[string]string{ArchitectureAnnotation: string(StaticGA)}, defaultArchitecture: Static, want: Static},
-		{name: "annotation non-static", annotations: map[string]string{ArchitectureAnnotation: string(NonStatic)}, defaultArchitecture: Static, want: NonStatic},
-		{name: "unknown annotation uses default", annotations: map[string]string{ArchitectureAnnotation: "brokenValue"}, defaultArchitecture: Static, want: Static},
+		{name: "annotation static", annotations: map[string]string{ArchitectureAnnotation: string(Static)}, defaultArchitecture: StaticGA, want: Static},
+		{name: "annotation static-ga", annotations: map[string]string{ArchitectureAnnotation: string(StaticGA)}, defaultArchitecture: Static, want: StaticGA},
+		{name: "annotation non-static", annotations: map[string]string{ArchitectureAnnotation: string(NonStatic)}, defaultArchitecture: StaticGA, want: NonStatic},
+		{name: "unknown annotation uses default", annotations: map[string]string{ArchitectureAnnotation: "brokenValue"}, defaultArchitecture: StaticGA, want: StaticGA},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

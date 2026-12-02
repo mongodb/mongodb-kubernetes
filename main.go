@@ -162,8 +162,8 @@ func run() error {
 
 	agentDebug := env.ReadBoolOrDefault(util.EnvVarDebug, false)
 	agentDebugImage := env.ReadOrDefault(util.EnvVarDebugImage, "")
-	defaultArchitecture := architectures.DefaultArchitecture(env.ReadOrDefault(architectures.DefaultEnvArchitecture, string(architectures.NonStatic)))
-	architectures.SetStaticGAInternal(env.ReadBoolOrDefault(architectures.StaticGAInternalEnv, false))
+	defaultArchitecture := architectures.ParseDefaultArchitecture(env.ReadOrDefault(architectures.DefaultEnvArchitecture, string(architectures.NonStatic)))
+	defaultArchitecture = architectures.ApplyStaticGAOverride(defaultArchitecture, env.ReadBoolOrDefault(architectures.StaticGAInternalEnv, false))
 	defaultImageType, imageTypeWarning := architectures.ValidateDefaultImageType(env.ReadOrDefault(architectures.DefaultEnvImageType, ""))
 	if imageTypeWarning != "" {
 		log.Warn(imageTypeWarning)
