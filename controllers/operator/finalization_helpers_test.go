@@ -2,19 +2,19 @@ package operator
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"golang.org/x/xerrors"
-	apiErrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -216,11 +216,9 @@ func TestEnsureAndRemoveFinalizer(t *testing.T) {
 
 		err := ensureFinalizerOn(ctx, c, stale, util.MongoDBFinalizer, zap.S())
 		require.Error(t, err)
-		assert.True(t, apiErrors.IsConflict(xerrors.Unwrap(err)) || apiErrors.IsConflict(err), "got %v", err)
+		assert.True(t, apiErrors.IsConflict(errors.Unwrap(err)) || apiErrors.IsConflict(err), "got %v", err)
 
 		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(rs), stale))
 		assert.NotContains(t, stale.Finalizers, util.MongoDBFinalizer)
 	})
 }
-
-var _ = fmt.Sprintf

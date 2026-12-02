@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"go.uber.org/zap"
 	"golang.org/x/xerrors"
@@ -273,12 +274,7 @@ func snapshotOwnerUID(raw string) string {
 }
 
 func containsOwnerUID(uids []string, uid string) bool {
-	for _, candidate := range uids {
-		if candidate == uid {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(uids, uid)
 }
 
 // adoptPreviousIncarnation drops the previous incarnation's deletion key and replaces its owner
@@ -362,7 +358,7 @@ func (s *StateStore[S]) WriteDeletionState(ctx context.Context, state *DeletionS
 	}
 
 	var lastErr error
-	for attempt := 0; attempt < deletionStateWriteAttempts; attempt++ {
+	for range deletionStateWriteAttempts {
 		err := s.writeDeletionStateOnce(ctx, state, log)
 		if err == nil {
 			return nil

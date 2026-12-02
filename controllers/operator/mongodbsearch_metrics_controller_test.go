@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1492,10 +1493,8 @@ func TestReconcile_MetricsDeletionContinuesHealthyClusters(t *testing.T) {
 			if mode == hostError {
 				r.omRequester = stubOMAgentRequester{fn: func(_ mdbv1.ProjectConfig, method, path, _ string, body any) ([]byte, error) {
 					if method == "POST" && strings.HasSuffix(path, "/v1/delete") {
-						for _, id := range body.(deleteHostsRequest).HostIds {
-							if id == hostA {
-								return nil, fmt.Errorf("injected cluster-a host delete failure")
-							}
+						if slices.Contains(body.(deleteHostsRequest).HostIds, hostA) {
+							return nil, fmt.Errorf("injected cluster-a host delete failure")
 						}
 						deletedHosts = append(deletedHosts, body.(deleteHostsRequest).HostIds...)
 						return []byte(`{"results":[]}`), nil
