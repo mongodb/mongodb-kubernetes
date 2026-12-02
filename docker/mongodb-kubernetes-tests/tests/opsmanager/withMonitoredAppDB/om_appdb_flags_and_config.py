@@ -118,6 +118,28 @@ def test_monitoring_reaches_om(ops_manager: MongoDBOpsManager):
 
 
 @mark.e2e_om_appdb_flags_and_config
+def test_agent_api_key_not_in_process_arguments(ops_manager: MongoDBOpsManager):
+    for api_client, pod in ops_manager.read_appdb_pods():
+
+        def run_in_agent_container(command: str) -> str:
+            return KubernetesTester.run_command_in_pod_container(
+                pod.metadata.name,
+                ops_manager.namespace,
+                ["/bin/sh", "-c", command],
+                container="mongodb-agent",
+                api_client=api_client,
+            )
+
+        api_key = run_in_agent_container("cat /mongodb-automation/agent-api-key/agentApiKey").strip()
+        assert api_key, f"agent API key file is empty in {pod.metadata.name}"
+
+        process_arguments = run_in_agent_container("pgrep -f -a agent/mongodb-agent")
+        assert "-mmsApiKeyExec=" in process_arguments
+        api_key_in_arguments = api_key in process_arguments
+        assert not api_key_in_arguments, f"agent API key is in the agent process arguments of {pod.metadata.name}"
+
+
+@mark.e2e_om_appdb_flags_and_config
 def test_appdb_flags_changed(ops_manager: MongoDBOpsManager):
     ops_manager.load()
     ops_manager["spec"]["applicationDatabase"]["agent"]["startupOptions"]["dialTimeoutSeconds"] = "70"
