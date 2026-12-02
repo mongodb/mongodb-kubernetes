@@ -72,21 +72,16 @@ func isKnownArchitecture(architecture DefaultArchitecture) bool {
 	return architecture == Static || architecture == NonStatic || architecture == StaticGA
 }
 
-// ParseDefaultArchitecture returns the operator default for the configured value. Only static and non-static are
-// public values, so anything else falls back to non-static.
-func ParseDefaultArchitecture(value string) DefaultArchitecture {
+// ResolveDefaultArchitecture returns the effective operator default. The Helm value accepts only static and
+// non-static. The internal switch promotes a static default to static-ga.
+func ResolveDefaultArchitecture(value string, staticGAInternal bool) DefaultArchitecture {
 	if DefaultArchitecture(value) == Static {
+		if staticGAInternal {
+			return StaticGA
+		}
 		return Static
 	}
 	return NonStatic
-}
-
-// ApplyStaticGAOverride promotes the static default to static-ga when the internal switch is enabled.
-func ApplyStaticGAOverride(defaultArchitecture DefaultArchitecture, enabled bool) DefaultArchitecture {
-	if enabled && defaultArchitecture == Static {
-		return StaticGA
-	}
-	return defaultArchitecture
 }
 
 // GetImageType returns the official MongoDB container image type: the ContainerImageTypeAnnotation, then the operator

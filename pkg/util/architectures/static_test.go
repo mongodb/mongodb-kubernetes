@@ -85,44 +85,27 @@ func TestIsRunningStaticArchitecture(t *testing.T) {
 	}
 }
 
-func TestParseDefaultArchitecture(t *testing.T) {
+func TestResolveDefaultArchitecture(t *testing.T) {
 	tests := []struct {
-		value string
-		want  DefaultArchitecture
+		name    string
+		value   string
+		enabled bool
+		want    DefaultArchitecture
 	}{
-		{value: string(Static), want: Static},
-		{value: string(NonStatic), want: NonStatic},
-		{value: string(StaticGA), want: NonStatic},
-		{value: "broken", want: NonStatic},
-		{value: "", want: NonStatic},
-	}
-	for _, tt := range tests {
-		testConfig := tt
-		t.Run(testConfig.value, func(t *testing.T) {
-			if got := ParseDefaultArchitecture(testConfig.value); got != testConfig.want {
-				t.Errorf("ParseDefaultArchitecture(%q) = %v, want %v", testConfig.value, got, testConfig.want)
-			}
-		})
-	}
-}
-
-func TestApplyStaticGAOverride(t *testing.T) {
-	tests := []struct {
-		name                string
-		defaultArchitecture DefaultArchitecture
-		enabled             bool
-		want                DefaultArchitecture
-	}{
-		{name: "static with the internal switch", defaultArchitecture: Static, enabled: true, want: StaticGA},
-		{name: "non-static with the internal switch", defaultArchitecture: NonStatic, enabled: true, want: NonStatic},
-		{name: "static without the internal switch", defaultArchitecture: Static, enabled: false, want: Static},
-		{name: "non-static without the internal switch", defaultArchitecture: NonStatic, enabled: false, want: NonStatic},
+		{name: "static", value: string(Static), want: Static},
+		{name: "static with the internal switch", value: string(Static), enabled: true, want: StaticGA},
+		{name: "non-static", value: string(NonStatic), want: NonStatic},
+		{name: "non-static with the internal switch", value: string(NonStatic), enabled: true, want: NonStatic},
+		{name: "static-ga is not public", value: string(StaticGA), want: NonStatic},
+		{name: "static-ga with the internal switch", value: string(StaticGA), enabled: true, want: NonStatic},
+		{name: "unknown falls back", value: "broken", want: NonStatic},
+		{name: "empty falls back", value: "", want: NonStatic},
 	}
 	for _, tt := range tests {
 		testConfig := tt
 		t.Run(testConfig.name, func(t *testing.T) {
-			if got := ApplyStaticGAOverride(testConfig.defaultArchitecture, testConfig.enabled); got != testConfig.want {
-				t.Errorf("ApplyStaticGAOverride() = %v, want %v", got, testConfig.want)
+			if got := ResolveDefaultArchitecture(testConfig.value, testConfig.enabled); got != testConfig.want {
+				t.Errorf("ResolveDefaultArchitecture(%q, %v) = %v, want %v", testConfig.value, testConfig.enabled, got, testConfig.want)
 			}
 		})
 	}
