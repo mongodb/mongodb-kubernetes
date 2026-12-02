@@ -82,10 +82,10 @@ func (m *MongoDBMultiCluster) IsRoleAppDB() bool {
 	return m.Spec.Role == mdbv1.RoleAppDB
 }
 
-func (m *MongoDBMultiCluster) GetMultiClusterAgentHostnames() ([]string, error) {
+func (m *MongoDBMultiCluster) GetMultiClusterAgentHostnames(lastAchieved *MongoDBMultiSpec) ([]string, error) {
 	hostnames := make([]string, 0)
 
-	clusterSpecList, err := m.GetClusterSpecItems()
+	clusterSpecList, err := m.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return nil, err
 	}
@@ -338,12 +338,9 @@ func (m *MongoDBMultiCluster) UpdateStatus(phase status.Phase, statusOptions ...
 // should be added to the automation config and which services need to be created and how many replicas
 // each StatefulSet should have.
 // This function should always be used instead of accessing the struct fields directly in the Reconcile function.
-func (m *MongoDBMultiCluster) GetClusterSpecItems() (mdbv1.ClusterSpecList, error) {
+func (m *MongoDBMultiCluster) GetClusterSpecItems(lastAchieved *MongoDBMultiSpec) (mdbv1.ClusterSpecList, error) {
 	desiredSpecList := m.GetDesiredSpecList()
-	prevSpec, err := m.ReadLastAchievedSpec()
-	if err != nil {
-		return nil, err
-	}
+	prevSpec := lastAchieved
 
 	if prevSpec == nil {
 		return desiredSpecList, nil
@@ -487,12 +484,11 @@ func (m *MongoDBMultiCluster) ReadLastAchievedSpec() (*MongoDBMultiSpec, error) 
 	return prevSpec, nil
 }
 
-func (m *MongoDBMultiCluster) GetLastAdditionalMongodConfig() map[string]any {
-	lastSpec, err := m.ReadLastAchievedSpec()
-	if lastSpec == nil || err != nil {
+func (m *MongoDBMultiCluster) GetLastAdditionalMongodConfig(lastAchieved *MongoDBMultiSpec) map[string]any {
+	if lastAchieved == nil {
 		return map[string]any{}
 	}
-	return lastSpec.GetAdditionalMongodConfig().ToMap()
+	return lastAchieved.GetAdditionalMongodConfig().ToMap()
 }
 
 // when unmarshalling a MongoDBMultiCluster instance, we don't want to have any nil references
@@ -733,12 +729,8 @@ func getNextIndex(m map[string]int) int {
 	return maxi + 1
 }
 
-func (m *MongoDBMultiCluster) IsInChangeVersion() bool {
-	spec, err := m.ReadLastAchievedSpec()
-	if err != nil {
-		return false
-	}
-	if spec != nil && (spec.Version != m.Spec.Version) {
+func (m *MongoDBMultiCluster) IsInChangeVersion(lastAchieved *MongoDBMultiSpec) bool {
+	if lastAchieved != nil && (lastAchieved.Version != m.Spec.Version) {
 		return true
 	}
 	return false

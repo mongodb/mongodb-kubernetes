@@ -168,7 +168,7 @@ func TestCreateMongodProcessesWithLimitMulti_NewNaming(t *testing.T) {
 	}
 
 	processes, err := CreateMongodProcessesWithLimitMulti(
-		defaultMongoDBImage, false, *built, "", architectures.NonStatic, false,
+		defaultMongoDBImage, false, *built, built.Spec.ClusterSpecList, "", architectures.NonStatic, false,
 	)
 
 	assert.NoError(t, err)
@@ -186,7 +186,7 @@ func TestCreateMongodProcessesWithLimitMulti_LegacyNaming(t *testing.T) {
 	}
 
 	processes, err := CreateMongodProcessesWithLimitMulti(
-		defaultMongoDBImage, false, *built, "", architectures.NonStatic, true,
+		defaultMongoDBImage, false, *built, built.Spec.ClusterSpecList, "", architectures.NonStatic, true,
 	)
 
 	assert.NoError(t, err)
@@ -204,7 +204,7 @@ func TestCreateMongodProcessesWithLimitMulti_HostnamesGenerated(t *testing.T) {
 	}
 
 	processes, err := CreateMongodProcessesWithLimitMulti(
-		defaultMongoDBImage, false, *built, "", architectures.NonStatic, false,
+		defaultMongoDBImage, false, *built, built.Spec.ClusterSpecList, "", architectures.NonStatic, false,
 	)
 
 	assert.NoError(t, err)

@@ -205,8 +205,13 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		log.Warnf("Reconciling with degraded clusters; the following will be skipped this cycle: %+v (automated failover disabled)", failedClusterNames)
 	}
 
+	lastSpec, err := mrs.ReadLastAchievedSpec()
+	if err != nil {
+		return r.updateStatus(ctx, &mrs, workflow.Failed(err), log)
+	}
+
 	if mrs.IsRoleAppDB() {
-		ownershipStatus := r.ensureAppDBStatefulSetOwnershipAll(ctx, &mrs, log)
+		ownershipStatus := r.ensureAppDBStatefulSetOwnershipAll(ctx, &mrs, lastSpec, log)
 		if !ownershipStatus.IsOK() {
 			return r.updateStatus(ctx, &mrs, ownershipStatus, log)
 		}
@@ -231,7 +236,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		if err := r.certManagerReadiness.ValidateManagedCertificateIssuers(mrs.GetSecurity(), ""); err != nil {
 			return r.updateStatus(ctx, &mrs, workflow.Failed(err), log)
 		}
-		if status := r.ensureManagedCertificates(ctx, &mrs, log); !status.IsOK() {
+		if status := r.ensureManagedCertificates(ctx, &mrs, lastSpec, log); !status.IsOK() {
 			return r.updateStatus(ctx, &mrs, status, log)
 		}
 	}
@@ -259,17 +264,13 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 
 	agentCertSecretName := mrs.GetSecurity().AgentClientCertificateSecretName(mrs.GetName())
 	agentCertHash, agentCertPath := r.agentCertHashAndPath(ctx, log, mrs.Namespace, agentCertSecretName, "")
-	lastSpec, err := mrs.ReadLastAchievedSpec()
-	if err != nil {
-		return r.updateStatus(ctx, &mrs, workflow.Failed(err), log)
-	}
 	// During handover the inherited AppDB agents still read a local config. All member
 	// clusters must switch to the new agent template before waiting for them in Ops Manager.
 	adoptingManagedTLS := mrs.GetSecurity().IsManagedCertificateEnabled() && ((lastSpec == nil && mrs.IsRoleAppDB()) ||
 		(lastSpec != nil && mdb.IsMigratingToManagedCertificate(lastSpec.GetSecurity(), mrs.GetSecurity())))
 	var publishAutomationConfigFirst, managedCABundleChange bool
 	if !adoptingManagedTLS {
-		publishAutomationConfigFirst, managedCABundleChange, err = r.publishAutomationConfigFirstMultiCluster(ctx, &mrs, log)
+		publishAutomationConfigFirst, managedCABundleChange, err = r.publishAutomationConfigFirstMultiCluster(ctx, &mrs, lastSpec, log)
 		if err != nil {
 			return r.updateStatus(ctx, &mrs, workflow.Failed(err), log)
 		}
@@ -284,8 +285,8 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 	// See CLOUDP-189433 and CLOUDP-229222 for more details.
 	if !adoptingManagedTLS && !managedCABundleChange && recovery.ShouldTriggerRecovery(mrs.Status.Phase != mdbstatus.PhaseRunning, mrs.Status.LastTransition) {
 		log.Warnf("Triggering Automatic Recovery. The MongoDB resource %s/%s is in %s state since %s", mrs.Namespace, mrs.Name, mrs.Status.Phase, mrs.Status.LastTransition)
-		automationConfigError := r.updateOmDeploymentRs(ctx, conn, &mrs, agentCertPath, tlsCertPath, internalClusterCertPath, true, true, false, log)
-		reconcileStatus := r.reconcileMemberResources(ctx, &mrs, log, conn, projectConfig, agentCertHash, agentCertPath)
+		automationConfigError := r.updateOmDeploymentRs(ctx, conn, &mrs, lastSpec, agentCertPath, tlsCertPath, internalClusterCertPath, true, true, false, log)
+		reconcileStatus := r.reconcileMemberResources(ctx, &mrs, lastSpec, log, conn, projectConfig, agentCertHash, agentCertPath)
 		if !reconcileStatus.IsOK() {
 			log.Errorf("Recovery failed because of reconcile errors, %v", reconcileStatus)
 		}
@@ -299,13 +300,13 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		// goal state: they may be stuck on the managed files, and only this update, which names the legacy
 		// files again, gets them going. Like recovery, it waits the usual time and then writes anyway.
 		skipAgentWaits := rollingBackMigration && !waitForReadyState
-		if err := r.updateOmDeploymentRs(ctx, conn, &mrs, agentCertPath, tlsCertPath, internalClusterCertPath, false, waitForReadyState, skipAgentWaits, log); err != nil {
+		if err := r.updateOmDeploymentRs(ctx, conn, &mrs, lastSpec, agentCertPath, tlsCertPath, internalClusterCertPath, false, waitForReadyState, skipAgentWaits, log); err != nil {
 			return workflow.Failed(err)
 		}
 		return workflow.OK()
 	}
 	reconcileStatefulSets := func() workflow.Status {
-		st := r.reconcileMemberResources(ctx, &mrs, log, conn, projectConfig, agentCertHash, agentCertPath)
+		st := r.reconcileMemberResources(ctx, &mrs, lastSpec, log, conn, projectConfig, agentCertHash, agentCertPath)
 		if !st.IsOK() {
 			r.logAgentErrors(ctx, &mrs, conn, log)
 		}
@@ -326,12 +327,12 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 	}
 
 	mrs.Status.FeatureCompatibilityVersion = mrs.CalculateFeatureCompatibilityVersion()
-	if err := r.saveLastAchievedSpec(ctx, mrs, finalMemberIds); err != nil {
+	if err := r.saveLastAchievedSpec(ctx, mrs, lastSpec, finalMemberIds); err != nil {
 		return r.updateStatus(ctx, &mrs, workflow.Failed(xerrors.Errorf("Failed to set annotation: %w", err)), log)
 	}
 
 	desiredSpecList := mrs.GetDesiredSpecList()
-	actualSpecList, err := mrs.GetClusterSpecItems()
+	actualSpecList, err := mrs.GetClusterSpecItems(lastSpec)
 	if err != nil {
 		return r.updateStatus(ctx, &mrs, workflow.Failed(err), log)
 	}
@@ -344,7 +345,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 	// The members are now running with the widened trust bundle (the reconcile above published it
 	// and waited for the agents), so a leaf can safely move to a rotated self-signed CA. The gate
 	// covers OnDelete StatefulSets and any still-declared member cluster that is unreachable.
-	managedCABundleRolled, err := r.managedCABundleRolloutComplete(ctx, &mrs)
+	managedCABundleRolled, err := r.managedCABundleRolloutComplete(ctx, &mrs, lastSpec)
 	if err != nil {
 		log.Warnf("Deferring the managed certificate re-issue: %s", err)
 	}
@@ -352,7 +353,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		return r.updateStatus(ctx, &mrs, workflow.Pending("Waiting for every declared member cluster to roll onto the managed CA bundle before re-issuing certificates"), log)
 	}
 	if mrs.GetSecurity().IsManagedCertificateEnabled() {
-		if allOpts, err := r.managedCertOptions(&mrs); err != nil {
+		if allOpts, err := r.managedCertOptions(&mrs, lastSpec); err != nil {
 			log.Warnf("Failed to build the managed certificate options to re-issue certificates after a self-signed CA rotation: %s", err)
 		} else if err := certs.ReissueLeavesOnRotatedSelfSignedCA(ctx, r.client, &mrs, allOpts, log); err != nil {
 			log.Warnf("Failed to re-issue certificates after a self-signed CA rotation: %s", err)
@@ -365,23 +366,23 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 
 // publishAutomationConfigFirstMultiCluster returns a boolean indicating whether Ops Manager
 // needs to be updated before the StatefulSets are created for this resource.
-func (r *ReconcileMongoDbMultiReplicaSet) publishAutomationConfigFirstMultiCluster(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger) (bool, bool, error) {
+func (r *ReconcileMongoDbMultiReplicaSet) publishAutomationConfigFirstMultiCluster(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, log *zap.SugaredLogger) (bool, bool, error) {
 	serverHash, clientHash, err := managedDatabaseCABundleHashes(ctx, r.client, mrs.Spec.GetSecurity(), mrs.Name, mrs.Namespace)
 	if err != nil {
 		return false, false, err
 	}
-	managedCABundleChange, err := r.managedCABundleHashChangedInMemberClusters(ctx, mrs, serverHash, clientHash)
+	managedCABundleChange, err := r.managedCABundleHashChangedInMemberClusters(ctx, mrs, lastAchieved, serverHash, clientHash)
 	if err != nil {
 		return false, false, err
 	}
 
 	if architectures.IsRunningStaticArchitecture(mrs.Annotations, r.defaultArchitecture) {
-		if mrs.IsInChangeVersion() {
+		if mrs.IsInChangeVersion(lastAchieved) {
 			return true, managedCABundleChange, nil
 		}
 	}
 
-	scalingDown, err := isScalingDown(mrs)
+	scalingDown, err := isScalingDown(mrs, lastAchieved)
 	if err != nil {
 		return false, false, xerrors.Errorf("failed determining if the resource is scaling down: %w", err)
 	}
@@ -441,7 +442,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) unfinishedMigrationRollback(ctx contex
 	if lastSpec == nil {
 		return false, workflow.OK()
 	}
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastSpec)
 	if err != nil {
 		return false, workflow.Failed(err)
 	}
@@ -487,11 +488,11 @@ func (r *ReconcileMongoDbMultiReplicaSet) unfinishedMigrationRollback(ctx contex
 // managedCABundleHashChangedInMemberClusters reports whether any reachable member-cluster
 // StatefulSet still carries a different managed CA bundle hash than the desired one. An unreachable
 // cluster cannot be compared here; the rollout gate before leaf re-issue covers it.
-func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleHashChangedInMemberClusters(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, serverHash, clientHash string) (bool, error) {
+func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleHashChangedInMemberClusters(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, serverHash, clientHash string) (bool, error) {
 	if serverHash == "" && clientHash == "" {
 		return false, nil
 	}
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return false, err
 	}
@@ -524,7 +525,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleHashChangedInMemberClus
 // managedCABundleRolloutComplete reports whether every pod in every declared member cluster,
 // reachable or not, already carries the desired managed CA bundle hashes. An unreachable cluster
 // keeps the leaf re-issue deferred until it is back and its StatefulSet has rolled.
-func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster) (bool, error) {
+func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec) (bool, error) {
 	serverHash, clientHash, err := managedDatabaseCABundleHashes(ctx, r.client, mrs.Spec.GetSecurity(), mrs.Name, mrs.Namespace)
 	if err != nil {
 		return false, err
@@ -532,7 +533,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx con
 	if serverHash == "" && clientHash == "" {
 		return true, nil
 	}
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return false, err
 	}
@@ -561,10 +562,10 @@ func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx con
 }
 
 // isScalingDown returns true if the MongoDBMultiCluster is attempting to scale down.
-func isScalingDown(mrs *mdbmultiv1.MongoDBMultiCluster) (bool, error) {
+func isScalingDown(mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec) (bool, error) {
 	desiredSpec := mrs.Spec.GetClusterSpecList()
 
-	specThisReconciliation, err := mrs.GetClusterSpecItems()
+	specThisReconciliation, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return false, err
 	}
@@ -593,7 +594,7 @@ func isScalingDown(mrs *mdbmultiv1.MongoDBMultiCluster) (bool, error) {
 
 func (r *ReconcileMongoDbMultiReplicaSet) firstStatefulSet(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster) (appsv1.StatefulSet, error) {
 	// We want to get an existing statefulset, so we should fetch the client from "mrs.Spec.ClusterSpecList.ClusterSpecs"
-	// instead of mrs.GetClusterSpecItems(), since the later returns the effective clusterspecs, which might return
+	// instead of mrs.GetClusterSpecItems, since the later returns the effective clusterspecs, which might return
 	// clusters which have been removed and do not have a running statefulset.
 	items := mrs.Spec.ClusterSpecList
 	var firstMemberClient kubernetesClient.Client
@@ -626,21 +627,21 @@ func (r *ReconcileMongoDbMultiReplicaSet) firstStatefulSet(ctx context.Context, 
 // reconcileMemberResources handles the synchronization of kubernetes resources, which can be statefulsets, services etc.
 // All the resources required in the k8s cluster (as opposed to the automation config) for creating the replicaset
 // should be reconciled in this method.
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileMemberResources(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string) workflow.Status {
-	err := r.reconcileServices(ctx, log, mrs)
+func (r *ReconcileMongoDbMultiReplicaSet) reconcileMemberResources(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string) workflow.Status {
+	err := r.reconcileServices(ctx, log, mrs, lastAchieved)
 	if err != nil {
 		return workflow.Failed(err)
 	}
 
 	// create configmap with the hostname-override
-	err = r.reconcileHostnameOverrideConfigMap(ctx, log, *mrs)
+	err = r.reconcileHostnameOverrideConfigMap(ctx, log, *mrs, lastAchieved)
 	if err != nil {
 		return workflow.Failed(err)
 	}
 
 	// Copy over OM CustomCA if specified in project config
 	if projectConfig.SSLMMSCAConfigMap != "" {
-		err = r.reconcileOMCAConfigMap(ctx, log, *mrs, projectConfig.SSLMMSCAConfigMap)
+		err = r.reconcileOMCAConfigMap(ctx, log, *mrs, lastAchieved, projectConfig.SSLMMSCAConfigMap)
 		if err != nil {
 			return workflow.Failed(err)
 		}
@@ -656,7 +657,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileMemberResources(ctx context.C
 		return status
 	}
 
-	return r.reconcileStatefulSets(ctx, mrs, log, conn, projectConfig, agentCertHash, agentCertPath)
+	return r.reconcileStatefulSets(ctx, mrs, lastAchieved, log, conn, projectConfig, agentCertHash, agentCertPath)
 }
 
 func (r *ReconcileMongoDbMultiReplicaSet) validateAppDBForwardMigration(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, item mdb.ClusterSpecItem, sts appsv1.StatefulSet, secretGetter secret.Getter, log *zap.SugaredLogger) workflow.Status {
@@ -702,8 +703,8 @@ func (r *ReconcileMongoDbMultiReplicaSet) releaseAppDBStatefulsetOwnership(ctx c
 // ensureAppDBStatefulSetOwnershipAll arbitrates the AppDB StatefulSet ownership in every member cluster
 // and merges the per-cluster statuses. The AppDB is a single logical deployment, so the merged status
 // decides whether credential handover and StatefulSet reconciliation may proceed.
-func (r *ReconcileMongoDbMultiReplicaSet) ensureAppDBStatefulSetOwnershipAll(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger) workflow.Status {
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+func (r *ReconcileMongoDbMultiReplicaSet) ensureAppDBStatefulSetOwnershipAll(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, log *zap.SugaredLogger) workflow.Status {
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return workflow.Failed(xerrors.Errorf("failed to read cluster spec list: %w", err))
 	}
@@ -912,8 +913,8 @@ func (r *ReconcileMongoDbMultiReplicaSet) claimSecretForCR(ctx context.Context, 
 	return nil
 }
 
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string) workflow.Status {
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string) workflow.Status {
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return workflow.Failed(xerrors.Errorf("failed to read cluster spec list: %w", err))
 	}
@@ -968,7 +969,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 			continue
 		}
 		secretMemberClient := r.memberClusterSecretClientsMap[item.ClusterName]
-		replicasThisReconciliation, err := getMembersForClusterSpecItemThisReconciliation(mrs, item)
+		replicasThisReconciliation, err := getMembersForClusterSpecItemThisReconciliation(mrs, lastAchieved, item)
 		clusterNum := mrs.ClusterNum(item.ClusterName)
 		if err != nil {
 			return workflow.Failed(err)
@@ -1054,7 +1055,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 			}
 		}
 
-		deleteSts, err := shouldDeleteStatefulSet(*mrs, item)
+		deleteSts, err := shouldDeleteStatefulSet(*mrs, lastAchieved, item)
 		if err != nil {
 			return workflow.Failed(xerrors.Errorf("failed to create StatefulSet in cluster: %s, err: %w", item.ClusterName, err))
 		}
@@ -1171,7 +1172,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) updateStatusFromInnerMethod(ctx contex
 
 // shouldDeleteStatefulSet returns a boolean value indicating whether the StatefulSet associated with
 // the given cluster spec item should be deleted or not.
-func shouldDeleteStatefulSet(mrs mdbmultiv1.MongoDBMultiCluster, item mdb.ClusterSpecItem) (bool, error) {
+func shouldDeleteStatefulSet(mrs mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, item mdb.ClusterSpecItem) (bool, error) {
 	for _, specItem := range mrs.Spec.ClusterSpecList {
 		if item.ClusterName == specItem.ClusterName {
 			// this spec value has been explicitly defined, don't delete it.
@@ -1179,7 +1180,7 @@ func shouldDeleteStatefulSet(mrs mdbmultiv1.MongoDBMultiCluster, item mdb.Cluste
 		}
 	}
 
-	items, err := mrs.GetClusterSpecItems()
+	items, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return false, err
 	}
@@ -1198,8 +1199,8 @@ func shouldDeleteStatefulSet(mrs mdbmultiv1.MongoDBMultiCluster, item mdb.Cluste
 // getMembersForClusterSpecItemThisReconciliation returns the value members should have for a given cluster spec item
 // for a given reconciliation. This value should increment or decrement in one cluster by one member each reconciliation
 // when a scaling operation is taking place.
-func getMembersForClusterSpecItemThisReconciliation(mrs *mdbmultiv1.MongoDBMultiCluster, item mdb.ClusterSpecItem) (int, error) {
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+func getMembersForClusterSpecItemThisReconciliation(mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, item mdb.ClusterSpecItem) (int, error) {
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return -1, err
 	}
@@ -1212,8 +1213,8 @@ func getMembersForClusterSpecItemThisReconciliation(mrs *mdbmultiv1.MongoDBMulti
 }
 
 // saveLastAchievedSpec updates the MongoDBMultiCluster resource with the spec that was just achieved.
-func (r *ReconcileMongoDbMultiReplicaSet) saveLastAchievedSpec(ctx context.Context, mrs mdbmultiv1.MongoDBMultiCluster, rsMemberIds map[string]map[string]int) error {
-	clusterSpecs, err := mrs.GetClusterSpecItems()
+func (r *ReconcileMongoDbMultiReplicaSet) saveLastAchievedSpec(ctx context.Context, mrs mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, rsMemberIds map[string]map[string]int) error {
+	clusterSpecs, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return err
 	}
@@ -1264,10 +1265,10 @@ func (r *ReconcileMongoDbMultiReplicaSet) saveLastAchievedSpec(ctx context.Conte
 
 // updateOmDeploymentRs performs OM registration operation for the replicaset. So the changes will be finally propagated
 // to automation agents in containers
-func (r *ReconcileMongoDbMultiReplicaSet) updateOmDeploymentRs(ctx context.Context, conn om.Connection, mrs *mdbmultiv1.MongoDBMultiCluster, agentCertPath, tlsCertPath, internalClusterCertPath string, isRecovering bool, waitForReadyState bool, skipAgentWaits bool, log *zap.SugaredLogger) error {
+func (r *ReconcileMongoDbMultiReplicaSet) updateOmDeploymentRs(ctx context.Context, conn om.Connection, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, agentCertPath, tlsCertPath, internalClusterCertPath string, isRecovering bool, waitForReadyState bool, skipAgentWaits bool, log *zap.SugaredLogger) error {
 	reachableHostnames := make([]string, 0)
 
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return err
 	}
@@ -1314,7 +1315,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) updateOmDeploymentRs(ctx context.Conte
 	}
 	log.Debugf("Existing process Ids: %+v", processIds)
 
-	processes, err := process.CreateMongodProcessesWithLimitMulti(r.imageUrls[util.MongodbImageEnv], r.forceEnterprise, *mrs, tlsCertPath, r.defaultArchitecture, true)
+	processes, err := process.CreateMongodProcessesWithLimitMulti(r.imageUrls[util.MongodbImageEnv], r.forceEnterprise, *mrs, clusterSpecList, tlsCertPath, r.defaultArchitecture, true)
 	if err != nil && !isRecovering {
 		return err
 	}
@@ -1337,7 +1338,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) updateOmDeploymentRs(ctx context.Conte
 		return xerrors.Errorf("failed to enable Authentication for MongoDB Multi Replicaset")
 	}
 
-	lastMongodbConfig := mrs.GetLastAdditionalMongodConfig()
+	lastMongodbConfig := mrs.GetLastAdditionalMongodConfig(lastAchieved)
 
 	err = conn.ReadUpdateDeployment(ctx,
 		func(d om.Deployment) error {
@@ -1491,8 +1492,8 @@ func getService(mrs *mdbmultiv1.MongoDBMultiCluster, clusterName string, podNum 
 
 // reconcileServices makes sure that we have a service object corresponding to each statefulset pod
 // in the member clusters
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileServices(ctx context.Context, log *zap.SugaredLogger, mrs *mdbmultiv1.MongoDBMultiCluster) error {
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+func (r *ReconcileMongoDbMultiReplicaSet) reconcileServices(ctx context.Context, log *zap.SugaredLogger, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec) error {
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return err
 	}
@@ -1650,8 +1651,8 @@ func getHostnameOverrideConfigMap(mrs mdbmultiv1.MongoDBMultiCluster, clusterNum
 	return cm
 }
 
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileHostnameOverrideConfigMap(ctx context.Context, log *zap.SugaredLogger, mrs mdbmultiv1.MongoDBMultiCluster) error {
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+func (r *ReconcileMongoDbMultiReplicaSet) reconcileHostnameOverrideConfigMap(ctx context.Context, log *zap.SugaredLogger, mrs mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec) error {
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return err
 	}
@@ -1683,8 +1684,8 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileHostnameOverrideConfigMap(ctx
 	return nil
 }
 
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileOMCAConfigMap(ctx context.Context, log *zap.SugaredLogger, mrs mdbmultiv1.MongoDBMultiCluster, configMapName string) error {
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+func (r *ReconcileMongoDbMultiReplicaSet) reconcileOMCAConfigMap(ctx context.Context, log *zap.SugaredLogger, mrs mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, configMapName string) error {
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return err
 	}
@@ -1901,7 +1902,11 @@ func (r *ReconcileMongoDbMultiReplicaSet) cleanOpsManagerState(ctx context.Conte
 	}
 
 	keepBackup := mrs.Spec.Backup != nil && !mrs.Spec.Backup.AutoTerminateOnDeletion
-	hostsToRemove, err := mrs.GetMultiClusterAgentHostnames()
+	lastAchieved, err := mrs.ReadLastAchievedSpec()
+	var hostsToRemove []string
+	if err == nil {
+		hostsToRemove, err = mrs.GetMultiClusterAgentHostnames(lastAchieved)
+	}
 	if err != nil {
 		errs = errors.Join(errs, xerrors.Errorf("failed to get multi-cluster agent hostnames. Continuing with cleanup: %w", err))
 	}
@@ -1942,9 +1947,10 @@ func (r *ReconcileMongoDbMultiReplicaSet) cleanOpsManagerState(ctx context.Conte
 func (r *ReconcileMongoDbMultiReplicaSet) ensureManagedCertificates(
 	ctx context.Context,
 	mrs *mdbmultiv1.MongoDBMultiCluster,
+	lastAchieved *mdbmultiv1.MongoDBMultiSpec,
 	log *zap.SugaredLogger,
 ) workflow.Status {
-	allOpts, err := r.managedCertOptions(mrs)
+	allOpts, err := r.managedCertOptions(mrs, lastAchieved)
 	if err != nil {
 		return workflow.Failed(err)
 	}
@@ -1966,8 +1972,8 @@ func (r *ReconcileMongoDbMultiReplicaSet) ensureManagedCertificates(
 
 // managedCertOptions builds the single Options the multi-cluster replica set uses for its shared
 // member and internal-cluster/agent certificates.
-func (r *ReconcileMongoDbMultiReplicaSet) managedCertOptions(mrs *mdbmultiv1.MongoDBMultiCluster) ([]certs.Options, error) {
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+func (r *ReconcileMongoDbMultiReplicaSet) managedCertOptions(mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec) ([]certs.Options, error) {
+	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 	if err != nil {
 		return nil, err
 	}
@@ -2067,7 +2073,11 @@ func (r *ReconcileMongoDbMultiReplicaSet) deleteManagedResources(ctx context.Con
 			errs = errors.Join(errs, err)
 		}
 
-		clusterSpecList, err := mrs.GetClusterSpecItems()
+		lastAchieved, err := mrs.ReadLastAchievedSpec()
+		var clusterSpecList mdb.ClusterSpecList
+		if err == nil {
+			clusterSpecList, err = mrs.GetClusterSpecItems(lastAchieved)
+		}
 		if err != nil {
 			errs = errors.Join(errs, err)
 		} else {

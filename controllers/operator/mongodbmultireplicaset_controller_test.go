@@ -99,7 +99,7 @@ func TestMultiReplicaSetHostnameConfigMapUsesStableClusterIndexes(t *testing.T) 
 	mrs.Spec.Mapping = map[string]int{clusters[0]: 5, clusters[1]: 3, clusters[2]: 8}
 	mrs.Spec.ClusterSpecList[0], mrs.Spec.ClusterSpecList[2] = mrs.Spec.ClusterSpecList[2], mrs.Spec.ClusterSpecList[0]
 	reconciler, _, members, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
-	require.NoError(t, reconciler.reconcileHostnameOverrideConfigMap(ctx, zap.S(), *mrs))
+	require.NoError(t, reconciler.reconcileHostnameOverrideConfigMap(ctx, zap.S(), *mrs, lastAchievedFromAnnotation(t, mrs)))
 	for _, item := range mrs.Spec.ClusterSpecList {
 		cm := corev1.ConfigMap{}
 		require.NoError(t, members[item.ClusterName].Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-hostname-override"), &cm))
@@ -160,11 +160,11 @@ func TestMultiReplicaSetManagedCABundleOrderingAndRolloutGate(t *testing.T) {
 		}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}))
 	}
 
-	changed, err := reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "")
+	changed, err := reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, lastAchievedFromAnnotation(t, mrs), "new-server", "")
 	require.NoError(t, err)
 	assert.True(t, changed, "a member-cluster StatefulSet with the previous bundle must force the automation config first")
 
-	rolled, err := reconciler.managedCABundleRolloutComplete(ctx, mrs)
+	rolled, err := reconciler.managedCABundleRolloutComplete(ctx, mrs, lastAchievedFromAnnotation(t, mrs))
 	require.NoError(t, err)
 	assert.False(t, rolled, "every declared member cluster must have rolled before the leaf re-issue")
 
@@ -180,7 +180,7 @@ func TestMultiReplicaSetManagedCABundleOrderingAndRolloutGate(t *testing.T) {
 		require.NoError(t, members[clusterName].Update(ctx, pod))
 	}
 
-	rolled, err = reconciler.managedCABundleRolloutComplete(ctx, mrs)
+	rolled, err = reconciler.managedCABundleRolloutComplete(ctx, mrs, lastAchievedFromAnnotation(t, mrs))
 	require.NoError(t, err)
 	assert.True(t, rolled)
 }
@@ -214,7 +214,7 @@ func TestMultiReplicaSetManagedCABundleAdoptionKeepsAutomationConfigAfterStatefu
 		require.NoError(t, members[clusterName].Create(ctx, sts))
 	}
 
-	changed, err := reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "")
+	changed, err := reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, lastAchievedFromAnnotation(t, mrs), "new-server", "")
 	require.NoError(t, err)
 	assert.False(t, changed, "the pods still mount the legacy Secret, so the StatefulSets go first")
 
@@ -226,7 +226,7 @@ func TestMultiReplicaSetManagedCABundleAdoptionKeepsAutomationConfigAfterStatefu
 		require.NoError(t, members[clusterName].Update(ctx, sts))
 	}
 
-	changed, err = reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "")
+	changed, err = reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, lastAchievedFromAnnotation(t, mrs), "new-server", "")
 	require.NoError(t, err)
 	assert.True(t, changed, "a StatefulSet that mounts managed certificates is already managed, even without the annotation")
 
@@ -236,7 +236,7 @@ func TestMultiReplicaSetManagedCABundleAdoptionKeepsAutomationConfigAfterStatefu
 		sts.Annotations = map[string]string{util.AppDBMigrationReadyAnnotation: trueString}
 		require.NoError(t, members[clusterName].Update(ctx, sts))
 	}
-	changed, err = reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "")
+	changed, err = reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, lastAchievedFromAnnotation(t, mrs), "new-server", "")
 	require.NoError(t, err)
 	assert.False(t, changed, "released AppDB pods still run headless agents even when their certs are already managed")
 }
@@ -353,7 +353,7 @@ func TestMultiReplicaSetClusterReconcileContainerImages(t *testing.T) {
 
 	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, kubeClient, false)
 
-	clusterSpecs, err := mrs.GetClusterSpecItems()
+	clusterSpecs, err := clusterSpecItemsFromAnnotation(mrs)
 	require.NoError(t, err)
 	for _, item := range clusterSpecs {
 		c := memberClients[item.ClusterName]
@@ -390,7 +390,7 @@ func TestMultiReplicaSetClusterReconcileContainerImagesWithStaticArchitecture(t 
 
 	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, kubeClient, false)
 
-	clusterSpecs, err := mrs.GetClusterSpecItems()
+	clusterSpecs, err := clusterSpecItemsFromAnnotation(mrs)
 	require.NoError(t, err)
 	for _, item := range clusterSpecs {
 		c := memberClients[item.ClusterName]
@@ -448,7 +448,7 @@ func TestMultiReplicaSetClusterReconcileContainerImageType(t *testing.T) {
 
 			checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, kubeClient, false)
 
-			clusterSpecs, err := mrs.GetClusterSpecItems()
+			clusterSpecs, err := clusterSpecItemsFromAnnotation(mrs)
 			require.NoError(t, err)
 			for _, item := range clusterSpecs {
 				sts := appsv1.StatefulSet{}
@@ -780,7 +780,7 @@ func TestServiceCreation_WithExternalName(t *testing.T) {
 	reconciler, client, memberClusterMap, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+	clusterSpecList, err := clusterSpecItemsFromAnnotation(mrs)
 	if err != nil {
 		assert.NoError(t, err)
 	}
@@ -833,7 +833,7 @@ func TestServiceCreation_WithPlaceholders(t *testing.T) {
 	reconciler, client, memberClusterMap, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+	clusterSpecList, err := clusterSpecItemsFromAnnotation(mrs)
 	if err != nil {
 		assert.NoError(t, err)
 	}
@@ -875,7 +875,7 @@ func TestServiceCreation_WithoutDuplicates(t *testing.T) {
 	reconciler, client, memberClusterMap, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+	clusterSpecList, err := clusterSpecItemsFromAnnotation(mrs)
 	if err != nil {
 		assert.NoError(t, err)
 	}
@@ -912,7 +912,7 @@ func TestServiceCreation_WithDuplicates(t *testing.T) {
 	reconciler, client, memberClusterMap, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 
-	clusterSpecs, err := mrs.GetClusterSpecItems()
+	clusterSpecs, err := clusterSpecItemsFromAnnotation(mrs)
 	if err != nil {
 		assert.NoError(t, err)
 	}
@@ -939,7 +939,7 @@ func TestHeadlessServiceCreation(t *testing.T) {
 	reconciler, client, memberClusterMap, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 
-	clusterSpecs, err := mrs.GetClusterSpecItems()
+	clusterSpecs, err := clusterSpecItemsFromAnnotation(mrs)
 	if err != nil {
 		assert.NoError(t, err)
 	}
@@ -993,7 +993,7 @@ func TestResourceDeletion(t *testing.T) {
 			checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 
 			t.Run("Resources are created", func(t *testing.T) {
-				clusterSpecs, err := mrs.GetClusterSpecItems()
+				clusterSpecs, err := clusterSpecItemsFromAnnotation(mrs)
 				if err != nil {
 					assert.NoError(t, err)
 				}
@@ -1034,7 +1034,7 @@ func TestResourceDeletion(t *testing.T) {
 			err := reconciler.deleteManagedResources(ctx, *mrs, zap.S())
 			assert.NoError(t, err)
 
-			clusterSpecs, err := mrs.GetClusterSpecItems()
+			clusterSpecs, err := clusterSpecItemsFromAnnotation(mrs)
 			if err != nil {
 				assert.NoError(t, err)
 			}
@@ -1135,7 +1135,7 @@ func TestOnDelete_AppDBRole_SkipsOMCleanup(t *testing.T) {
 			err = reconciler.deleteManagedResources(ctx, *mrs, zap.S())
 			require.NoError(t, err)
 
-			clusterSpecs, err := mrs.GetClusterSpecItems()
+			clusterSpecs, err := clusterSpecItemsFromAnnotation(mrs)
 			require.NoError(t, err)
 			for _, item := range clusterSpecs {
 				memberClient := memberClients[item.ClusterName]
@@ -1404,7 +1404,7 @@ func TestScaling(t *testing.T) {
 		statefulSets := readStatefulSets(ctx, mrs, memberClusters)
 		assert.Len(t, statefulSets, 3)
 
-		clusterSpecs, err := mrs.GetClusterSpecItems()
+		clusterSpecs, err := clusterSpecItemsFromAnnotation(mrs)
 		if err != nil {
 			assert.NoError(t, err)
 		}
@@ -1433,7 +1433,7 @@ func TestScaling(t *testing.T) {
 
 		checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 		statefulSets := readStatefulSets(ctx, mrs, memberClusters)
-		clusterSpecs, err := mrs.GetClusterSpecItems()
+		clusterSpecs, err := clusterSpecItemsFromAnnotation(mrs)
 		if err != nil {
 			assert.NoError(t, err)
 		}
@@ -1465,7 +1465,7 @@ func TestScaling(t *testing.T) {
 		assertStatefulSetReplicas(ctx, t, mrs, memberClusters, 3, 1, 3)
 		assert.Len(t, omConnectionFactory.GetConnection().(*om.MockedOmConnection).GetProcesses(), 7)
 
-		clusterSpecs, _ = mrs.GetClusterSpecItems()
+		clusterSpecs, _ = clusterSpecItemsFromAnnotation(mrs)
 		// make sure we return internal object modifications
 		assert.Equal(t, clusterSpecs[0].StatefulSetConfiguration, stsWrapper)
 	})
@@ -1479,7 +1479,7 @@ func TestScaling(t *testing.T) {
 
 		checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 		statefulSets := readStatefulSets(ctx, mrs, memberClusters)
-		clusterSpecList, err := mrs.GetClusterSpecItems()
+		clusterSpecList, err := clusterSpecItemsFromAnnotation(mrs)
 		if err != nil {
 			assert.NoError(t, err)
 		}
@@ -2160,9 +2160,23 @@ func assertStatefulSetReplicas(ctx context.Context, t *testing.T, mrs *mdbmulti.
 	}
 }
 
+func lastAchievedFromAnnotation(t *testing.T, mrs *mdbmulti.MongoDBMultiCluster) *mdbmulti.MongoDBMultiSpec {
+	lastAchieved, err := mrs.ReadLastAchievedSpec()
+	require.NoError(t, err)
+	return lastAchieved
+}
+
+func clusterSpecItemsFromAnnotation(mrs *mdbmulti.MongoDBMultiCluster) (mdb.ClusterSpecList, error) {
+	lastAchieved, err := mrs.ReadLastAchievedSpec()
+	if err != nil {
+		return nil, err
+	}
+	return mrs.GetClusterSpecItems(lastAchieved)
+}
+
 func readStatefulSets(ctx context.Context, mrs *mdbmulti.MongoDBMultiCluster, memberClusters map[string]client.Client) map[string]appsv1.StatefulSet {
 	allStatefulSets := map[string]appsv1.StatefulSet{}
-	clusterSpecList, err := mrs.GetClusterSpecItems()
+	clusterSpecList, err := clusterSpecItemsFromAnnotation(mrs)
 	if err != nil {
 		panic(err)
 	}
@@ -2242,7 +2256,7 @@ func TestMDBMultiReconcile_ReleasedAppDBRoleDoesNotReclaimSecrets(t *testing.T) 
 	cluster1.Labels = mrs.GetOwnerLabels()
 	require.NoError(t, clusterMap[clusters[1]].Create(ctx, &cluster1))
 
-	gateStatus := reconciler.ensureAppDBStatefulSetOwnershipAll(ctx, mrs, zap.S())
+	gateStatus := reconciler.ensureAppDBStatefulSetOwnershipAll(ctx, mrs, lastAchievedFromAnnotation(t, mrs), zap.S())
 	assert.Equal(t, status.PhasePending, gateStatus.Phase())
 	reversePending := workflow.Pending("This AppDB resource is under Reverse Migration to Ops Manager CR")
 	assert.Equal(t, statusMessage(reversePending.Merge(reversePending)), statusMessage(gateStatus))
@@ -2525,7 +2539,7 @@ func TestMDBMultiAppDBOwnershipGate_MemberClusterClients(t *testing.T) {
 				reconciler.memberClusterClientsMap[clusters[0]] = nil
 			}
 
-			gateStatus := reconciler.ensureAppDBStatefulSetOwnershipAll(ctx, mrs, zap.S())
+			gateStatus := reconciler.ensureAppDBStatefulSetOwnershipAll(ctx, mrs, lastAchievedFromAnnotation(t, mrs), zap.S())
 			assert.Equal(t, tt.expectedOK, gateStatus.IsOK())
 			if tt.expectedError != "" {
 				assert.Equal(t, tt.expectedError, statusMessage(gateStatus))
@@ -2549,10 +2563,10 @@ func TestMDBMultiAppDBAdoptionGate_WiredIntoReconcileStatefulSets(t *testing.T) 
 	conn, _, err := connection.PrepareOpsManagerConnection(ctx, reconciler.SecretClient, projectConfig, credsConfig, omConnectionFactory.GetConnectionFunc, mrs.Namespace, true, zap.S())
 	require.NoError(t, err)
 
-	ownershipStatus := reconciler.ensureAppDBStatefulSetOwnershipAll(ctx, mrs, zap.S())
+	ownershipStatus := reconciler.ensureAppDBStatefulSetOwnershipAll(ctx, mrs, lastAchievedFromAnnotation(t, mrs), zap.S())
 	require.True(t, ownershipStatus.IsOK())
 
-	_ = reconciler.reconcileStatefulSets(ctx, mrs, zap.S(), conn, projectConfig, "", "")
+	_ = reconciler.reconcileStatefulSets(ctx, mrs, lastAchievedFromAnnotation(t, mrs), zap.S(), conn, projectConfig, "", "")
 
 	result := appsv1.StatefulSet{}
 	require.NoError(t, clusterMap[clusterName].Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.StatefulSetNameForCluster(clusterName)), &result))
@@ -2607,7 +2621,7 @@ func TestMDBMultiAppDBSharedSecrets_WiredIntoReconcileStatefulSets(t *testing.T)
 
 			var ownershipStatus workflow.Status = workflow.OK()
 			if tt.role == mdb.RoleAppDB {
-				ownershipStatus = reconciler.ensureAppDBStatefulSetOwnershipAll(ctx, mrs, zap.S())
+				ownershipStatus = reconciler.ensureAppDBStatefulSetOwnershipAll(ctx, mrs, lastAchievedFromAnnotation(t, mrs), zap.S())
 				if ownershipStatus.IsOK() {
 					require.NoError(t, reconciler.ensureAppDBRoleUser(ctx, mrs, conn))
 					require.NoError(t, reconciler.ensureAppDBRoleKeyfile(ctx, mrs, conn))
