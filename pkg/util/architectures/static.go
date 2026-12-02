@@ -38,9 +38,9 @@ const (
 	DefaultEnvImageType                              = "MDB_DEFAULT_IMAGE_TYPE"
 	Static                       DefaultArchitecture = "static"
 	NonStatic                    DefaultArchitecture = "non-static"
-	// StaticGA is the internal, unreleased value hiding the Static GA development; it is routed to Static before release.
+	// StaticGA is internal. Only StaticGAInternalEnv selects it.
 	StaticGA DefaultArchitecture = "static-ga"
-	// StaticGAInternalEnv selects static-ga and overrides MDB_DEFAULT_ARCHITECTURE.
+	// StaticGAInternalEnv forces static-ga and overrides the default and the annotation.
 	StaticGAInternalEnv = "MDB_STATIC_GA_INTERNAL"
 	// MdbAssumeEnterpriseImage allows the customer to override the version image detection used by the operator to
 	// set up the automation config.
@@ -58,26 +58,25 @@ func IsRunningStaticArchitecture(annotations map[string]string, defaultArchitect
 	return GetArchitecture(annotations, defaultArchitecture) != NonStatic
 }
 
+// staticGAInternal forces static-ga for every resource. Set it once at startup.
+var staticGAInternal bool
+
+// SetStaticGAInternal forces static-ga when enabled.
+func SetStaticGAInternal(enabled bool) {
+	staticGAInternal = enabled
+}
+
 func GetArchitecture(annotations map[string]string, defaultArchitecture DefaultArchitecture) DefaultArchitecture {
-	if architecture := DefaultArchitecture(annotations[ArchitectureAnnotation]); isKnownArchitecture(architecture) {
-		return architecture
-	}
-	if defaultArchitecture == Static || defaultArchitecture == StaticGA {
-		return defaultArchitecture
-	}
-	return NonStatic
-}
-
-func isKnownArchitecture(architecture DefaultArchitecture) bool {
-	return architecture == Static || architecture == NonStatic || architecture == StaticGA
-}
-
-// ApplyStaticGAOverride returns the effective operator default. The internal switch overrides the configured default.
-func ApplyStaticGAOverride(defaultArchitecture DefaultArchitecture, enabled bool) DefaultArchitecture {
-	if enabled {
+	if staticGAInternal {
 		return StaticGA
 	}
-	return defaultArchitecture
+	if architecture := DefaultArchitecture(annotations[ArchitectureAnnotation]); architecture == Static || architecture == NonStatic {
+		return architecture
+	}
+	if defaultArchitecture == Static {
+		return Static
+	}
+	return NonStatic
 }
 
 // GetImageType returns the official MongoDB container image type: the ContainerImageTypeAnnotation, then the operator
