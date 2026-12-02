@@ -5,6 +5,7 @@ package featuregate
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"go.uber.org/zap"
@@ -33,50 +34,55 @@ type registeredWatch struct {
 	h    handler.TypedEventHandler[client.Object, reconcile.Request]
 }
 
-// RBACGate gates an optional feature on the operator's own member-cluster entry being
-// registered in the multicluster.Provider and its ServiceAccount holding the required
-// RBAC there. Enabled is a pure predicate: it verifies the requirement via
-// SelfSubjectAccessReview on every call, so granting or revoking the RBAC takes effect
-// on the next probe.
+// RBACGate gates an optional feature on a member-cluster entry being registered in the
+// multicluster.Provider and its ServiceAccount holding the required RBAC there. Enabled is
+// a pure predicate: it verifies the requirement via SelfSubjectAccessReview on every call,
+// so granting or revoking the RBAC takes effect on the next probe.
 type RBACGate struct {
-	identity string
-	provider *multicluster.Provider
-	req      RBACRequirement
-	log      *zap.SugaredLogger
+	clusterName string
+	provider    *multicluster.Provider
+	req         RBACRequirement
+	log         *zap.SugaredLogger
 
 	mu            sync.Mutex
 	watches       []registeredWatch
 	attachedEntry *multicluster.Entry
 }
 
-// NewRBACGate returns a gate for the operator's own cluster (identified by identity) and
-// registers an OnAdd hook on provider that attaches the registered watches as soon as the
-// own-cluster entry appears with the required RBAC. An empty identity means the gate can
-// never be enabled.
-func NewRBACGate(ctx context.Context, identity string, provider *multicluster.Provider, req RBACRequirement, log *zap.SugaredLogger) *RBACGate {
-	g := &RBACGate{identity: identity, provider: provider, req: req, log: log}
-	if provider != nil && identity != "" {
+// NewRBACGate returns a gate for the member cluster clusterName and registers an OnAdd
+// hook on provider that attaches the registered watches as soon as that cluster's entry
+// appears with the required RBAC. An empty clusterName means the gate can never be
+// enabled.
+func NewRBACGate(ctx context.Context, clusterName string, provider *multicluster.Provider, req RBACRequirement, log *zap.SugaredLogger) *RBACGate {
+	g := &RBACGate{clusterName: clusterName, provider: provider, req: req, log: log}
+	if provider != nil && clusterName != "" {
 		provider.RegisterHooks(ctx, multicluster.Hooks{
-			OnAdd: func(ctx context.Context, clusterName string, _ multicluster.Entry) {
-				if clusterName == g.identity && g.Enabled(ctx) {
-					g.EnsureWatches(ctx)
+			OnAdd: func(ctx context.Context, addedClusterName string, _ multicluster.Entry) {
+				if addedClusterName != g.clusterName {
+					return
 				}
+				if enabled, reason := g.Enabled(ctx); !enabled {
+					g.log.Debugf("RBAC gate for %s.%s is disabled: %s", g.req.Resource, g.req.Group, reason)
+					return
+				}
+				g.EnsureWatches(ctx)
 			},
 		})
 	}
 	return g
 }
 
-// Enabled reports whether the operator's own member-cluster ServiceAccount currently
-// holds the required RBAC, verified via SelfSubjectAccessReview on every call. It is a
-// pure predicate: it mutates no state.
-func (g *RBACGate) Enabled(ctx context.Context) bool {
-	if g.provider == nil || g.identity == "" {
-		return false
+// Enabled reports whether the member cluster's ServiceAccount currently holds the
+// required RBAC, verified via SelfSubjectAccessReview on every call. When it does not,
+// the returned reason says why; the reason is empty when enabled. It is a pure predicate:
+// it mutates no state.
+func (g *RBACGate) Enabled(ctx context.Context) (bool, string) {
+	if g.provider == nil || g.clusterName == "" {
+		return false, "no member cluster name is configured"
 	}
-	entry, ok := g.provider.Get(g.identity)
+	entry, ok := g.provider.Get(g.clusterName)
 	if !ok {
-		return false
+		return false, fmt.Sprintf("member cluster %q is not registered", g.clusterName)
 	}
 	for _, verb := range g.req.Verbs {
 		review := &authorizationv1.SelfSubjectAccessReview{
@@ -89,19 +95,17 @@ func (g *RBACGate) Enabled(ctx context.Context) bool {
 			},
 		}
 		if err := entry.Client.Create(ctx, review); err != nil {
-			g.log.Debugf("RBAC probe for %s.%s verb %q on the operator's own cluster failed: %s", g.req.Resource, g.req.Group, verb, err)
-			return false
+			return false, fmt.Sprintf("could not check whether the ServiceAccount on member cluster %q may %s %s.%s: %s", g.clusterName, verb, g.req.Resource, g.req.Group, err)
 		}
 		if !review.Status.Allowed {
-			g.log.Debugf("RBAC probe for %s.%s verb %q on the operator's own cluster was denied", g.req.Resource, g.req.Group, verb)
-			return false
+			return false, fmt.Sprintf("the ServiceAccount on member cluster %q is not allowed to %s %s.%s", g.clusterName, verb, g.req.Resource, g.req.Group)
 		}
 	}
-	return true
+	return true, ""
 }
 
 // AddWatch registers a watch for obj with the given controller; the watch is attached to
-// the own-cluster member entry's cache by EnsureWatches. Registration usually happens at
+// the member cluster entry's cache by EnsureWatches. Registration usually happens at
 // controller setup, before any member entry exists.
 func (g *RBACGate) AddWatch(ctrl controller.Controller, obj client.Object, h handler.TypedEventHandler[client.Object, reconcile.Request]) {
 	g.mu.Lock()
@@ -109,15 +113,15 @@ func (g *RBACGate) AddWatch(ctrl controller.Controller, obj client.Object, h han
 	g.watches = append(g.watches, registeredWatch{ctrl: ctrl, obj: obj, h: h})
 }
 
-// EnsureWatches attaches the registered watches to the own-cluster entry's cache if not
+// EnsureWatches attaches the registered watches to the member cluster entry's cache if not
 // already attached for that entry. Attachment happens once per entry value: a new entry
 // (e.g. after credential rotation) differs by value and re-attaches, while dead sources
 // from the old entry are harmless.
 func (g *RBACGate) EnsureWatches(ctx context.Context) {
-	if g.provider == nil || g.identity == "" {
+	if g.provider == nil || g.clusterName == "" {
 		return
 	}
-	entry, ok := g.provider.Get(g.identity)
+	entry, ok := g.provider.Get(g.clusterName)
 	if !ok {
 		return
 	}
@@ -129,7 +133,7 @@ func (g *RBACGate) EnsureWatches(ctx context.Context) {
 	}
 	for _, w := range g.watches {
 		if err := w.ctrl.Watch(source.Kind(entry.Cluster.GetCache(), w.obj, w.h)); err != nil {
-			g.log.Errorf("failed to attach watch for %T on the operator's own cluster: %s", w.obj, err)
+			g.log.Errorf("failed to attach watch for %T on member cluster %q: %s", w.obj, g.clusterName, err)
 		}
 	}
 	g.attachedEntry = &entry

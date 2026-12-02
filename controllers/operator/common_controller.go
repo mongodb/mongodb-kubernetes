@@ -252,7 +252,9 @@ func (r *ReconcileCommonController) getRoleStrings(ctx context.Context, db mdbv1
 	return roleStrings, nil
 }
 
-const clusterMongoDBRolesNotEnabledMsg = "RoleRefs are not supported because ClusterMongoDBRole support is not enabled. To enable it, render RBAC with `kubectl mongodb cluster generate-resources --operator-clustermongodbrole`, apply it to the cluster, and register the cluster with the operator via `kubectl mongodb cluster generate-registration`."
+func clusterMongoDBRolesUnavailableErr(reason string) error {
+	return xerrors.Errorf("spec.security.roleRefs is set, but this operator cannot use ClusterMongoDBRole: %s", reason)
+}
 
 func (r *ReconcileCommonController) getRoles(ctx context.Context, db mdbv1.DbCommonSpec, mongodbResourceNsName types.NamespacedName) ([]mdbv1.MongoDBRole, error) {
 	localRoles := db.GetSecurity().Roles
@@ -264,13 +266,13 @@ func (r *ReconcileCommonController) getRoles(ctx context.Context, db mdbv1.DbCom
 
 	var roles []mdbv1.MongoDBRole
 	if len(roleRefs) > 0 {
-		if !r.clusterRolesGate.Enabled(ctx) {
-			return nil, xerrors.Errorf(clusterMongoDBRolesNotEnabledMsg)
+		if enabled, reason := r.clusterRolesGate.Enabled(ctx); !enabled {
+			return nil, clusterMongoDBRolesUnavailableErr(reason)
 		}
 		r.clusterRolesGate.EnsureWatches(ctx)
 		entry, ok := r.memberClustersProvider.Get(r.clusterIdentity)
 		if !ok {
-			return nil, xerrors.Errorf(clusterMongoDBRolesNotEnabledMsg)
+			return nil, clusterMongoDBRolesUnavailableErr(fmt.Sprintf("member cluster %q is not registered", r.clusterIdentity))
 		}
 		var err error
 		roles, err = r.getRoleRefs(ctx, entry.Client, roleRefs, mongodbResourceNsName, db.Version)
@@ -405,7 +407,7 @@ func (r *ReconcileCommonController) getRoleRefs(ctx context.Context, roleClient 
 					return nil, xerrors.Errorf("ClusterMongoDBRole '%s' not found. If the resource was deleted, the role is still present in MongoDB. To correctly remove a role from MongoDB, please remove the reference from spec.security.roleRefs.", ref.Name)
 				}
 				if apiErrors.IsForbidden(err) {
-					return nil, xerrors.Errorf(clusterMongoDBRolesNotEnabledMsg)
+					return nil, clusterMongoDBRolesUnavailableErr(fmt.Sprintf("access to ClusterMongoDBRole '%s' was denied: %s", ref.Name, err))
 				}
 				return nil, xerrors.Errorf("Failed to retrieve ClusterMongoDBRole '%s': %w", ref.Name, err)
 			}

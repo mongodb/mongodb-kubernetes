@@ -2,6 +2,7 @@ package featuregate
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 
@@ -25,9 +26,10 @@ import (
 var testRequirement = RBACRequirement{Group: "mongodb.com", Resource: "clustermongodbroles", Verbs: []string{"get", "list", "watch"}}
 
 // ssarClient returns a fake client whose SelfSubjectAccessReview creates are answered
-// according to the allowed flag; probes counts the SSAR requests seen. The client is
-// wrapped in a pointer type so multicluster.Entry values holding it stay comparable.
-func ssarClient(allowed *atomic.Bool, probes *atomic.Int32) client.Client {
+// according to the allowed flag, or fail with createErr when it is non-nil; probes counts
+// the SSAR requests seen. The client is wrapped in a pointer type so multicluster.Entry
+// values holding it stay comparable.
+func ssarClient(allowed *atomic.Bool, probes *atomic.Int32, createErr error) client.Client {
 	scheme := runtime.NewScheme()
 	if err := authorizationv1.AddToScheme(scheme); err != nil {
 		panic(err)
@@ -39,6 +41,9 @@ func ssarClient(allowed *atomic.Bool, probes *atomic.Int32) client.Client {
 				return nil
 			}
 			probes.Add(1)
+			if createErr != nil {
+				return createErr
+			}
 			review.Status.Allowed = allowed.Load()
 			return nil
 		},
@@ -51,109 +56,132 @@ type pointerClient struct {
 }
 
 func entryWithClient(c client.Client) multicluster.Entry {
-	return multicluster.Entry{Cluster: multicluster.New(c), Client: c, ResourceName: "own-cluster"}
+	return multicluster.Entry{Cluster: multicluster.New(c), Client: c, ResourceName: "member-cluster"}
 }
 
-func TestRBACGateEmptyIdentityIsNeverEnabled(t *testing.T) {
-	ctx := context.Background()
-	provider := multicluster.NewProvider()
-	var allowed atomic.Bool
-	var probes atomic.Int32
-	allowed.Store(true)
-	gate := NewRBACGate(ctx, "", provider, testRequirement, zap.S())
-
-	provider.Set(ctx, "", entryWithClient(ssarClient(&allowed, &probes)))
-
-	assert.False(t, gate.Enabled(ctx))
-	assert.Zero(t, probes.Load())
+func isEnabled(ctx context.Context, gate *RBACGate) bool {
+	enabled, _ := gate.Enabled(ctx)
+	return enabled
 }
 
-func TestRBACGateDisabledWhenOwnClusterEntryAbsent(t *testing.T) {
-	ctx := context.Background()
-	provider := multicluster.NewProvider()
-	gate := NewRBACGate(ctx, "own", provider, testRequirement, zap.S())
+func TestRBACGateDisabledReasons(t *testing.T) {
+	tests := []struct {
+		name           string
+		gateCluster    string
+		entryCluster   string
+		createErr      error
+		expectedReason string
+		expectedProbes int32
+	}{
+		{
+			name:           "empty cluster name",
+			gateCluster:    "",
+			entryCluster:   "",
+			expectedReason: "no member cluster name is configured",
+		},
+		{
+			name:           "member cluster not registered",
+			gateCluster:    "member",
+			entryCluster:   "other",
+			expectedReason: `member cluster "member" is not registered`,
+		},
+		{
+			name:           "SSAR create fails",
+			gateCluster:    "member",
+			entryCluster:   "member",
+			createErr:      errors.New("connection refused"),
+			expectedReason: `could not check whether the ServiceAccount on member cluster "member" may get clustermongodbroles.mongodb.com: connection refused`,
+			expectedProbes: 1,
+		},
+		{
+			// The probe stops at the first denied verb.
+			name:           "SSAR denies",
+			gateCluster:    "member",
+			entryCluster:   "member",
+			expectedReason: `the ServiceAccount on member cluster "member" is not allowed to get clustermongodbroles.mongodb.com`,
+			expectedProbes: 1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			provider := multicluster.NewProvider()
+			gate := NewRBACGate(ctx, tc.gateCluster, provider, testRequirement, zap.S())
 
-	var allowed atomic.Bool
-	var probes atomic.Int32
-	allowed.Store(true)
-	provider.Set(ctx, "other", entryWithClient(ssarClient(&allowed, &probes)))
+			var allowed atomic.Bool
+			var probes atomic.Int32
+			provider.Set(ctx, tc.entryCluster, entryWithClient(ssarClient(&allowed, &probes, tc.createErr)))
+			// provider.Set may have fired the OnAdd hook, which probes; reset before
+			// asserting the probes an Enabled call performs.
+			probes.Store(0)
 
-	assert.False(t, gate.Enabled(ctx))
-	assert.Zero(t, probes.Load())
+			enabled, reason := gate.Enabled(ctx)
+			assert.False(t, enabled)
+			assert.Equal(t, tc.expectedReason, reason)
+			assert.Equal(t, tc.expectedProbes, probes.Load())
+		})
+	}
 }
 
 func TestRBACGateEnabledWhenSSARAllows(t *testing.T) {
 	ctx := context.Background()
 	provider := multicluster.NewProvider()
-	gate := NewRBACGate(ctx, "own", provider, testRequirement, zap.S())
+	gate := NewRBACGate(ctx, "member", provider, testRequirement, zap.S())
 
-	assert.False(t, gate.Enabled(ctx))
+	assert.False(t, isEnabled(ctx, gate))
 
 	var allowed atomic.Bool
 	var probes atomic.Int32
 	allowed.Store(true)
-	provider.Set(ctx, "own", entryWithClient(ssarClient(&allowed, &probes)))
+	provider.Set(ctx, "member", entryWithClient(ssarClient(&allowed, &probes, nil)))
 	// provider.Set fired the OnAdd hook, which probed once already; reset before
 	// asserting the probes an Enabled call performs.
 	probes.Store(0)
 
-	assert.True(t, gate.Enabled(ctx))
+	enabled, reason := gate.Enabled(ctx)
+	assert.True(t, enabled)
+	assert.Empty(t, reason)
 	assert.Equal(t, int32(len(testRequirement.Verbs)), probes.Load())
 }
 
-func TestRBACGateStaysDisabledWhenSSARDenies(t *testing.T) {
+func TestRBACGateDisabledWhenMemberClusterEntryRemoved(t *testing.T) {
 	ctx := context.Background()
 	provider := multicluster.NewProvider()
-	gate := NewRBACGate(ctx, "own", provider, testRequirement, zap.S())
-
-	var allowed atomic.Bool
-	var probes atomic.Int32
-	provider.Set(ctx, "own", entryWithClient(ssarClient(&allowed, &probes)))
-	probes.Store(0)
-
-	assert.False(t, gate.Enabled(ctx))
-	// The probe stops at the first denied verb.
-	assert.Equal(t, int32(1), probes.Load())
-}
-
-func TestRBACGateDisabledWhenOwnClusterEntryRemoved(t *testing.T) {
-	ctx := context.Background()
-	provider := multicluster.NewProvider()
-	gate := NewRBACGate(ctx, "own", provider, testRequirement, zap.S())
+	gate := NewRBACGate(ctx, "member", provider, testRequirement, zap.S())
 
 	var allowed atomic.Bool
 	var probes atomic.Int32
 	allowed.Store(true)
-	provider.Set(ctx, "own", entryWithClient(ssarClient(&allowed, &probes)))
-	assert.True(t, gate.Enabled(ctx))
+	provider.Set(ctx, "member", entryWithClient(ssarClient(&allowed, &probes, nil)))
+	assert.True(t, isEnabled(ctx, gate))
 
-	provider.Delete(ctx, "own", "own-cluster")
-	assert.False(t, gate.Enabled(ctx))
+	provider.Delete(ctx, "member", "member-cluster")
+	assert.False(t, isEnabled(ctx, gate))
 }
 
 func TestRBACGateProbesEveryCall(t *testing.T) {
 	ctx := context.Background()
 	provider := multicluster.NewProvider()
-	gate := NewRBACGate(ctx, "own", provider, testRequirement, zap.S())
+	gate := NewRBACGate(ctx, "member", provider, testRequirement, zap.S())
 
 	var allowed atomic.Bool
 	var probes atomic.Int32
-	provider.Set(ctx, "own", entryWithClient(ssarClient(&allowed, &probes)))
+	provider.Set(ctx, "member", entryWithClient(ssarClient(&allowed, &probes, nil)))
 
 	// Every Enabled call reflects the current RBAC state and re-probes: there is no
 	// caching or throttling.
 	probes.Store(0)
-	assert.False(t, gate.Enabled(ctx))
+	assert.False(t, isEnabled(ctx, gate))
 	assert.Equal(t, int32(1), probes.Load())
 
 	probes.Store(0)
 	allowed.Store(true)
-	assert.True(t, gate.Enabled(ctx))
+	assert.True(t, isEnabled(ctx, gate))
 	assert.Equal(t, int32(len(testRequirement.Verbs)), probes.Load())
 
 	probes.Store(0)
 	allowed.Store(false)
-	assert.False(t, gate.Enabled(ctx))
+	assert.False(t, isEnabled(ctx, gate))
 	assert.Equal(t, int32(1), probes.Load())
 }
 
@@ -178,16 +206,16 @@ func TestRBACGateEnsureWatches(t *testing.T) {
 	var allowed atomic.Bool
 	var probes atomic.Int32
 	allowed.Store(true)
-	gate := NewRBACGate(ctx, "own", provider, testRequirement, zap.S())
+	gate := NewRBACGate(ctx, "member", provider, testRequirement, zap.S())
 
 	ctrl := &watchCountingController{}
 	gate.AddWatch(ctrl, &corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request { return nil }))
 
-	// No own-cluster entry yet: no-op.
+	// No member cluster entry yet: no-op.
 	gate.EnsureWatches(ctx)
 	assert.Zero(t, ctrl.watches.Load())
 
-	provider.Set(ctx, "own", entryWithClient(ssarClient(&allowed, &probes)))
+	provider.Set(ctx, "member", entryWithClient(ssarClient(&allowed, &probes, nil)))
 	// The OnAdd hook probed (allowed) and attached the watch.
 	assert.Equal(t, int32(1), ctrl.watches.Load())
 
@@ -196,25 +224,25 @@ func TestRBACGateEnsureWatches(t *testing.T) {
 	assert.Equal(t, int32(1), ctrl.watches.Load())
 
 	// A new entry (e.g. credential rotation) differs by value and re-attaches.
-	provider.Set(ctx, "own", entryWithClient(ssarClient(&allowed, &probes)))
+	provider.Set(ctx, "member", entryWithClient(ssarClient(&allowed, &probes, nil)))
 	assert.Equal(t, int32(2), ctrl.watches.Load())
 }
 
-func TestRBACGateEnsureWatchesNoOpWithoutIdentityOrProvider(t *testing.T) {
+func TestRBACGateEnsureWatchesNoOpWithoutClusterNameOrProvider(t *testing.T) {
 	ctx := context.Background()
 	provider := multicluster.NewProvider()
 	var allowed atomic.Bool
 	var probes atomic.Int32
 	allowed.Store(true)
-	provider.Set(ctx, "own", entryWithClient(ssarClient(&allowed, &probes)))
+	provider.Set(ctx, "member", entryWithClient(ssarClient(&allowed, &probes, nil)))
 
-	noIdentity := NewRBACGate(ctx, "", provider, testRequirement, zap.S())
+	noClusterName := NewRBACGate(ctx, "", provider, testRequirement, zap.S())
 	ctrl := &watchCountingController{}
-	noIdentity.AddWatch(ctrl, &corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request { return nil }))
-	noIdentity.EnsureWatches(ctx)
+	noClusterName.AddWatch(ctrl, &corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request { return nil }))
+	noClusterName.EnsureWatches(ctx)
 	assert.Zero(t, ctrl.watches.Load())
 
-	noProvider := NewRBACGate(ctx, "own", nil, testRequirement, zap.S())
+	noProvider := NewRBACGate(ctx, "member", nil, testRequirement, zap.S())
 	noProvider.EnsureWatches(ctx)
 	assert.Zero(t, ctrl.watches.Load())
 }
