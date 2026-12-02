@@ -154,6 +154,35 @@ func TestAppDbStatefulSet_MonitoringCredentialsAsCLIFlags(t *testing.T) {
 		"agent container must mount the agent-api-key volume when monitoring is enabled")
 }
 
+func TestAppDbStatefulSet_CustomerAPIKeyExecReplacesGeneratedFlag(t *testing.T) {
+	t.Setenv(util.OpsManagerMonitorAppDB, "true")
+	podVars := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key"}
+
+	tests := map[string]struct {
+		parameters mdbv1.StartupParameters
+		expected   string
+	}{
+		"customer command":        {parameters: mdbv1.StartupParameters{"mmsApiKeyExec": "/custom/read-key"}, expected: " -mmsApiKeyExec=/custom/read-key"},
+		"dashed customer command": {parameters: mdbv1.StartupParameters{"-mmsApiKeyExec": "/custom/read-key"}, expected: " --mmsApiKeyExec=/custom/read-key"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			om := omv1.NewOpsManagerBuilderDefault().Build()
+			om.Spec.AppDB.AutomationAgent.StartupParameters = tc.parameters
+			scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+
+			sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
+			require.NoError(t, err)
+
+			agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
+			command := agent.Command[len(agent.Command)-1]
+			assert.Contains(t, command, tc.expected)
+			assert.Equal(t, 1, strings.Count(command, "mmsApiKeyExec"), "the generated flag must not follow the customer's")
+			assert.Contains(t, command, "-mmsGroupId=proj-123")
+		})
+	}
+}
+
 func TestAppDbStatefulSet_VaultMonitoringCommandMatchesKubernetesSecret(t *testing.T) {
 	t.Setenv(util.OpsManagerMonitorAppDB, "true")
 	om := omv1.NewOpsManagerBuilderDefault().Build()

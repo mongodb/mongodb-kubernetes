@@ -412,9 +412,12 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 
 	// Deliver the AppDB monitoring credentials to the single agent as CLI flags instead of embedding
 	// them in the automation config. The agent reads the key from the mounted agent-api-key secret,
-	// so it never appears in the process arguments.
+	// so it never appears in the process arguments. A customer mmsApiKeyExec wins, as on database pods.
 	if ShouldEnableMonitoring(podVars) {
-		automationAgentCommand[idx] += " -mmsGroupId=" + podVars.ProjectID + ` -mmsApiKeyExec="` + agentAPIKeyExecCommand() + `"`
+		automationAgentCommand[idx] += " -mmsGroupId=" + podVars.ProjectID
+		if (AgentSettingsSource{Config: &appDb.AutomationAgent}).CustomerAPIKeyExec() == "" {
+			automationAgentCommand[idx] += ` -mmsApiKeyExec="` + agentAPIKeyExecCommand() + `"`
+		}
 	}
 
 	// Trust the Ops Manager CA for the monitoring connection to Ops Manager. The agent hands
