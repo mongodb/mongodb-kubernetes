@@ -2056,7 +2056,7 @@ func TestMultiClusterFailover(t *testing.T) {
 
 	// Replacing the annotations drops the legacy state, so the state ConfigMap is dropped too and the failover starts from scratch.
 	mrs.SetAnnotations(map[string]string{failedcluster.FailedClusterAnnotation: string(clusterSpecBytes)})
-	require.NoError(t, client.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: mrs.Name + "-state", Namespace: mrs.Namespace}}))
+	require.NoError(t, client.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: mrs.Name + "-mdbmc-state", Namespace: mrs.Namespace}}))
 
 	err = client.Update(ctx, mrs)
 	assert.NoError(t, err)
@@ -2793,7 +2793,7 @@ func TestEnsureAppDBRoleUser_Multi(t *testing.T) {
 // some fields on spec2 are nil, while spec1 are empty collections. By converting both to bytes
 // we can ensure they are equivalent for our purposes.
 func newMultiReplicaSetStateStoreForTest(c client.Client, mrs *mdbmulti.MongoDBMultiCluster) *StateStore[MultiReplicaSetDeploymentState] {
-	return NewStateStore[MultiReplicaSetDeploymentState](mrs, nil, kubernetesClient.NewClient(c))
+	return NewStateStoreWithNameSuffix[MultiReplicaSetDeploymentState](mrs, nil, kubernetesClient.NewClient(c), multiReplicaSetStateNameSuffix)
 }
 
 func readMultiReplicaSetDeploymentState(ctx context.Context, t *testing.T, c client.Client, mrs *mdbmulti.MongoDBMultiCluster) *MultiReplicaSetDeploymentState {
@@ -2845,7 +2845,7 @@ func legacyStateAnnotations(t *testing.T, mrs *mdbmulti.MongoDBMultiCluster, ach
 
 func stateConfigMapExists(ctx context.Context, c client.Client, mrs *mdbmulti.MongoDBMultiCluster) bool {
 	cm := corev1.ConfigMap{}
-	err := c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-state"), &cm)
+	err := c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name + "-mdbmc-state"), &cm)
 	return !apiErrors.IsNotFound(err)
 }
 
@@ -2950,7 +2950,7 @@ func TestMultiReplicaSetFreshDeploymentCreatesStateInDesiredOrder(t *testing.T) 
 	state := readMultiReplicaSetDeploymentState(ctx, t, c, mrs)
 	assert.Equal(t, map[string]int{clusters[2]: 0, clusters[1]: 1, clusters[0]: 2}, state.ClusterMapping)
 	cm := corev1.ConfigMap{}
-	require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-state"), &cm))
+	require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name + "-mdbmc-state"), &cm))
 	assert.Equal(t, mrs.GetOwnerLabels(), cm.Labels)
 }
 
@@ -2984,7 +2984,7 @@ func TestMultiReplicaSetCorruptStateFailsWithoutResettingIt(t *testing.T) {
 	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 	corrupt := "{not json"
 	require.NoError(t, configmap.CreateOrUpdate(ctx, c, configmap.Builder().
-		SetName(mrs.Name+"-state").
+		SetName(mrs.Name + "-mdbmc-state").
 		SetNamespace(mrs.Namespace).
 		SetLabels(mrs.GetOwnerLabels()).
 		SetData(map[string]string{"state": corrupt}).
@@ -2995,7 +2995,7 @@ func TestMultiReplicaSetCorruptStateFailsWithoutResettingIt(t *testing.T) {
 	assert.Equal(t, status.PhaseFailed, mrs.Status.Phase)
 	assert.Contains(t, mrs.Status.Message, "cannot unmarshal deployment state")
 	cm := corev1.ConfigMap{}
-	require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-state"), &cm))
+	require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name + "-mdbmc-state"), &cm))
 	assert.Equal(t, corrupt, cm.Data["state"])
 }
 
@@ -3004,7 +3004,7 @@ func TestMultiReplicaSetStateConfigMapOfAnotherOwnerIsRejected(t *testing.T) {
 	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
 	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 	require.NoError(t, configmap.CreateOrUpdate(ctx, c, configmap.Builder().
-		SetName(mrs.Name+"-state").
+		SetName(mrs.Name + "-mdbmc-state").
 		SetNamespace(mrs.Namespace).
 		SetLabels(map[string]string{util.MongoDBResourceOwnerLabel: mrs.Name}).
 		SetData(map[string]string{"state": "{}"}).
@@ -3224,6 +3224,101 @@ func TestAdoptAnnotationStateIfNewer(t *testing.T) {
 		assert.Equal(t, []string{"r@admin"}, state.LastConfiguredRoles)
 		assert.Equal(t, "7.0", state.LastAppliedFCV)
 	})
+
+	t.Run("the status FCV wins over the state FCV on adoption", func(t *testing.T) {
+		mrs := newMrs()
+		state := newState(mrs)
+		state.LastAppliedFCV = "7.0"
+		mrs.Status.FeatureCompatibilityVersion = "8.0"
+		mrs.Annotations = legacyStateAnnotations(t, mrs, []int{2, 2, 2}, map[string]int{clusters[0]: 0, clusters[1]: 1, clusters[2]: 2}, nil, nil)
+
+		adopted, err := adoptAnnotationStateIfNewer(mrs, state)
+
+		require.NoError(t, err)
+		assert.True(t, adopted)
+		assert.Equal(t, "8.0", state.LastAppliedFCV)
+	})
+}
+
+func TestMultiReplicaSetFCVFromStatusAfterDowngradeAdoption(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).SetVersion("8.0.0").Build()
+	setMembers(mrs, 1, 1, 1)
+	reconciler, c, _, omConnectionFactory := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	// an older operator raised the FCV and advanced the annotations only
+	state := readMultiReplicaSetDeploymentState(ctx, t, c, mrs)
+	state.LastAppliedFCV = "7.0"
+	require.NoError(t, newMultiReplicaSetStateStoreForTest(c, mrs).WriteState(ctx, state, zap.S()))
+	setMembers(mrs, 2, 2, 2)
+	newer := legacyStateAnnotations(t, mrs, []int{2, 2, 2}, state.ClusterMapping, nil, nil)
+	mrs.Annotations[util.LastAchievedSpec] = newer[util.LastAchievedSpec]
+	mrs.Status.FeatureCompatibilityVersion = "8.0"
+	require.NoError(t, c.Update(ctx, mrs))
+	require.NoError(t, c.Status().Update(ctx, mrs))
+
+	_, err := initializeMultiReplicaSetStateStore(ctx, kubernetesClient.NewClient(c), mrs, false, zap.S())
+	require.NoError(t, err)
+	assert.Equal(t, "8.0", readMultiReplicaSetDeploymentState(ctx, t, c, mrs).LastAppliedFCV)
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+	assertProcessesFCV(ctx, t, omConnectionFactory, "8.0")
+}
+
+func TestMultiReplicaSetAppDBStateConfigMapDoesNotCollide(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetName("test-om-db").SetClusterSpecList(clusters).Build()
+	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	appDBState := configmap.Builder().
+		SetName(mrs.Name + "-state").
+		SetNamespace(mrs.Namespace).
+		SetLabels(map[string]string{util.MongoDBResourceOwnerLabel: "test-om"}).
+		SetData(map[string]string{"state": `{"clusterMapping":{"appdb-cluster":0}}`}).
+		Build()
+	require.NoError(t, configmap.CreateOrUpdate(ctx, c, appDBState))
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+	mapping, err := ReadMultiReplicaSetClusterMapping(ctx, kubernetesClient.NewClient(c), mrs)
+
+	require.NoError(t, err)
+	assert.Len(t, mapping, len(clusters))
+	got := corev1.ConfigMap{}
+	require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-state"), &got))
+	assert.Equal(t, appDBState.Labels, got.Labels)
+	assert.Equal(t, appDBState.Data, got.Data)
+}
+
+func TestMultiReplicaSetDeletionWithUnreadableStateFallsBackToAnnotations(t *testing.T) {
+	foreignOwner := map[string]string{util.MongoDBResourceOwnerLabel: "other"}
+	for name, tc := range map[string]struct {
+		labels func(mrs *mdbmulti.MongoDBMultiCluster) map[string]string
+		data   string
+	}{
+		"corrupt state":       {labels: func(mrs *mdbmulti.MongoDBMultiCluster) map[string]string { return mrs.GetOwnerLabels() }, data: "{not json"},
+		"foreign owner label": {labels: func(*mdbmulti.MongoDBMultiCluster) map[string]string { return foreignOwner }, data: "{}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+			setMembers(mrs, 1, 1, 1)
+			reconciler, c, members, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+			checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+			stsName := kube.ObjectKey(mrs.Namespace, fmt.Sprintf("%s-%d", mrs.Name, 2))
+			require.NoError(t, members[clusters[2]].Get(ctx, stsName, &appsv1.StatefulSet{}))
+			require.NoError(t, configmap.CreateOrUpdate(ctx, c, configmap.Builder().
+				SetName(mrs.Name+"-mdbmc-state").
+				SetNamespace(mrs.Namespace).
+				SetLabels(tc.labels(mrs)).
+				SetData(map[string]string{"state": tc.data}).
+				Build()))
+
+			require.NoError(t, reconciler.OnDelete(ctx, mrs, zap.S()), "an unreadable state must not keep the finalizer")
+
+			err := members[clusters[2]].Get(ctx, stsName, &appsv1.StatefulSet{})
+			assert.True(t, apiErrors.IsNotFound(err), "cleanup must run against the clusters of the annotations, got: %v", err)
+		})
+	}
 }
 
 func TestMultiReplicaSetFCVComesFromState(t *testing.T) {

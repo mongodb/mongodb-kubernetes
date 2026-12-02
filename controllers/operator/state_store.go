@@ -30,6 +30,7 @@ type StateStore[S any] struct {
 	ownerLabels     map[string]string
 	ownerReferences []metav1.OwnerReference
 	client          kubernetesClient.Client
+	nameSuffix      string
 
 	data map[string]string
 }
@@ -46,8 +47,17 @@ func NewStateStore[S any](owner v1.ResourceOwner, ownerReferences []metav1.Owner
 		ownerLabels:     owner.GetOwnerLabels(),
 		ownerReferences: ownerReferences,
 		client:          client,
+		nameSuffix:      "state",
 		data:            map[string]string{},
 	}
+}
+
+// NewStateStoreWithNameSuffix is NewStateStore with the config map named <resourceName>-<nameSuffix>, for kinds whose
+// <resourceName>-state name is already used by another resource.
+func NewStateStoreWithNameSuffix[S any](owner v1.ResourceOwner, ownerReferences []metav1.OwnerReference, client kubernetesClient.Client, nameSuffix string) *StateStore[S] {
+	store := NewStateStore[S](owner, ownerReferences, client)
+	store.nameSuffix = nameSuffix
+	return store
 }
 
 func (s *StateStore[S]) read(ctx context.Context) error {
@@ -79,7 +89,7 @@ func (s *StateStore[S]) write(ctx context.Context, log *zap.SugaredLogger) error
 }
 
 func (s *StateStore[S]) getStateConfigMapName() string {
-	return fmt.Sprintf("%s-state", s.resourceName)
+	return fmt.Sprintf("%s-%s", s.resourceName, s.nameSuffix)
 }
 
 func (s *StateStore[S]) WriteState(ctx context.Context, state *S, log *zap.SugaredLogger) error {

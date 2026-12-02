@@ -1205,7 +1205,7 @@ func getMembersForClusterSpecItemThisReconciliation(mrs *mdbmultiv1.MongoDBMulti
 	return -1, xerrors.Errorf("did not find %s in cluster spec list", item.ClusterName)
 }
 
-// MultiReplicaSetDeploymentState is the operator-owned state of a MongoDBMultiCluster, kept in the <name>-state ConfigMap.
+// MultiReplicaSetDeploymentState is the operator-owned state of a MongoDBMultiCluster, kept in the <name>-mdbmc-state ConfigMap.
 type MultiReplicaSetDeploymentState struct {
 	CommonDeploymentState   `json:",inline"`
 	LastAchievedSpec        *mdbmultiv1.MongoDBMultiSpec `json:"lastAchievedSpec"`
@@ -1222,6 +1222,14 @@ func NewMultiReplicaSetDeploymentState() *MultiReplicaSetDeploymentState {
 	}
 }
 
+// multiReplicaSetStateNameSuffix keeps the ConfigMap name apart from <name>-state: an external AppDB MongoDBMultiCluster
+// is named <om>-db, the name of the internal AppDB whose state lives in <om>-db-state.
+const multiReplicaSetStateNameSuffix = "mdbmc-state"
+
+func newMultiReplicaSetStateStore(mrs *mdbmultiv1.MongoDBMultiCluster, c kubernetesClient.Client) *StateStore[MultiReplicaSetDeploymentState] {
+	return NewStateStoreWithNameSuffix[MultiReplicaSetDeploymentState](mrs, kube.BaseOwnerReference(mrs), c, multiReplicaSetStateNameSuffix)
+}
+
 // multiReplicaSetReconcileState is the deployment state of a single reconcile execution.
 // The reconciler is shared between concurrent reconciles, so it cannot hold it.
 type multiReplicaSetReconcileState struct {
@@ -1234,7 +1242,7 @@ type multiReplicaSetReconcileState struct {
 // Cluster indexes are assigned and persisted up front, as they name resources created before the reconcile succeeds.
 // A read-only initialization never writes, deletion uses it as writing in a terminating namespace fails.
 func initializeMultiReplicaSetStateStore(ctx context.Context, c kubernetesClient.Client, mrs *mdbmultiv1.MongoDBMultiCluster, readOnly bool, log *zap.SugaredLogger) (*multiReplicaSetReconcileState, error) {
-	store := NewStateStore[MultiReplicaSetDeploymentState](mrs, kube.BaseOwnerReference(mrs), c)
+	store := newMultiReplicaSetStateStore(mrs, c)
 	state, needsWrite, err := loadMultiReplicaSetDeploymentState(ctx, c, store, mrs, log)
 	if err != nil {
 		return nil, err
@@ -1259,7 +1267,7 @@ func initializeMultiReplicaSetStateStore(ctx context.Context, c kubernetesClient
 // ReadMultiReplicaSetClusterMapping returns the cluster index mapping of a MongoDBMultiCluster for readers that
 // derive hostnames from it. It reads the state ConfigMap, falls back to the legacy annotation, and never writes.
 func ReadMultiReplicaSetClusterMapping(ctx context.Context, c kubernetesClient.Client, mrs *mdbmultiv1.MongoDBMultiCluster) (map[string]int, error) {
-	store := NewStateStore[MultiReplicaSetDeploymentState](mrs, kube.BaseOwnerReference(mrs), c)
+	store := newMultiReplicaSetStateStore(mrs, c)
 	state, _, err := loadMultiReplicaSetDeploymentState(ctx, c, store, mrs, zap.S())
 	if err != nil {
 		return nil, err
@@ -1316,10 +1324,9 @@ func loadMultiReplicaSetDeploymentState(ctx context.Context, c kubernetesClient.
 	return state, adopted, nil
 }
 
-// verifyMultiReplicaSetStateOwner fails when a <name>-state ConfigMap exists but belongs to another kind
-// (a MongoDB resource with the same name uses the same ConfigMap name).
+// verifyMultiReplicaSetStateOwner fails when a <name>-mdbmc-state ConfigMap exists but belongs to another resource.
 func verifyMultiReplicaSetStateOwner(ctx context.Context, c kubernetesClient.Client, mrs *mdbmultiv1.MongoDBMultiCluster) error {
-	cmName := fmt.Sprintf("%s-state", mrs.Name)
+	cmName := fmt.Sprintf("%s-%s", mrs.Name, multiReplicaSetStateNameSuffix)
 	cm, err := c.GetConfigMap(ctx, kube.ObjectKey(mrs.Namespace, cmName))
 	if err != nil {
 		if apiErrors.IsNotFound(err) {
@@ -1421,7 +1428,8 @@ func adoptAnnotationStateIfNewer(mrs *mdbmultiv1.MongoDBMultiCluster, state *Mul
 	state.ClusterMapping = mergedMapping
 	state.LastAchievedRsMemberIds = migrated.LastAchievedRsMemberIds
 	state.LastConfiguredRoles = migrated.LastConfiguredRoles
-	if state.LastAppliedFCV == "" {
+	// Adoption means an older operator was in charge, so its status is fresher than the state.
+	if migrated.LastAppliedFCV != "" {
 		state.LastAppliedFCV = migrated.LastAppliedFCV
 	}
 	return true, nil
@@ -2284,11 +2292,20 @@ func (r *ReconcileMongoDbMultiReplicaSet) deleteManagedResources(ctx context.Con
 	// the project and member-cluster resources are handed back to Ops Manager.
 	if !mrs.IsRoleAppDB() {
 		// Read-only: creating the state ConfigMap in a terminating namespace fails and would keep the finalizer.
+		var lastAchieved *mdbmultiv1.MongoDBMultiSpec
 		reconcileState, err := initializeMultiReplicaSetStateStore(ctx, r.client, &mrs, true, log)
 		if err != nil {
-			return errors.Join(errs, xerrors.Errorf("failed to read the deployment state: %w", err))
+			// Returning the error would keep the finalizer, and an unreadable state ConfigMap would block deletion forever.
+			log.Warnf("Failed to read the deployment state, cleaning up from the legacy annotations: %s", err)
+			legacyState, err := migrateToNewDeploymentState(&mrs)
+			if err != nil {
+				return errors.Join(errs, xerrors.Errorf("failed to read the deployment state from the annotations: %w", err))
+			}
+			lastAchieved = legacyState.LastAchievedSpec
+			mrs.Spec.Mapping = legacyState.ClusterMapping
+		} else {
+			lastAchieved = reconcileState.deployment.LastAchievedSpec
 		}
-		lastAchieved := reconcileState.deployment.LastAchievedSpec
 
 		if err := r.cleanOpsManagerState(ctx, mrs, lastAchieved, log); err != nil {
 			errs = errors.Join(errs, err)
