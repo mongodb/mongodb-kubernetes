@@ -117,25 +117,36 @@ def test_monitoring_reaches_om(ops_manager: MongoDBOpsManager):
     ops_manager.assert_monitoring_data_exists(timeout=600)
 
 
+AGENT_API_KEY_FILE = "/mongodb-automation/agent-api-key/agentApiKey"
+
+
+def inspect_agent_api_key_delivery(ops_manager: MongoDBOpsManager, api_client, pod) -> tuple[bool, bool]:
+    """Returns whether the agent runs with -mmsApiKeyExec and whether its arguments contain the API key.
+
+    Failures print the locals of every frame, so only booleans may leave this function.
+    """
+
+    def run_in_agent_container(command: str) -> str:
+        return KubernetesTester.run_command_in_pod_container(
+            pod.metadata.name,
+            ops_manager.namespace,
+            ["/bin/sh", "-c", command],
+            container="mongodb-agent",
+            api_client=api_client,
+        )
+
+    process_arguments = run_in_agent_container("pgrep -f -a agent/mongodb-agent")
+    uses_exec_flag = "-mmsApiKeyExec=" in process_arguments
+    api_key = run_in_agent_container(f"test -s {AGENT_API_KEY_FILE} && cat {AGENT_API_KEY_FILE}").strip()
+    assert api_key, f"agent API key file is missing or empty in {pod.metadata.name}"
+    return uses_exec_flag, api_key in process_arguments
+
+
 @mark.e2e_om_appdb_flags_and_config
 def test_agent_api_key_not_in_process_arguments(ops_manager: MongoDBOpsManager):
     for api_client, pod in ops_manager.read_appdb_pods():
-
-        def run_in_agent_container(command: str) -> str:
-            return KubernetesTester.run_command_in_pod_container(
-                pod.metadata.name,
-                ops_manager.namespace,
-                ["/bin/sh", "-c", command],
-                container="mongodb-agent",
-                api_client=api_client,
-            )
-
-        api_key = run_in_agent_container("cat /mongodb-automation/agent-api-key/agentApiKey").strip()
-        assert api_key, f"agent API key file is empty in {pod.metadata.name}"
-
-        process_arguments = run_in_agent_container("pgrep -f -a agent/mongodb-agent")
-        assert "-mmsApiKeyExec=" in process_arguments
-        api_key_in_arguments = api_key in process_arguments
+        uses_exec_flag, api_key_in_arguments = inspect_agent_api_key_delivery(ops_manager, api_client, pod)
+        assert uses_exec_flag, f"agent in {pod.metadata.name} does not run with -mmsApiKeyExec"
         assert not api_key_in_arguments, f"agent API key is in the agent process arguments of {pod.metadata.name}"
 
 
