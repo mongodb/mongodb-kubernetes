@@ -38,8 +38,10 @@ const (
 	DefaultEnvImageType                              = "MDB_DEFAULT_IMAGE_TYPE"
 	Static                       DefaultArchitecture = "static"
 	NonStatic                    DefaultArchitecture = "non-static"
-	// StaticGA is the internal, unreleased value hiding the Static GA development; it is routed to Static before release.
+	// StaticGA is internal. The internal switch or the architecture annotation selects it.
 	StaticGA DefaultArchitecture = "static-ga"
+	// StaticGAInternalEnv promotes the static default to static-ga.
+	StaticGAInternalEnv = "MDB_STATIC_GA_INTERNAL"
 	// MdbAssumeEnterpriseImage allows the customer to override the version image detection used by the operator to
 	// set up the automation config.
 	// true: always append the -ent suffix and assume enterprise
@@ -68,6 +70,18 @@ func GetArchitecture(annotations map[string]string, defaultArchitecture DefaultA
 
 func isKnownArchitecture(architecture DefaultArchitecture) bool {
 	return architecture == Static || architecture == NonStatic || architecture == StaticGA
+}
+
+// ResolveDefaultArchitecture returns the effective operator default. The Helm value accepts only static and
+// non-static. The internal switch promotes a static default to static-ga.
+func ResolveDefaultArchitecture(value string, staticGAInternal bool) DefaultArchitecture {
+	if DefaultArchitecture(value) == Static {
+		if staticGAInternal {
+			return StaticGA
+		}
+		return Static
+	}
+	return NonStatic
 }
 
 // GetImageType returns the official MongoDB container image type: the ContainerImageTypeAnnotation, then the operator
