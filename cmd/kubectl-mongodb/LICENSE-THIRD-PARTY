@@ -1,15 +1,19 @@
 
+dario.cat/mergo,v1.0.2,BSD-3-Clause
+github.com/BurntSushi/toml,v1.5.0,MIT
+github.com/Masterminds/goutils,v1.1.1,Apache-2.0
+github.com/Masterminds/semver/v3,v3.5.0,MIT
+github.com/Masterminds/sprig/v3,v3.3.0,MIT
 github.com/beorn7/perks/quantile,v1.0.1,MIT
 github.com/blang/semver,v3.5.1,MIT
 github.com/cenkalti/backoff/v4,v4.3.0,MIT
 github.com/cespare/xxhash/v2,v2.3.0,MIT
+github.com/cyphar/filepath-securejoin,v0.4.1,BSD-3-Clause
 github.com/davecgh/go-spew/spew,v1.1.2-0.20180830191138-d8f796af33cc,ISC
 github.com/emicklei/go-restful/v3,v3.13.0,MIT
 github.com/evanphx/json-patch/v5,v5.9.11,BSD-3-Clause
 github.com/fsnotify/fsnotify,v1.9.0,BSD-3-Clause
 github.com/fxamacker/cbor/v2,v2.9.0,MIT
-github.com/ghodss/yaml,v1.0.0,BSD-3-Clause
-github.com/ghodss/yaml,v1.0.0,MIT
 github.com/go-jose/go-jose/v4,v4.1.6,Apache-2.0
 github.com/go-jose/go-jose/v4/json,v4.1.6,BSD-3-Clause
 github.com/go-logr/logr,v1.4.4,Apache-2.0
@@ -27,6 +31,7 @@ github.com/go-openapi/swag/pools,v0.28.0,Apache-2.0
 github.com/go-openapi/swag/stringutils,v0.28.0,Apache-2.0
 github.com/go-openapi/swag/typeutils,v0.28.0,Apache-2.0
 github.com/go-openapi/swag/yamlutils,v0.28.0,Apache-2.0
+github.com/gobwas/glob,v0.2.3,MIT
 github.com/gogo/protobuf,v1.3.2,BSD-3-Clause
 github.com/google/btree,v1.1.3,Apache-2.0
 github.com/google/gnostic-models,v0.7.0,Apache-2.0
@@ -42,6 +47,7 @@ github.com/hashicorp/go-secure-stdlib/strutil,v0.1.2,MPL-2.0
 github.com/hashicorp/go-sockaddr,v1.0.7,MPL-2.0
 github.com/hashicorp/hcl,v1.0.1-vault-7,MPL-2.0
 github.com/hashicorp/vault/api,v1.23.0,MPL-2.0
+github.com/huandu/xstrings,v1.5.0,MIT
 github.com/imdario/mergo,v0.3.16,BSD-3-Clause
 github.com/json-iterator/go,v1.1.12,MIT
 github.com/mitchellh/copystructure,v1.2.0,MIT
@@ -58,6 +64,8 @@ github.com/prometheus/client_model/go,v0.6.3,Apache-2.0
 github.com/prometheus/common,v0.72.0,Apache-2.0
 github.com/prometheus/procfs,v0.22.0,Apache-2.0
 github.com/ryanuber/go-glob,v1.0.0,MIT
+github.com/santhosh-tekuri/jsonschema/v6,v6.0.2,Apache-2.0
+github.com/shopspring/decimal,v1.4.0,MIT
 github.com/spf13/cast,v1.10.0,MIT
 github.com/spf13/cobra,v1.10.2,Apache-2.0
 github.com/spf13/pflag,v1.0.10,BSD-3-Clause
@@ -75,7 +83,7 @@ gomodules.xyz/jsonpatch/v2,v2.5.0,Apache-2.0
 google.golang.org/protobuf,v1.36.12,BSD-3-Clause
 gopkg.in/evanphx/json-patch.v4,v4.13.0,BSD-3-Clause
 gopkg.in/inf.v0,v0.9.1,BSD-3-Clause
-gopkg.in/yaml.v2,v2.4.0,Apache-2.0
+helm.sh/helm/v3,v3.18.6,Apache-2.0
 k8s.io/api,v0.34.13,Apache-2.0
 k8s.io/apiextensions-apiserver/pkg/apis/apiextensions,v0.34.1,Apache-2.0
 k8s.io/apimachinery/pkg,v0.34.13,Apache-2.0

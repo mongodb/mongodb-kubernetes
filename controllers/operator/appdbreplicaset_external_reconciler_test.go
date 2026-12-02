@@ -154,7 +154,7 @@ func mergeAppDBStatefulSetLabels(base, extra map[string]string) map[string]strin
 
 func newOpsManagerReconcilerForValidation(objects ...client.Object) *OpsManagerReconciler {
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(objects...)
-	return NewOpsManagerReconciler(context.Background(), kubeClient, map[string]client.Client{}, images.ImageUrls{}, "", "", architectures.Static, "", omConnectionFactory.GetConnectionFunc, nil, nil)
+	return NewOpsManagerReconciler(context.Background(), kubeClient, multiClusterProviderFromClientMap(nil), images.ImageUrls{}, "", "", architectures.Static, "", omConnectionFactory.GetConnectionFunc, nil, nil)
 }
 
 func TestValidateExternalAppDBReference(t *testing.T) {
@@ -991,7 +991,7 @@ func TestGetAppDBConfig_ExternalAppDB(t *testing.T) {
 				assert.Equal(t, tt.expectedIsTLSEnabled, cfg.IsTLSEnabled)
 				assert.Equal(t, tt.expectedCAConfigMapName, cfg.CAConfigMapName)
 
-				helper, err := NewOpsManagerReconcilerHelper(ctx, reconciler, testOm, reconciler.memberClustersMap, zap.S())
+				helper, err := NewOpsManagerReconcilerHelper(ctx, reconciler, testOm, nil, zap.S())
 				require.NoError(t, err)
 
 				for _, memberCluster := range helper.getHealthyMemberClusters() {
@@ -1191,6 +1191,7 @@ func TestExternalAppDBManagedCA(t *testing.T) {
 				require.NoError(t, central.Create(ctx, bundle))
 				if topology == mdbv1.ClusterTopologyMultiCluster {
 					memberClients["om-cluster-1"] = central
+					reconciler.memberClustersProvider.Set(ctx, "om-cluster-1", multicluster.Entry{Client: central, ResourceName: "om-cluster-1"})
 					sharedBundle := bundle.DeepCopy()
 					sharedBundle.ResourceVersion = ""
 					sharedBundle.UID = ""
@@ -1211,7 +1212,7 @@ func TestExternalAppDBManagedCA(t *testing.T) {
 				// referenced AppDB reports the hash so a handover does not drop it.
 				expectedCABundleHash := "bundle-hash"
 				assert.Equal(t, expectedCABundleHash, cfg.CABundleHash)
-				helper, err := NewOpsManagerReconcilerHelper(ctx, reconciler, testOm, memberClients, zap.S())
+				helper, err := NewOpsManagerReconcilerHelper(ctx, reconciler, testOm, reconciler.memberClustersProvider.Entries(), zap.S())
 				require.NoError(t, err)
 				require.NoError(t, reconciler.replicateAppDBTLSCAInMemberClusters(ctx, helper, cfg))
 				for _, member := range helper.getHealthyMemberClusters() {

@@ -85,8 +85,8 @@ CONNECTIVITY_ATTEMPTS = 5
 
 @fixture(scope="module")
 def multi_cluster_operator(cert_manager: str, namespace: str) -> Operator:
-    # cert-manager has to be installed before the operator starts, and the kubectl-mongodb setup tool has to
-    # grant the cert-manager RBAC, see multi_cluster_sharded_managed_certificate.py.
+    # cert-manager has to be installed before the operator starts, and the chart has to grant the
+    # cert-manager RBAC (security.managedCertificate.enabled), see multi_cluster_sharded_managed_certificate.py.
     operator_installation_config = get_multi_cluster_operator_installation_config(namespace)
     operator_installation_config["security.managedCertificate.enabled"] = "true"
     return get_multi_cluster_operator(

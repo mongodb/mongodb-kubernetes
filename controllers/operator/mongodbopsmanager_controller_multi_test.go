@@ -62,7 +62,7 @@ func newMultiClusterManagedAppDB(t *testing.T) (*omv1.MongoDBOpsManager, kuberne
 			Data:       map[string]string{"east": "3", "west": "1", "retired": "1"},
 		})
 	r := newManagedCertificateTestReconciler(t.Context(), c)
-	r.memberClustersMap = map[string]client.Client{"east": newManagedCertificateKubeClient(t), "west": newManagedCertificateKubeClient(t)}
+	r.memberClustersProvider = multiClusterProviderFromClientMap(map[string]client.Client{"east": newManagedCertificateKubeClient(t), "west": newManagedCertificateKubeClient(t)})
 	r.certManagerReadiness = certs.CertManagerReadiness{Ready: true}
 	return manager, c, r
 }
@@ -151,7 +151,7 @@ func TestAppDBMultiClusterCAChangeRestartsOpsManager(t *testing.T) {
 func TestAppDBManagedCertificatesMultiClusterCoverage(t *testing.T) {
 	ctx := t.Context()
 	manager, c, r := newMultiClusterManagedAppDB(t)
-	delete(r.memberClustersMap, "west")
+	r.memberClustersProvider.Delete(ctx, "west", "west")
 
 	result := r.ensureAppDBCertAndCA(ctx, manager, zap.S())
 	require.NotNil(t, result.condition, "managed multi-cluster AppDB must participate in certificate preparation")
@@ -178,7 +178,7 @@ func TestAppDBManagedCertificatesMultiClusterCoverage(t *testing.T) {
 	r.ensureAppDBCertAndCA(ctx, manager, zap.S())
 	leaf = getManagedCertificateObject(t, ctx, c, "managed-om-db-managed-cert")
 	assert.Equal(t, *before, leaf.Spec, "reordering and scaling down must not rename or shrink the shared certificate")
-	assert.Empty(t, listManagedCertificateObjects(t, ctx, kubernetesClient.NewClient(r.memberClustersMap["east"])), "issuance stays central")
+	assert.Empty(t, listManagedCertificateObjects(t, ctx, kubernetesClient.NewClient(r.memberClustersProvider.Entries()["east"].Client)), "issuance stays central")
 }
 
 func TestAppDBManagedCertificatesMultiClusterOwnership(t *testing.T) {
@@ -193,7 +193,7 @@ func TestAppDBManagedCertificatesMultiClusterOwnership(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager, c, r := newMultiClusterManagedAppDB(t)
-			member := r.memberClustersMap["west"]
+			member := r.memberClustersProvider.Entries()["west"].Client
 			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "managed-om-db-7", Namespace: manager.Namespace, Labels: tc.labels}}
 			require.NoError(t, member.Create(t.Context(), sts))
 			result := r.ensureAppDBCertAndCA(t.Context(), manager, zap.S())
@@ -213,7 +213,7 @@ func TestAppDBManagedCertificatesMultiClusterOwnership(t *testing.T) {
 
 	t.Run("member read error fails before issuance", func(t *testing.T) {
 		manager, c, r := newMultiClusterManagedAppDB(t)
-		r.memberClustersMap["west"] = newManagedCertificateKubeClientWithInterceptor(t, interceptor.Funcs{
+		west := newManagedCertificateKubeClientWithInterceptor(t, interceptor.Funcs{
 			Get: func(ctx context.Context, inner client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if _, ok := obj.(*appsv1.StatefulSet); ok {
 					return fmt.Errorf("west StatefulSet read denied")
@@ -221,6 +221,7 @@ func TestAppDBManagedCertificatesMultiClusterOwnership(t *testing.T) {
 				return inner.Get(ctx, key, obj, opts...)
 			},
 		})
+		r.memberClustersProvider.Set(t.Context(), "west", multicluster.Entry{Client: west, ResourceName: "west"})
 		result := r.ensureAppDBCertAndCA(t.Context(), manager, zap.S())
 		require.NotNil(t, result.condition)
 		assert.Equal(t, "IssuanceFailed", result.condition.Reason)
@@ -235,7 +236,7 @@ func TestOpsManagerManagedMultiClusterTrustCopies(t *testing.T) {
 	manager.Spec.Topology = omv1.ClusterTopologyMultiCluster
 	manager.Spec.ClusterSpecList = []omv1.ClusterSpecOMItem{{ClusterName: "east", Members: 1}, {ClusterName: "west", Members: 1}}
 	manager.Spec.Security = &omv1.MongoDBOpsManagerSecurity{ManagedCertificate: &omv1.ManagedCertificate{}}
-	r.memberClustersMap["east"] = central
+	r.memberClustersProvider.Set(ctx, "east", multicluster.Entry{Client: central, ResourceName: "east"})
 	helper := newManagedCertificateTestHelper(t, r, manager)
 
 	for _, tc := range []struct {
@@ -262,7 +263,7 @@ func TestOpsManagerManagedMultiClusterTrustCopies(t *testing.T) {
 			assert.Equal(t, source.OwnerReferences, retained.OwnerReferences)
 			assert.Equal(t, source.ResourceVersion, retained.ResourceVersion, "replication must not rewrite the shared central source")
 			remote := &corev1.ConfigMap{}
-			err = r.memberClustersMap["west"].Get(ctx, kube.ObjectKey(manager.Namespace, tc.name), remote)
+			err = r.memberClustersProvider.Entries()["west"].Client.Get(ctx, kube.ObjectKey(manager.Namespace, tc.name), remote)
 			if tc.writtenByAppDB {
 				assert.True(t, apiErrors.IsNotFound(err), "the AppDB reconciler replicates the managed AppDB bundle; Ops Manager must not write it")
 				return
@@ -275,7 +276,7 @@ func TestOpsManagerManagedMultiClusterTrustCopies(t *testing.T) {
 			source.Data[tc.key] = "rotated trust"
 			require.NoError(t, central.Update(ctx, source))
 			require.NoError(t, tc.copy())
-			require.NoError(t, r.memberClustersMap["west"].Get(ctx, kube.ObjectKey(manager.Namespace, tc.name), remote))
+			require.NoError(t, r.memberClustersProvider.Entries()["west"].Client.Get(ctx, kube.ObjectKey(manager.Namespace, tc.name), remote))
 			assert.Equal(t, "rotated trust", remote.Data[tc.key], "a later reconcile must refresh the copy this controller owns")
 		})
 	}
@@ -287,7 +288,7 @@ func TestOpsManagerManagedMultiClusterTrustCopies(t *testing.T) {
 func TestOpsManagerLeavesManagedAppDBCABundleToTheAppDB(t *testing.T) {
 	ctx := t.Context()
 	manager, central, r := newMultiClusterManagedAppDB(t)
-	r.memberClustersMap["east"] = central
+	r.memberClustersProvider.Set(ctx, "east", multicluster.Entry{Client: central, ResourceName: "east"})
 	helper := newManagedCertificateTestHelper(t, r, manager)
 
 	const bundleName = "managed-om-db-managed-server-ca-bundle"
@@ -302,12 +303,12 @@ func TestOpsManagerLeavesManagedAppDBCABundleToTheAppDB(t *testing.T) {
 		},
 		Data: map[string]string{"ca-pem": "stale"},
 	}
-	require.NoError(t, r.memberClustersMap["west"].Create(ctx, appDBOwned))
+	require.NoError(t, r.memberClustersProvider.Entries()["west"].Client.Create(ctx, appDBOwned))
 
 	require.NoError(t, r.replicateAppDBTLSCAInMemberClusters(ctx, helper, &AppDBConfig{CAConfigMapName: bundleName}))
 
 	persisted := &corev1.ConfigMap{}
-	require.NoError(t, r.memberClustersMap["west"].Get(ctx, kube.ObjectKey(manager.Namespace, bundleName), persisted))
+	require.NoError(t, r.memberClustersProvider.Entries()["west"].Client.Get(ctx, kube.ObjectKey(manager.Namespace, bundleName), persisted))
 	assert.Equal(t, appDBOwned.ObjectMeta, persisted.ObjectMeta)
 	assert.Equal(t, appDBOwned.Data, persisted.Data, "the database owns this bundle; Ops Manager must not revert a CA rotation")
 }

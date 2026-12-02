@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
@@ -45,6 +46,7 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	mdbmultiv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
 	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	vaiv1 "github.com/mongodb/mongodb-kubernetes/api/voyageai/v1/vai"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
@@ -55,8 +57,11 @@ import (
 	mcoController "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/controllers"          //nolint:depguard
 	mcoConstruct "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/controllers/construct" //nolint:depguard
 	"github.com/mongodb/mongodb-kubernetes/pkg/images"
+	"github.com/mongodb/mongodb-kubernetes/pkg/membercluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/ommetrics"
+	"github.com/mongodb/mongodb-kubernetes/pkg/operatorconfig"
+	"github.com/mongodb/mongodb-kubernetes/pkg/operatoridentity"
 	"github.com/mongodb/mongodb-kubernetes/pkg/pprof"
 	"github.com/mongodb/mongodb-kubernetes/pkg/telemetry"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
@@ -89,9 +94,6 @@ var (
 
 	scheme = runtime.NewScheme()
 
-	// Default CRDs to watch (if not specified on the command line)
-	crds crdsToWatch
-
 	// omMetricsMultiplexer is nil when initialization failed.
 	omMetricsMultiplexer operator.OMMetricsMultiplexer
 )
@@ -99,26 +101,12 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(apiv1.AddToScheme(scheme))
+	utilruntime.Must(operatorv1.AddToScheme(scheme))
 	utilruntime.Must(mcov1.AddToScheme(scheme))
 	utilruntime.Must(corev1.AddToScheme(scheme))
 	utilruntime.Must(vaiv1.AddToScheme(scheme))
 	utilruntime.Must(certmanagerv1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
-
-	flag.Var(&crds, "watch-resource", "A Watch Resource specifies if the Operator should watch the given resource")
-}
-
-// crdsToWatch is a custom Value implementation which can be
-// used to receive command line arguments
-type crdsToWatch []string
-
-func (c *crdsToWatch) Set(value string) error {
-	*c = append(*c, strings.ToLower(value))
-	return nil
-}
-
-func (c *crdsToWatch) String() string {
-	return strings.Join(*c, ",")
 }
 
 func main() {
@@ -130,21 +118,10 @@ func main() {
 
 func run() error {
 	flag.Parse()
-	// If no CRDs are specified, we set default to non-multicluster CRDs
-	if len(crds) == 0 {
-		crds = crdsToWatch{
-			mongoDBCRDPlural,
-			mongoDBUserCRDPlural,
-			mongoDBOpsManagerCRDPlural,
-			mongoDBCommunityCRDPlural,
-			mongoDBSearchCRDPlural,
-			voyageAICRDPlural,
-			voyageRouterCRDPlural,
-			clusterMongoDBRoleCRDPlural,
-		}
-	}
 
 	ctx := signals.SetupSignalHandler()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	operator.OmUpdateChannel = make(chan event.GenericEvent)
 
 	klog.InitFlags(nil)
@@ -162,13 +139,10 @@ func run() error {
 
 	agentDebug := env.ReadBoolOrDefault(util.EnvVarDebug, false)
 	agentDebugImage := env.ReadOrDefault(util.EnvVarDebugImage, "")
-	defaultArchitecture := architectures.DefaultArchitecture(env.ReadOrDefault(architectures.DefaultEnvArchitecture, string(architectures.NonStatic)))
 	defaultImageType, imageTypeWarning := architectures.ValidateDefaultImageType(env.ReadOrDefault(architectures.DefaultEnvImageType, ""))
 	if imageTypeWarning != "" {
 		log.Warn(imageTypeWarning)
 	}
-
-	enableClusterMongoDBRoles := slices.Contains(crds, clusterMongoDBRoleCRDPlural)
 
 	// Get trace and span IDs from environment variables
 	traceIDHex := os.Getenv("OTEL_TRACE_ID")
@@ -177,6 +151,8 @@ func run() error {
 
 	// Get a config to talk to the apiserver
 	cfg := ctrl.GetConfigOrDie()
+
+	operatorConfigName := env.ReadOrDefault(util.OperatorConfigNameEnv, util.DefaultOperatorConfigName)
 
 	log.Debugf("Setting up tracing with ID: %s, Parent ID: %s, Endpoint: %s", traceIDHex, spanIDHex, endpoint)
 	ctx, tp, err := telemetry.SetupTracingFromParent(ctx, traceIDHex, spanIDHex, endpoint)
@@ -221,6 +197,26 @@ func run() error {
 		}
 	}
 
+	// Restrict the OperatorConfig informer to the single named instance in the operator's own
+	// namespace. Without this, a change to any OperatorConfig in any watched namespace would
+	// trigger a restart.
+	managerOptions.Cache.ByObject = map[client.Object]cache.ByObject{
+		&operatorv1.OperatorConfig{}: {
+			Namespaces: map[string]cache.Config{
+				currentNamespace: {
+					FieldSelector: fields.OneTermEqualSelector("metadata.name", operatorConfigName),
+				},
+			},
+		},
+		// Restrict the MemberCluster informer to the operator's own namespace: only
+		// MemberCluster CRs there are the operator's source of truth for cluster membership.
+		&operatorv1.MemberCluster{}: {
+			Namespaces: map[string]cache.Config{
+				currentNamespace: {},
+			},
+		},
+	}
+
 	if isInLocalMode() {
 		// managerOptions.MetricsBindAddress = "127.0.0.1:8180"
 		managerOptions.Metrics = metricsServer.Options{
@@ -236,6 +232,37 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	operatorCfg, err := operatorconfig.Load(ctx, mgr.GetAPIReader(), currentNamespace, operatorConfigName)
+	if err != nil {
+		return fmt.Errorf("loading OperatorConfig: %w", err)
+	}
+	defaultArchitecture := architectures.NonStatic
+	if operatorCfg.Spec.DefaultArchitecture == operatorv1.ArchitectureStatic {
+		defaultArchitecture = architectures.Static
+	}
+
+	// The member-cluster API client timeout is configured via
+	// OperatorConfig.spec.multiCluster.memberClusterClientTimeout (seconds).
+	// operatorconfig.Load guarantees MultiCluster is non-nil and defaulted.
+	memberClusterClientTimeout := operatorCfg.Spec.MultiCluster.MemberClusterClientTimeout
+
+	requiredHealthyStreak := operatorCfg.Spec.MultiCluster.MemberClusterRequiredHealthyStreak
+
+	// Automatic recovery of resources with a broken automation config is configured via
+	// OperatorConfig.spec.automaticRecovery. operatorconfig.Load guarantees AutomaticRecovery is
+	// non-nil and defaulted.
+	automaticRecoveryEnabled := operatorCfg.Spec.AutomaticRecovery.Mode == operatorv1.FeatureModeEnabled
+	automaticRecoveryBackoffSeconds := operatorCfg.Spec.AutomaticRecovery.Delay
+
+	propagateProxyEnv := operatorCfg.Spec.Proxy.EnvPropagationPolicy == operatorv1.ProxyEnvPropagationPolicyPropagate
+
+	// The CRDs the operator reconciles are configured via OperatorConfig.spec.watchedResources
+	watchedResources := make([]string, len(operatorCfg.Spec.WatchedResources))
+	for i, r := range operatorCfg.Spec.WatchedResources {
+		watchedResources[i] = string(r)
+	}
+	enableClusterMongoDBRoles := slices.Contains(watchedResources, clusterMongoDBRoleCRDPlural)
+
 	log.Info("Registering Components.")
 
 	omMetricsCfg := ommetrics.NewConfig()
@@ -279,36 +306,34 @@ func run() error {
 		}
 	}
 
+	if err := mgr.Add(operatorconfig.NewWatcher(mgr.GetCache(), cancel)); err != nil {
+		return err
+	}
+
 	// Setup Scheme for all resources
 	if err := apiv1.AddToScheme(scheme); err != nil {
 		return err
 	}
 
-	// memberClusterObjectsMap is a map of clusterName -> clusterObject
-	memberClusterObjectsMap := make(map[string]runtime_cluster.Cluster)
+	// memberClustersProvider is the operator's registry of member clusters, keyed by
+	// spec.clusterName. Controllers read it on every reconcile instead of holding a
+	// startup-built snapshot.
+	memberClustersProvider := multicluster.NewProvider()
 
-	if slices.Contains(crds, mongoDBMultiClusterCRDPlural) {
-		memberClustersNames, err := getMemberClusters(ctx, cfg, currentNamespace)
-		if err != nil {
-			return err
-		}
+	clusterIdentity, err := operatoridentity.Load(ctx, mgr.GetAPIReader(), currentNamespace)
+	if err != nil {
+		return fmt.Errorf("loading operator cluster identity: %w", err)
+	}
+	if clusterIdentity != "" {
+		log.Infof("Operator cluster identity: %q", clusterIdentity)
+	}
+	if err := mgr.Add(operatoridentity.NewWatcher(mgr.GetCache(), currentNamespace, clusterIdentity, cancel)); err != nil {
+		return err
+	}
 
-		log.Infof("Watching Member clusters: %s", memberClustersNames)
-
-		if len(memberClustersNames) == 0 {
-			log.Warnf("The operator did not detect any member clusters")
-		}
-
-		memberClusterClients, err := multicluster.CreateMemberClusterClients(memberClustersNames, multicluster.GetKubeConfigPath())
-		if err != nil {
-			return err
-		}
-
-		// Add the cluster object to the manager corresponding to each member clusters.
-		for k, v := range memberClusterClients {
-			var cluster runtime_cluster.Cluster
-
-			cluster, err := runtime_cluster.New(v, func(options *runtime_cluster.Options) {
+	memberClusterReconciler := membercluster.NewReconciler(ctx, mgr.GetClient(), currentNamespace, time.Duration(memberClusterClientTimeout)*time.Second, memberClustersProvider,
+		func(restConfig *rest.Config) (runtime_cluster.Cluster, error) {
+			return runtime_cluster.New(restConfig, func(options *runtime_cluster.Options) {
 				// Use the operator scheme so cross-cluster owner references
 				// can resolve our CRD types (default scheme lacks them).
 				options.Scheme = scheme
@@ -322,23 +347,13 @@ func run() error {
 					}
 				}
 			})
-			if err != nil {
-				// don't panic here but rather log the error, for example, error might happen when one of the cluster is
-				// unreachable, we would still like the operator to continue reconciliation on the other clusters.
-				log.Errorf("Failed to initialize client for cluster: %s, err: %s", k, err)
-				continue
-			}
-
-			log.Infof("Adding cluster %s to cluster map.", k)
-			memberClusterObjectsMap[k] = cluster
-			if err = mgr.Add(cluster); err != nil {
-				return err
-			}
-		}
+		})
+	if err := memberClusterReconciler.SetupWithManager(mgr); err != nil {
+		return err
 	}
 
 	// Setup all Controllers
-	if slices.Contains(crds, mongoDBCRDPlural) {
+	if slices.Contains(watchedResources, mongoDBCRDPlural) {
 		if err := setupMongoDBCRD(
 			ctx,
 			mgr,
@@ -351,53 +366,53 @@ func run() error {
 			agentDebugImage,
 			defaultArchitecture,
 			defaultImageType,
-			memberClusterObjectsMap,
+			propagateProxyEnv,
+			automaticRecoveryEnabled,
+			automaticRecoveryBackoffSeconds,
+			memberClustersProvider,
 			backupEnableDelay,
 			omMetricsMultiplexer,
+			operatorCfg.Spec.MaxConcurrentReconciles,
 		); err != nil {
 			return err
 		}
 	}
-	if slices.Contains(crds, mongoDBOpsManagerCRDPlural) {
-		if err := setupMongoDBOpsManagerCRD(ctx, mgr, memberClusterObjectsMap, imageUrls, initDatabaseNonStaticImageVersion, initOpsManagerImageVersion, defaultArchitecture, defaultImageType); err != nil {
+	if slices.Contains(watchedResources, mongoDBOpsManagerCRDPlural) {
+		if err := setupMongoDBOpsManagerCRD(ctx, mgr, memberClustersProvider, imageUrls, initDatabaseNonStaticImageVersion, initOpsManagerImageVersion, defaultArchitecture, defaultImageType, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
 			return err
 		}
 	}
-	if slices.Contains(crds, mongoDBUserCRDPlural) {
-		if err := setupMongoDBUserCRD(ctx, mgr, memberClusterObjectsMap, backupEnableDelay); err != nil {
+	if slices.Contains(watchedResources, mongoDBUserCRDPlural) {
+		if err := setupMongoDBUserCRD(ctx, mgr, memberClustersProvider, backupEnableDelay, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
 			return err
 		}
 	}
-	if slices.Contains(crds, mongoDBMultiClusterCRDPlural) {
-		if err := setupMongoDBMultiClusterCRD(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, memberClusterObjectsMap, omMetricsMultiplexer); err != nil {
+	if slices.Contains(watchedResources, mongoDBMultiClusterCRDPlural) {
+		if err := setupMongoDBMultiClusterCRD(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, requiredHealthyStreak, memberClusterClientTimeout, memberClustersProvider, omMetricsMultiplexer, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
 			return err
 		}
 	}
-	if slices.Contains(crds, mongoDBSearchCRDPlural) {
-		operatorClusterName := env.ReadOrDefault(util.OperatorClusterNameEnv, "")
-		if operatorClusterName != "" {
-			log.Infof("Per-cluster operator mode enabled for MongoDBSearch: operator cluster identity = %q", operatorClusterName)
-		}
-		if err := setupMongoDBSearchCRD(ctx, mgr, memberClusterObjectsMap, operatorClusterName); err != nil {
+	if slices.Contains(watchedResources, mongoDBSearchCRDPlural) {
+		if err := setupMongoDBSearchCRD(ctx, mgr, memberClustersProvider, clusterIdentity, operatorCfg.Spec.MaxConcurrentReconciles, memberClusterClientTimeout, requiredHealthyStreak); err != nil {
 			return err
 		}
 	}
-	if slices.Contains(crds, voyageAICRDPlural) {
-		if err := setupVoyageAICRD(ctx, mgr); err != nil {
+	if slices.Contains(watchedResources, voyageAICRDPlural) {
+		if err := setupVoyageAICRD(ctx, mgr, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
 			return err
 		}
 	}
-	if slices.Contains(crds, voyageRouterCRDPlural) {
-		if err := setupVoyageRouterCRD(ctx, mgr); err != nil {
+	if slices.Contains(watchedResources, voyageRouterCRDPlural) {
+		if err := setupVoyageRouterCRD(ctx, mgr, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
 			return err
 		}
 	}
 
-	for _, r := range crds {
+	for _, r := range watchedResources {
 		log.Infof("Registered CRD: %s", r)
 	}
 
-	if slices.Contains(crds, mongoDBCommunityCRDPlural) {
+	if slices.Contains(watchedResources, mongoDBCommunityCRDPlural) {
 		if err := setupCommunityController(
 			ctx,
 			mgr,
@@ -417,7 +432,7 @@ func run() error {
 	if telemetry.IsTelemetryActivated() {
 		log.Info("Running telemetry component!")
 		installerMethod := env.ReadOrDefault(telemetry.InstallerEnvVar, "")
-		telemetryRunnable, err := telemetry.NewLeaderRunnable(mgr, memberClusterObjectsMap, currentNamespace, imageUrls[util.MongodbImageEnv], imageUrls[util.NonStaticDatabaseEnterpriseImage], installerMethod, getOperatorEnv(), defaultArchitecture)
+		telemetryRunnable, err := telemetry.NewLeaderRunnable(mgr, memberClustersProvider, currentNamespace, imageUrls[util.MongodbImageEnv], imageUrls[util.NonStaticDatabaseEnterpriseImage], installerMethod, getOperatorEnv(), defaultArchitecture)
 		if err != nil {
 			log.Errorf("Unable to enable telemetry; err: %s", err)
 		}
@@ -482,9 +497,13 @@ func setupMongoDBCRD(
 	agentDebugImage string,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
-	memberClusterObjectsMap map[string]runtime_cluster.Cluster,
+	propagateProxyEnv bool,
+	automaticRecoveryEnabled bool,
+	automaticRecoveryBackoffSeconds int,
+	memberClustersProvider *multicluster.Provider,
 	backupEnableDelay time.Duration,
 	omMetrics operator.OMMetricsMultiplexer,
+	maxConcurrentReconciles int,
 ) error {
 	if err := operator.AddStandaloneController(
 		ctx,
@@ -498,7 +517,9 @@ func setupMongoDBCRD(
 		agentDebugImage,
 		defaultArchitecture,
 		defaultImageType,
+		propagateProxyEnv,
 		omMetrics,
+		maxConcurrentReconciles,
 	); err != nil {
 		return err
 	}
@@ -514,8 +535,12 @@ func setupMongoDBCRD(
 		agentDebugImage,
 		defaultArchitecture,
 		defaultImageType,
+		propagateProxyEnv,
+		automaticRecoveryEnabled,
+		automaticRecoveryBackoffSeconds,
 		omMetrics,
 		managedCertificateAllowedIssuers(),
+		maxConcurrentReconciles,
 	); err != nil {
 		return err
 	}
@@ -531,10 +556,14 @@ func setupMongoDBCRD(
 		agentDebugImage,
 		defaultArchitecture,
 		defaultImageType,
-		memberClusterObjectsMap,
+		propagateProxyEnv,
+		automaticRecoveryEnabled,
+		automaticRecoveryBackoffSeconds,
+		memberClustersProvider,
 		backupEnableDelay,
 		omMetrics,
 		managedCertificateAllowedIssuers(),
+		maxConcurrentReconciles,
 	); err != nil {
 		return err
 	}
@@ -543,8 +572,8 @@ func setupMongoDBCRD(
 		Complete()
 }
 
-func setupMongoDBOpsManagerCRD(ctx context.Context, mgr manager.Manager, memberClusterObjectsMap map[string]runtime_cluster.Cluster, imageUrls images.ImageUrls, initDatabaseVersion, initOpsManagerImageVersion string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType) error {
-	if err := operator.AddOpsManagerController(ctx, mgr, memberClusterObjectsMap, imageUrls, initDatabaseVersion, initOpsManagerImageVersion, defaultArchitecture, defaultImageType, managedCertificateAllowedIssuers()); err != nil {
+func setupMongoDBOpsManagerCRD(ctx context.Context, mgr manager.Manager, memberClustersProvider *multicluster.Provider, imageUrls images.ImageUrls, initDatabaseVersion, initOpsManagerImageVersion string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, maxConcurrentReconciles int) error {
+	if err := operator.AddOpsManagerController(ctx, mgr, memberClustersProvider, imageUrls, initDatabaseVersion, initOpsManagerImageVersion, defaultArchitecture, defaultImageType, managedCertificateAllowedIssuers(), maxConcurrentReconciles); err != nil {
 		return err
 	}
 	return ctrl.NewWebhookManagedBy(mgr).For(&omv1.MongoDBOpsManager{}).
@@ -552,13 +581,12 @@ func setupMongoDBOpsManagerCRD(ctx context.Context, mgr manager.Manager, memberC
 		Complete()
 }
 
-func setupMongoDBUserCRD(ctx context.Context, mgr manager.Manager, memberClusterObjectsMap map[string]runtime_cluster.Cluster, backupEnableDelay time.Duration) error {
-	return operator.AddMongoDBUserController(ctx, mgr, memberClusterObjectsMap, backupEnableDelay)
+func setupMongoDBUserCRD(ctx context.Context, mgr manager.Manager, memberClustersProvider *multicluster.Provider, backupEnableDelay time.Duration, maxConcurrentReconciles int) error {
+	return operator.AddMongoDBUserController(ctx, mgr, memberClustersProvider, backupEnableDelay, maxConcurrentReconciles)
 }
 
-func setupMongoDBMultiClusterCRD(ctx context.Context, mgr manager.Manager, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, memberClusterObjectsMap map[string]runtime_cluster.Cluster, omMetrics operator.OMMetricsMultiplexer) error {
-	requiredHealthyStreak := env.ReadIntOrDefault(util.RequiredHealthyStreakEnv, util.DefaultRequiredHealthyStreak)
-	if err := operator.AddMultiReplicaSetController(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, requiredHealthyStreak, memberClusterObjectsMap, omMetrics, managedCertificateAllowedIssuers()); err != nil {
+func setupMongoDBMultiClusterCRD(ctx context.Context, mgr manager.Manager, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, requiredHealthyStreak int, memberClusterClientTimeout int, memberClustersProvider *multicluster.Provider, omMetrics operator.OMMetricsMultiplexer, maxConcurrentReconciles int) error {
+	if err := operator.AddMultiReplicaSetController(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, requiredHealthyStreak, memberClusterClientTimeout, memberClustersProvider, omMetrics, managedCertificateAllowedIssuers(), maxConcurrentReconciles); err != nil {
 		return err
 	}
 	return ctrl.NewWebhookManagedBy(mgr).For(&mdbmultiv1.MongoDBMultiCluster{}).
@@ -566,20 +594,23 @@ func setupMongoDBMultiClusterCRD(ctx context.Context, mgr manager.Manager, image
 		Complete()
 }
 
-func setupVoyageAICRD(ctx context.Context, mgr manager.Manager) error {
+func setupVoyageAICRD(ctx context.Context, mgr manager.Manager, maxConcurrentReconciles int) error {
 	imageRepository := env.ReadOrDefault(util.VoyageAIRepoURLEnv, "quay.io/mongodb/voyageai")
-	return operator.AddVoyageAIController(ctx, mgr, imageRepository)
+	return operator.AddVoyageAIController(ctx, mgr, imageRepository, maxConcurrentReconciles)
 }
 
-func setupVoyageRouterCRD(ctx context.Context, mgr manager.Manager) error {
-	return operator.AddVoyageRouterController(ctx, mgr, env.ReadOrDefault(util.EnvoyImageEnv, ""), env.ReadOrDefault(constants.ClusterDomainEnv, ""))
+func setupVoyageRouterCRD(ctx context.Context, mgr manager.Manager, maxConcurrentReconciles int) error {
+	return operator.AddVoyageRouterController(ctx, mgr, env.ReadOrDefault(util.EnvoyImageEnv, ""), env.ReadOrDefault(constants.ClusterDomainEnv, ""), maxConcurrentReconciles)
 }
 
 func setupMongoDBSearchCRD(
 	ctx context.Context,
 	mgr manager.Manager,
-	memberClusterObjectsMap map[string]runtime_cluster.Cluster,
-	operatorClusterName string,
+	memberClustersProvider *multicluster.Provider,
+	clusterIdentity string,
+	maxConcurrentReconciles int,
+	memberClusterClientTimeout int,
+	requiredHealthyStreak int,
 ) error {
 	imagePullPolicy := corev1.PullPolicy(env.ReadOrPanic(util.ImagePullPolicyEnv))
 	if err := operator.AddMongoDBSearchController(ctx, mgr, searchcontroller.OperatorSearchConfig{
@@ -587,20 +618,20 @@ func setupMongoDBSearchCRD(
 		SearchName:      env.ReadOrPanic(util.SearchNameEnv),
 		SearchVersion:   env.ReadOrPanic(util.SearchVersionEnv),
 		ImagePullPolicy: imagePullPolicy,
-	}, memberClusterObjectsMap, operatorClusterName); err != nil {
+	}, memberClustersProvider, clusterIdentity, maxConcurrentReconciles, memberClusterClientTimeout, requiredHealthyStreak); err != nil {
 		return err
 	}
 
 	// We cannot use ReadOrPanic here because this variable is only needed when Search is used with a managed load
 	// balancer
 	envoyImage := env.ReadOrDefault(util.EnvoyImageEnv, "")
-	if err := operator.AddMongoDBSearchEnvoyController(ctx, mgr, envoyImage, imagePullPolicy, memberClusterObjectsMap, operatorClusterName); err != nil {
+	if err := operator.AddMongoDBSearchEnvoyController(ctx, mgr, envoyImage, imagePullPolicy, memberClustersProvider, clusterIdentity, maxConcurrentReconciles); err != nil {
 		return err
 	}
 
 	// Metrics forwarder controller — image is again enforced in controller
 	metricsForwarderImage := env.ReadOrDefault(util.MetricsForwarderImageEnv, "")
-	if err := operator.AddMongoDBSearchMetricsForwarderController(ctx, mgr, metricsForwarderImage, imagePullPolicy, memberClusterObjectsMap, operatorClusterName); err != nil {
+	if err := operator.AddMongoDBSearchMetricsForwarderController(ctx, mgr, metricsForwarderImage, imagePullPolicy, memberClustersProvider, clusterIdentity, maxConcurrentReconciles); err != nil {
 		return err
 	}
 
@@ -628,29 +659,8 @@ func setupCommunityController(
 	).SetupWithManager(mgr)
 }
 
-// getMemberClusters retrieves the member clusters from the configmap util.MemberListConfigMapName
-func getMemberClusters(ctx context.Context, cfg *rest.Config, currentNamespace string) ([]string, error) {
-	c, err := client.New(cfg, client.Options{})
-	if err != nil {
-		panic(err)
-	}
-
-	m := corev1.ConfigMap{}
-	err = c.Get(ctx, types.NamespacedName{Name: util.MemberListConfigMapName, Namespace: currentNamespace}, &m)
-	if err != nil {
-		return nil, err
-	}
-
-	var members []string
-	for member := range m.Data {
-		members = append(members, member)
-	}
-
-	return members, nil
-}
-
 func isInLocalMode() bool {
-	return operatorEnvironments[1] == env.ReadOrPanic(util.OmOperatorEnv)
+	return operatorEnvironments[1] == env.ReadOrDefault(util.OmOperatorEnv, util.OperatorEnvironmentProd.String())
 }
 
 // setupWebhook sets up the validation webhook for MongoDB resources in order
@@ -766,9 +776,9 @@ func getOperatorEnv() util.OperatorEnvironment {
 	if !validateOperatorEnv(operatorEnv) {
 		operatorEnvOnce.Do(func() {
 			golog.Printf("Configured environment %s, not recognized. Must be one of %v", operatorEnv, operatorEnvironments)
-			golog.Printf("Using default environment, %s, instead", util.OperatorEnvironmentDev)
+			golog.Printf("Using default environment, %s, instead", util.OperatorEnvironmentProd)
 		})
-		operatorEnv = util.OperatorEnvironmentDev
+		operatorEnv = util.OperatorEnvironmentProd
 	}
 	return operatorEnv
 }

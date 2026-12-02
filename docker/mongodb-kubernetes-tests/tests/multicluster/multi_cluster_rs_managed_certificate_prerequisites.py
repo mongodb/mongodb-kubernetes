@@ -4,8 +4,8 @@ The same three states as the single-cluster module (tests/tls/managedcert_prereq
 the MongoDBMultiCluster controller and its own operator install: cert-manager missing, cert-manager
 present but no RBAC, and both in place.
 
-In multi-cluster mode the operator RBAC does not come from the chart. The kubectl-mongodb setup tool
-creates it, and it only creates the cert-manager part when asked, which is what the last phase does.
+The chart creates the operator RBAC in multi-cluster mode too, and it only grants the cert-manager
+part with the security.managedCertificate.enabled value, which is what the last phase sets.
 """
 
 from typing import List
@@ -32,8 +32,8 @@ MDB_RESOURCE = "test-mc-rs-managedcert-prereq"
 
 
 def _install_operator(namespace: str, managed_certificate_roles: bool) -> Operator:
-    """Installs the multi-cluster operator, asking the kubectl-mongodb setup tool for the cert-manager
-    RBAC when asked."""
+    """Installs the multi-cluster operator, with the cert-manager RBAC when asked. The chart grants that
+    RBAC from the security.managedCertificate.enabled value."""
     config = get_multi_cluster_operator_installation_config(namespace)
     if managed_certificate_roles:
         config["security.managedCertificate.enabled"] = "true"

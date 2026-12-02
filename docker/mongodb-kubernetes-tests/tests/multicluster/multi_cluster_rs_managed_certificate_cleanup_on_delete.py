@@ -49,8 +49,8 @@ def multi_cluster_operator(cert_manager: str, namespace: str) -> Operator:
 
     The operator decides once, at startup, whether it may use cert-manager, so cert-manager has to be
     installed first (the cert_manager dependency) and the operator needs the cert-manager RBAC, which
-    in multi-cluster mode the kubectl-mongodb setup tool creates. This overrides the fixture of the
-    same name in tests/conftest.py for this module only.
+    the chart grants from the security.managedCertificate.enabled value. This overrides the fixture
+    of the same name in tests/conftest.py for this module only.
     """
     operator_installation_config = get_multi_cluster_operator_installation_config(namespace)
     operator_installation_config["security.managedCertificate.enabled"] = "true"

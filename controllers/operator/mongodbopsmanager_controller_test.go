@@ -489,7 +489,7 @@ func TestOpsManagerOnDelete_RemovesManagedCertificateObjects(t *testing.T) {
 				}
 			}
 
-			reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), memberClustersMap, images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
+			reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), multiClusterProviderFromClientMap(memberClustersMap), images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
 			reconciler.OnDelete(ctx, opsManager, zap.S())
 
 			centralLeaf := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "central-leaf", Namespace: opsManager.Namespace}}
@@ -551,7 +551,7 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 		require.NoError(t, east.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "recreated-pem", Namespace: opsManager.Namespace, Labels: certspkg.ManagedCertificateOwnerLabels(&metav1.ObjectMeta{UID: "recreated-uid"})}}))
 
 		central := mock.NewEmptyFakeClientBuilder().WithObjects(opsManager.DeepCopy()).Build()
-		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), map[string]client.Client{"east": east}, images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
+		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), multiClusterProviderFromClientMap(map[string]client.Client{"east": east}), images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
 		reconciler.OnDelete(ctx, opsManager, zap.S())
 
 		assert.True(t, apiErrors.IsNotFound(east.Get(ctx, kube.ObjectKey(opsManager.Namespace, pemName), &corev1.Secret{})))
@@ -573,7 +573,7 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 		east := mock.NewEmptyFakeClientBuilder().Build()
 		require.NoError(t, east.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "appdb-pem", Namespace: opsManager.Namespace, Labels: labels}}))
 		central := mock.NewEmptyFakeClientBuilder().WithObjects(opsManager.DeepCopy()).Build()
-		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), map[string]client.Client{"appdb-east": east}, images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
+		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), multiClusterProviderFromClientMap(map[string]client.Client{"appdb-east": east}), images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
 		reconciler.OnDelete(ctx, opsManager, zap.S())
 
 		assert.True(t, apiErrors.IsNotFound(east.Get(ctx, kube.ObjectKey(opsManager.Namespace, "appdb-pem"), &corev1.Secret{})))
@@ -592,7 +592,7 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "external-appdb-cert", Namespace: opsManager.Namespace, Labels: databaseLabels}},
 			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "om-uid-secret", Namespace: opsManager.Namespace, Labels: opsManagerLabels}},
 		).Build()
-		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), nil, images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
+		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), multiClusterProviderFromClientMap(nil), images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
 		reconciler.OnDelete(ctx, opsManager, zap.S())
 
 		assert.NoError(t, central.Get(ctx, kube.ObjectKey(opsManager.Namespace, "external-appdb-cert"), &corev1.Secret{}))
@@ -664,7 +664,7 @@ func TestOpsManagerReconciler_OnDeleteClusterResourceCleanup(t *testing.T) {
 			})
 			kubeClient := kubernetesClient.NewClient(fakeClientBuilder.Build())
 
-			reconciler := NewOpsManagerReconciler(ctx, kubeClient, memberClustersMap, images.ImageUrls{}, "", "", architectures.NonStatic, "", omConnectionFactory.GetConnectionFunc, &MockedInitializer{expectedOmURL: testOm.CentralURL(), t: t}, func(baseUrl string, user string, publicApiKey string, ca *string) api.OpsManagerAdmin {
+			reconciler := NewOpsManagerReconciler(ctx, kubeClient, multiClusterProviderFromClientMap(memberClustersMap), images.ImageUrls{}, "", "", architectures.NonStatic, "", omConnectionFactory.GetConnectionFunc, &MockedInitializer{expectedOmURL: testOm.CentralURL(), t: t}, func(baseUrl string, user string, publicApiKey string, ca *string) api.OpsManagerAdmin {
 				return api.NewMockedAdminProvider(baseUrl, user, publicApiKey, true).(*api.MockedOmAdmin)
 			})
 
@@ -867,9 +867,10 @@ func TestEnsureAppDbPassword_ErrorWhenPasswordSecretKeyRefNotFound(t *testing.T)
 
 func TestOpsManagerUsersPassword_SpecifiedInSpec(t *testing.T) {
 	ctx := context.Background()
+	log := zap.S()
 	testOm := DefaultOpsManagerBuilder().SetAppDBPassword("my-secret", "password").Build()
 	omConnectionFactory := om.NewDefaultCachedOMConnectionFactory()
-	_, client, _ := defaultTestOmReconciler(ctx, t, nil, "", "", testOm, nil, omConnectionFactory, architectures.NonStatic)
+	reconciler, client, _ := defaultTestOmReconciler(ctx, t, nil, "", "", testOm, nil, omConnectionFactory, architectures.NonStatic)
 
 	s := corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: testOm.Spec.AppDB.PasswordSecretKeyRef.Name, Namespace: testOm.Namespace},
@@ -884,7 +885,7 @@ func TestOpsManagerUsersPassword_SpecifiedInSpec(t *testing.T) {
 
 	require.NoError(t, err)
 
-	appDBReconciler, err := newAppDbReconciler(ctx, client, testOm, omConnectionFactory.GetConnectionFunc, zap.S())
+	appDBReconciler, err := reconciler.createNewAppDBReconciler(ctx, testOm, reconciler.memberClustersProvider.Entries(), log)
 	require.NoError(t, err)
 	password, err := appDBReconciler.ensureAppDbPassword(ctx, testOm, zap.S())
 
@@ -1814,11 +1815,11 @@ func TestStopBackupDaemonIfNeeded_MultiCluster(t *testing.T) {
 		WithObjects(testOm.DeepCopy()).
 		WithInterceptorFuncs(interceptor.Funcs{Get: mock.GetFakeClientInterceptorGetFunc(omConnectionFactory, true, true)}).
 		Build())
-	reconciler := NewOpsManagerReconciler(ctx, centralClient, memberClients, images.ImageUrls{}, "", "", architectures.NonStatic, "", omConnectionFactory.GetConnectionFunc, &MockedInitializer{expectedOmURL: testOm.CentralURL(), t: t}, func(baseUrl string, user string, publicApiKey string, ca *string) api.OpsManagerAdmin {
+	reconciler := NewOpsManagerReconciler(ctx, centralClient, multiClusterProviderFromClientMap(memberClients), images.ImageUrls{}, "", "", architectures.NonStatic, "", omConnectionFactory.GetConnectionFunc, &MockedInitializer{expectedOmURL: testOm.CentralURL(), t: t}, func(baseUrl string, user string, publicApiKey string, ca *string) api.OpsManagerAdmin {
 		return api.NewMockedAdminProvider(baseUrl, user, publicApiKey, true).(*api.MockedOmAdmin)
 	})
 
-	helper, err := NewOpsManagerReconcilerHelper(ctx, reconciler, testOm, memberClients, zap.S())
+	helper, err := NewOpsManagerReconcilerHelper(ctx, reconciler, testOm, reconciler.memberClustersProvider.Entries(), zap.S())
 	require.NoError(t, err)
 	require.Len(t, helper.getHealthyMemberClusters(), len(clusterNames))
 
@@ -2037,7 +2038,7 @@ func TestOpsManagerRace(t *testing.T) {
 
 	initializer := &MockedInitializer{expectedOmURL: opsManager1.CentralURL(), t: t, skipChecks: true}
 
-	reconciler := NewOpsManagerReconciler(ctx, kubeClient, nil, nil, "fake-initDatabaseVersion", "fake-initOpsManagerImageVersion", architectures.NonStatic, "", omConnectionFactory.GetConnectionFunc, initializer, func(baseUrl string, user string, publicApiKey string, ca *string) api.OpsManagerAdmin {
+	reconciler := NewOpsManagerReconciler(ctx, kubeClient, multiClusterProviderFromClientMap(nil), nil, "fake-initDatabaseVersion", "fake-initOpsManagerImageVersion", architectures.NonStatic, "", omConnectionFactory.GetConnectionFunc, initializer, func(baseUrl string, user string, publicApiKey string, ca *string) api.OpsManagerAdmin {
 		return api.NewMockedAdminProvider(baseUrl, user, publicApiKey, false).(*api.MockedOmAdmin)
 	})
 
@@ -2296,7 +2297,7 @@ func defaultTestOmReconciler(ctx context.Context, t *testing.T, imageUrls images
 
 	initializer := &MockedInitializer{expectedOmURL: opsManager.CentralURL(), t: t}
 
-	reconciler := NewOpsManagerReconciler(ctx, kubeClient, globalMemberClustersMap, imageUrls, initDatabaseVersion, initOpsManagerImageVersion, arch, "", omConnectionFactory.GetConnectionFunc, initializer, func(baseUrl string, user string, publicApiKey string, ca *string) api.OpsManagerAdmin {
+	reconciler := NewOpsManagerReconciler(ctx, kubeClient, multiClusterProviderFromClientMap(globalMemberClustersMap), imageUrls, initDatabaseVersion, initOpsManagerImageVersion, arch, "", omConnectionFactory.GetConnectionFunc, initializer, func(baseUrl string, user string, publicApiKey string, ca *string) api.OpsManagerAdmin {
 		if api.CurrMockedAdmin == nil {
 			api.CurrMockedAdmin = api.NewMockedAdminProvider(baseUrl, user, publicApiKey, true).(*api.MockedOmAdmin)
 		}
@@ -2626,12 +2627,12 @@ func newManagedCertificateKubeClientWithInterceptor(t *testing.T, funcs intercep
 }
 
 func newManagedCertificateTestReconciler(ctx context.Context, c kubernetesClient.Client) *OpsManagerReconciler {
-	return NewOpsManagerReconciler(ctx, c, nil, images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
+	return NewOpsManagerReconciler(ctx, c, multiClusterProviderFromClientMap(nil), images.ImageUrls{}, "", "", architectures.NonStatic, "", om.NewOpsManagerConnection, nil, nil)
 }
 
 func newManagedCertificateTestHelper(t *testing.T, r *OpsManagerReconciler, opsManager *omv1.MongoDBOpsManager) *OpsManagerReconcilerHelper {
 	t.Helper()
-	helper, err := NewOpsManagerReconcilerHelper(t.Context(), r, opsManager, r.memberClustersMap, zap.S())
+	helper, err := NewOpsManagerReconcilerHelper(t.Context(), r, opsManager, r.memberClustersProvider.Entries(), zap.S())
 	require.NoError(t, err)
 	return helper
 }
@@ -4966,7 +4967,7 @@ func TestOpsManagerManagedCertificateMigrationCheckpoint(t *testing.T) {
 		SetOwnerReferences(kube.BaseOwnerReference(opsManager)).
 		Build()
 	initializer := &MockedInitializer{expectedOmURL: opsManager.CentralURL(), t: t, skipChecks: true}
-	reconciler := NewOpsManagerReconciler(ctx, kubeClient, nil, images.ImageUrls{}, "", "", architectures.NonStatic, "",
+	reconciler := NewOpsManagerReconciler(ctx, kubeClient, multiClusterProviderFromClientMap(nil), images.ImageUrls{}, "", "", architectures.NonStatic, "",
 		omConnectionFactory.GetConnectionFunc, initializer, func(baseUrl string, user string, publicApiKey string, ca *string) api.OpsManagerAdmin {
 			return api.NewMockedAdminProvider(baseUrl, user, publicApiKey, false).(*api.MockedOmAdmin)
 		})
