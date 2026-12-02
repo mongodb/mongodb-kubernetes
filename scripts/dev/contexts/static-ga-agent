@@ -2,6 +2,12 @@
 
 set -Eeou pipefail
 
+# The root context is the neutral context for unit tests and builds. The Go
+# tests derive the Agent image from this URL, so it must not leak into them.
+if [[ "${CURRENT_VARIANT_CONTEXT:-${1:-}}" == "root-context" ]]; then
+  return 0
+fi
+
 # The operator selects this Agent for resources that resolve to static-ga.
 # Non-static resources keep the released AGENT_IMAGE.
 #
