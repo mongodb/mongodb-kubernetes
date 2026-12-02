@@ -12,10 +12,7 @@ REPO_UNREACHABLE_STDERR = (
 PERMANENT_STDERR = b"Error: chart version not found"
 REPO_NOT_FOUND_STDERR = b"Error: 404 Not Found"
 ALREADY_EXISTS_STDERR = b"Error: cannot re-use a name: release: already exists"
-FETCH_FAILED_STDERR = (
-    b"Error: failed to fetch https://github.com/mongodb/helm-charts/releases/download/"
-    b"enterprise-operator-1.33.0/enterprise-operator-1.33.0.tgz : 618"
-)
+FETCH_FAILED_STDERR = b"Error: failed to fetch enterprise-operator.tgz : 618"
 
 
 def helm_failure(stderr: bytes) -> subprocess.CalledProcessError:
