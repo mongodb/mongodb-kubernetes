@@ -162,23 +162,39 @@ func TestWatcherConcurrentAccess(t *testing.T) {
 	watcher := New()
 	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
 
-	const workers = 8
+	const (
+		workers    = 8
+		iterations = 26
+	)
+	watched := types.NamespacedName{Name: "secret", Namespace: "ns"}
+	obj := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: watched.Name, Namespace: watched.Namespace}}
+	expected := make([]types.NamespacedName, 0, workers*iterations)
+	for i := range workers {
+		for j := range iterations {
+			expected = append(expected, types.NamespacedName{
+				Name:      "mdb-" + string(rune('a'+j)),
+				Namespace: "ns-" + string(rune('a'+i)),
+			})
+		}
+	}
+
+	start := make(chan struct{})
 	done := make(chan struct{})
 	for i := range workers {
 		go func(i int) {
 			defer func() { done <- struct{}{} }()
-			dependent := types.NamespacedName{Name: "mdb", Namespace: "ns"}
-			for range 100 {
-				watched := types.NamespacedName{Name: "secret", Namespace: "ns"}
+			<-start
+			for _, dependent := range expected[i*iterations : (i+1)*iterations] {
 				watcher.Watch(ctx, watched, dependent)
-				obj := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: watched.Name, Namespace: watched.Namespace}}
 				watcher.Create(ctx, event.CreateEvent{Object: obj}, queue)
 			}
 		}(i)
 	}
+	close(start)
 	for range workers {
 		<-done
 	}
 
-	assert.GreaterOrEqual(t, queue.Len(), 1)
+	assert.ElementsMatch(t, expected, watcher.watched[watched])
+	assert.Equal(t, len(expected), queue.Len())
 }
