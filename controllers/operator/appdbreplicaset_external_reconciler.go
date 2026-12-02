@@ -344,6 +344,11 @@ func (e *ReconcileExternalAppDBReplicaSet) fetchExternalAppDBRefObject(ctx conte
 			}
 			return nil, xerrors.Errorf("failed to fetch referenced MongoDBMultiCluster %s: %w", objectKey, err)
 		}
+		mapping, err := ReadMultiReplicaSetClusterMapping(ctx, e.client, mdbm)
+		if err != nil {
+			return nil, xerrors.Errorf("failed to read the cluster mapping of the referenced MongoDBMultiCluster %s: %w", objectKey, err)
+		}
+		mdbm.Spec.Mapping = mapping
 
 		clusterList := make([]appDBClusterItem, 0, len(mdbm.Spec.ClusterSpecList))
 		for _, clusterSpec := range mdbm.Spec.ClusterSpecList {

@@ -2423,6 +2423,9 @@ func TestManagedAppDBCABundleHashMultiCluster(t *testing.T) {
 	assert.Equal(t, path.Join(util.ConfigMapVolumeCAMountPath, "bundle-hash"), caFilePath,
 		"the AppDB must read the bundle through its hash-keyed file so a rotation takes effect")
 
+	// The internal AppDB state shares the <name>-state ConfigMap name with the referenced MongoDBMultiCluster.
+	require.NoError(t, central.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: manager.Spec.AppDB.Name() + "-state", Namespace: manager.Namespace}}))
+
 	externalDB := validExternalAppDBMongoDBMultiClusterWithTLS(false, "")
 	externalDB.Name = manager.Spec.AppDB.Name()
 	externalDB.Namespace = manager.Namespace

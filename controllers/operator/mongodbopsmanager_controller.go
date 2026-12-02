@@ -2841,6 +2841,11 @@ func (r *OpsManagerReconciler) getMongoDbForS3Config(ctx context.Context, opsMan
 				}
 				return nil, workflow.Failed(xerrors.New(err.Error()))
 			}
+			mapping, err := ReadMultiReplicaSetClusterMapping(ctx, r.client, mongodbMulti)
+			if err != nil {
+				return nil, workflow.Failed(err)
+			}
+			mongodbMulti.Spec.Mapping = mapping
 			return mongodbMulti, workflow.OK()
 		}
 

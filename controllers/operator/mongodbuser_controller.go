@@ -175,8 +175,16 @@ func (r *MongoDBUserReconciler) getMongoDBConnectionBuilder(ctx context.Context,
 
 	// Try the multi-cluster next
 	mdbm := &mdbmulti.MongoDBMultiCluster{}
-	err := r.client.Get(ctx, name, mdbm)
-	return mdbm, err
+	if err := r.client.Get(ctx, name, mdbm); err != nil {
+		return mdbm, err
+	}
+	// The hostnames contain the cluster indexes, which are kept in the deployment state of the resource.
+	mapping, err := ReadMultiReplicaSetClusterMapping(ctx, r.client, mdbm)
+	if err != nil {
+		return nil, err
+	}
+	mdbm.Spec.Mapping = mapping
+	return mdbm, nil
 }
 
 func (r *MongoDBUserReconciler) getShardedClusterHostnames(ctx context.Context, mdb *mdbv1.MongoDB) ([]string, error) {
