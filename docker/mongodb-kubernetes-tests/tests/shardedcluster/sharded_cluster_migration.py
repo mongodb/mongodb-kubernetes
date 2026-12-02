@@ -34,9 +34,9 @@ skip_unless_non_static = pytest.mark.skipif(
     get_default_architecture() != "non-static",
     reason="Runs only where the variant default architecture is non-static",
 )
-skip_unless_static = pytest.mark.skipif(
-    get_default_architecture() != "static",
-    reason="Runs only where the variant default architecture is static",
+skip_unless_static_ga = pytest.mark.skipif(
+    get_default_architecture() != "static-ga",
+    reason="Runs only where the variant default architecture is static-ga",
 )
 
 
@@ -176,10 +176,10 @@ class TestShardedClusterMigrationNonStaticToStatic:
         assert_migration_data_exists(_tester(non_static_to_static_mdb))
 
 
-@skip_unless_static
+@skip_unless_static_ga
 @pytest.mark.e2e_sharded_cluster_migration
 class TestShardedClusterMigrationStaticToStaticGA:
-    """Legacy static to static-ga, the pair the static variant default never selects."""
+    """Legacy static source to static-ga target, with the source annotation set to static."""
 
     def test_create_cluster(self, static_to_static_ga_mdb: MongoDB):
         static_to_static_ga_mdb.update()
