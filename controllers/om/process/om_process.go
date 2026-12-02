@@ -28,7 +28,7 @@ func CreateMongodProcessesFromMongoDB(mongoDBImage string, forceEnterprise bool,
 }
 
 // CreateMongodProcessesWithLimitMulti creates the process array for automationConfig based on MultiCluster CR spec
-func CreateMongodProcessesWithLimitMulti(mongoDBImage string, forceEnterprise bool, mrs mdbmultiv1.MongoDBMultiCluster, clusterSpecList mdbv1.ClusterSpecList, certFileName string, defaultArchitecture architectures.DefaultArchitecture, useLegacyNames bool) ([]om.Process, error) {
+func CreateMongodProcessesWithLimitMulti(mongoDBImage string, forceEnterprise bool, mrs mdbmultiv1.MongoDBMultiCluster, clusterSpecList mdbv1.ClusterSpecList, fcv string, certFileName string, defaultArchitecture architectures.DefaultArchitecture, useLegacyNames bool) ([]om.Process, error) {
 	hostnames := make([]string, 0)
 	clusterNums := make([]int, 0)
 	podNum := make([]int, 0)
@@ -48,7 +48,7 @@ func CreateMongodProcessesWithLimitMulti(mongoDBImage string, forceEnterprise bo
 		if !useLegacyNames {
 			name = PodNameToProcessName(name, mrs.Namespace)
 		}
-		processes[idx] = om.NewMongodProcess(name, hostnames[idx], mongoDBImage, forceEnterprise, mrs.Spec.GetAdditionalMongodConfig(), &mrs.Spec, certFileName, mrs.Annotations, mrs.CalculateFeatureCompatibilityVersion(), defaultArchitecture)
+		processes[idx] = om.NewMongodProcess(name, hostnames[idx], mongoDBImage, forceEnterprise, mrs.Spec.GetAdditionalMongodConfig(), &mrs.Spec, certFileName, mrs.Annotations, fcv, defaultArchitecture)
 	}
 
 	return processes, nil

@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -205,10 +206,11 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		log.Warnf("Reconciling with degraded clusters; the following will be skipped this cycle: %+v (automated failover disabled)", failedClusterNames)
 	}
 
-	lastSpec, err := mrs.ReadLastAchievedSpec()
+	reconcileState, err := initializeMultiReplicaSetStateStore(ctx, r.client, &mrs, false, log)
 	if err != nil {
-		return r.updateStatus(ctx, &mrs, workflow.Failed(err), log)
+		return r.updateStatus(ctx, &mrs, workflow.Failed(xerrors.Errorf("Failed to initialize the deployment state: %w", err)), log)
 	}
+	lastSpec := reconcileState.deployment.LastAchievedSpec
 
 	if mrs.IsRoleAppDB() {
 		ownershipStatus := r.ensureAppDBStatefulSetOwnershipAll(ctx, &mrs, lastSpec, log)
@@ -285,8 +287,8 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 	// See CLOUDP-189433 and CLOUDP-229222 for more details.
 	if !adoptingManagedTLS && !managedCABundleChange && recovery.ShouldTriggerRecovery(mrs.Status.Phase != mdbstatus.PhaseRunning, mrs.Status.LastTransition) {
 		log.Warnf("Triggering Automatic Recovery. The MongoDB resource %s/%s is in %s state since %s", mrs.Namespace, mrs.Name, mrs.Status.Phase, mrs.Status.LastTransition)
-		automationConfigError := r.updateOmDeploymentRs(ctx, conn, &mrs, lastSpec, agentCertPath, tlsCertPath, internalClusterCertPath, true, true, false, log)
-		reconcileStatus := r.reconcileMemberResources(ctx, &mrs, lastSpec, log, conn, projectConfig, agentCertHash, agentCertPath)
+		automationConfigError := r.updateOmDeploymentRs(ctx, conn, &mrs, reconcileState.deployment, agentCertPath, tlsCertPath, internalClusterCertPath, true, true, false, log)
+		reconcileStatus := r.reconcileMemberResources(ctx, &mrs, lastSpec, reconcileState.deployment.LastConfiguredRoles, log, conn, projectConfig, agentCertHash, agentCertPath)
 		if !reconcileStatus.IsOK() {
 			log.Errorf("Recovery failed because of reconcile errors, %v", reconcileStatus)
 		}
@@ -300,13 +302,13 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		// goal state: they may be stuck on the managed files, and only this update, which names the legacy
 		// files again, gets them going. Like recovery, it waits the usual time and then writes anyway.
 		skipAgentWaits := rollingBackMigration && !waitForReadyState
-		if err := r.updateOmDeploymentRs(ctx, conn, &mrs, lastSpec, agentCertPath, tlsCertPath, internalClusterCertPath, false, waitForReadyState, skipAgentWaits, log); err != nil {
+		if err := r.updateOmDeploymentRs(ctx, conn, &mrs, reconcileState.deployment, agentCertPath, tlsCertPath, internalClusterCertPath, false, waitForReadyState, skipAgentWaits, log); err != nil {
 			return workflow.Failed(err)
 		}
 		return workflow.OK()
 	}
 	reconcileStatefulSets := func() workflow.Status {
-		st := r.reconcileMemberResources(ctx, &mrs, lastSpec, log, conn, projectConfig, agentCertHash, agentCertPath)
+		st := r.reconcileMemberResources(ctx, &mrs, lastSpec, reconcileState.deployment.LastConfiguredRoles, log, conn, projectConfig, agentCertHash, agentCertPath)
 		if !st.IsOK() {
 			r.logAgentErrors(ctx, &mrs, conn, log)
 		}
@@ -326,18 +328,20 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		return r.updateStatus(ctx, &mrs, workflow.Failed(err), log)
 	}
 
-	mrs.Status.FeatureCompatibilityVersion = mrs.CalculateFeatureCompatibilityVersion()
-	if err := r.saveLastAchievedSpec(ctx, mrs, lastSpec, finalMemberIds); err != nil {
-		return r.updateStatus(ctx, &mrs, workflow.Failed(xerrors.Errorf("Failed to set annotation: %w", err)), log)
-	}
-
-	desiredSpecList := mrs.GetDesiredSpecList()
-	actualSpecList, err := mrs.GetClusterSpecItems(lastSpec)
+	// The list is computed once, before the state is saved: the state then holds the next scaling step,
+	// but the resource is ready only if this reconcile reached the desired list.
+	achievedSpecList, err := mrs.GetClusterSpecItems(lastSpec)
 	if err != nil {
 		return r.updateStatus(ctx, &mrs, workflow.Failed(err), log)
 	}
 
-	needToRequeue := !clusterSpecListsEqual(actualSpecList, desiredSpecList)
+	mrs.Status.FeatureCompatibilityVersion = mrs.CalculateFeatureCompatibilityVersion(reconcileState.deployment.LastAppliedFCV)
+	if err := r.saveLastAchievedSpec(ctx, mrs, reconcileState, achievedSpecList, finalMemberIds, log); err != nil {
+		return r.updateStatus(ctx, &mrs, workflow.Failed(xerrors.Errorf("Failed to save the deployment state: %w", err)), log)
+	}
+
+	desiredSpecList := mrs.GetDesiredSpecList()
+	needToRequeue := !clusterSpecListsEqual(achievedSpecList, desiredSpecList)
 	if needToRequeue {
 		return r.updateStatus(ctx, &mrs, workflow.Pending("MongoDBMultiCluster deployment is not yet ready, requeuing reconciliation."), log)
 	}
@@ -627,7 +631,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) firstStatefulSet(ctx context.Context, 
 // reconcileMemberResources handles the synchronization of kubernetes resources, which can be statefulsets, services etc.
 // All the resources required in the k8s cluster (as opposed to the automation config) for creating the replicaset
 // should be reconciled in this method.
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileMemberResources(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string) workflow.Status {
+func (r *ReconcileMongoDbMultiReplicaSet) reconcileMemberResources(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, previousRoles []string, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string) workflow.Status {
 	err := r.reconcileServices(ctx, log, mrs, lastAchieved)
 	if err != nil {
 		return workflow.Failed(err)
@@ -645,11 +649,6 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileMemberResources(ctx context.C
 		if err != nil {
 			return workflow.Failed(err)
 		}
-	}
-
-	previousRoles, err := getPreviousRolesFromAnnotation(*mrs)
-	if err != nil {
-		return workflow.Failed(err)
 	}
 
 	// Ensure custom roles are created in OM
@@ -943,15 +942,13 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 	// is configured in the CR. Configured subjects must match the subject of legacy certificates to make sure mongod membership
 	// identification works as expected. If the condition is not met, an error is returned with expected subject values.
 	// The certificates are read from the  central cluster, where the user created them.
-	if lastSpec, err := mrs.ReadLastAchievedSpec(); err != nil {
-		return workflow.Failed(err)
-	} else if lastSpec != nil && mdb.IsMigratingToManagedCertificate(lastSpec.GetSecurity(), mrs.GetSecurity()) {
-		if status := certs.VerifyMigrationSubjects(ctx, r.client, mrs, lastSpec.GetSecurity(), mrs.Name, log); !status.IsOK() {
+	if lastAchieved != nil && mdb.IsMigratingToManagedCertificate(lastAchieved.GetSecurity(), mrs.GetSecurity()) {
+		if status := certs.VerifyMigrationSubjects(ctx, r.client, mrs, lastAchieved.GetSecurity(), mrs.Name, log); !status.IsOK() {
 			return status
 		}
 		// Refuse a migration that would leave the CA the deployment trusts today out of the trust
 		// bundle, which would make its members reject each other while they restart.
-		if status := certs.VerifyMigrationTrustsLegacyCA(ctx, r.client, mrs, lastSpec.GetSecurity(), []string{mrs.Name}, log); !status.IsOK() {
+		if status := certs.VerifyMigrationTrustsLegacyCA(ctx, r.client, mrs, lastAchieved.GetSecurity(), []string{mrs.Name}, log); !status.IsOK() {
 			return status
 		}
 	}
@@ -993,12 +990,8 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 
 		// When migrating to managed certificates from legacy TLS management, keep the legacy certificate files in the new -pem secrets,
 		// so the restarted pods still have the files the automation config (old) names until it is updated.
-		lastSpec, err := mrs.ReadLastAchievedSpec()
-		if err != nil {
-			return workflow.Failed(err)
-		}
-		if lastSpec != nil && mdb.IsMigratingToManagedCertificate(lastSpec.GetSecurity(), mrs.GetSecurity()) {
-			if err := certs.SeedManagedPEMSecretsFromLegacy(ctx, secretMemberClient, mrs.Namespace, mrs.Name, mrs.Name, lastSpec.GetSecurity(), mrs.GetSecurity(), log); err != nil {
+		if lastAchieved != nil && mdb.IsMigratingToManagedCertificate(lastAchieved.GetSecurity(), mrs.GetSecurity()) {
+			if err := certs.SeedManagedPEMSecretsFromLegacy(ctx, secretMemberClient, mrs.Namespace, mrs.Name, mrs.Name, lastAchieved.GetSecurity(), mrs.GetSecurity(), log); err != nil {
 				return workflow.Failed(err)
 			}
 		}
@@ -1212,15 +1205,234 @@ func getMembersForClusterSpecItemThisReconciliation(mrs *mdbmultiv1.MongoDBMulti
 	return -1, xerrors.Errorf("did not find %s in cluster spec list", item.ClusterName)
 }
 
-// saveLastAchievedSpec updates the MongoDBMultiCluster resource with the spec that was just achieved.
-func (r *ReconcileMongoDbMultiReplicaSet) saveLastAchievedSpec(ctx context.Context, mrs mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, rsMemberIds map[string]map[string]int) error {
-	clusterSpecs, err := mrs.GetClusterSpecItems(lastAchieved)
+// MultiReplicaSetDeploymentState is the operator-owned state of a MongoDBMultiCluster, kept in the <name>-state ConfigMap.
+type MultiReplicaSetDeploymentState struct {
+	CommonDeploymentState   `json:",inline"`
+	LastAchievedSpec        *mdbmultiv1.MongoDBMultiSpec `json:"lastAchievedSpec"`
+	LastAchievedRsMemberIds map[string]int               `json:"lastAchievedRsMemberIds"` // processName -> member id, of this replica set only
+	LastConfiguredRoles     []string                     `json:"lastConfiguredRoles"`
+	LastAppliedFCV          string                       `json:"lastAppliedFCV,omitempty"`
+}
+
+func NewMultiReplicaSetDeploymentState() *MultiReplicaSetDeploymentState {
+	return &MultiReplicaSetDeploymentState{
+		CommonDeploymentState:   CommonDeploymentState{ClusterMapping: map[string]int{}},
+		LastAchievedRsMemberIds: map[string]int{},
+		LastConfiguredRoles:     []string{},
+	}
+}
+
+// multiReplicaSetReconcileState is the deployment state of a single reconcile execution.
+// The reconciler is shared between concurrent reconciles, so it cannot hold it.
+type multiReplicaSetReconcileState struct {
+	store      *StateStore[MultiReplicaSetDeploymentState]
+	deployment *MultiReplicaSetDeploymentState
+}
+
+// initializeMultiReplicaSetStateStore reads the deployment state, migrating it from the legacy annotations when the
+// state ConfigMap is missing (a fresh deployment migrates to an empty state), and hydrates mrs.Spec.Mapping.
+// Cluster indexes are assigned and persisted up front, as they name resources created before the reconcile succeeds.
+// A read-only initialization never writes, deletion uses it as writing in a terminating namespace fails.
+func initializeMultiReplicaSetStateStore(ctx context.Context, c kubernetesClient.Client, mrs *mdbmultiv1.MongoDBMultiCluster, readOnly bool, log *zap.SugaredLogger) (*multiReplicaSetReconcileState, error) {
+	store := NewStateStore[MultiReplicaSetDeploymentState](mrs, kube.BaseOwnerReference(mrs), c)
+	state, needsWrite, err := loadMultiReplicaSetDeploymentState(ctx, c, store, mrs, log)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
+	clusterMapping := multicluster.AssignIndexesForMemberClusterNames(state.ClusterMapping, memberClusterNamesForIndexes(mrs, state.LastAchievedSpec))
+	if len(clusterMapping) != len(state.ClusterMapping) {
+		needsWrite = true
+	}
+	state.ClusterMapping = clusterMapping
+
+	if needsWrite && !readOnly {
+		if err := store.WriteState(ctx, state, log); err != nil {
+			return nil, err
+		}
+	}
+
+	mrs.Spec.Mapping = state.ClusterMapping
+	return &multiReplicaSetReconcileState{store: store, deployment: state}, nil
+}
+
+// ReadMultiReplicaSetClusterMapping returns the cluster index mapping of a MongoDBMultiCluster for readers that
+// derive hostnames from it. It reads the state ConfigMap, falls back to the legacy annotation, and never writes.
+func ReadMultiReplicaSetClusterMapping(ctx context.Context, c kubernetesClient.Client, mrs *mdbmultiv1.MongoDBMultiCluster) (map[string]int, error) {
+	store := NewStateStore[MultiReplicaSetDeploymentState](mrs, kube.BaseOwnerReference(mrs), c)
+	state, _, err := loadMultiReplicaSetDeploymentState(ctx, c, store, mrs, zap.S())
+	if err != nil {
+		return nil, err
+	}
+	return state.ClusterMapping, nil
+}
+
+// memberClusterNamesForIndexes returns, in desired-spec order, the clusters that need an index.
+func memberClusterNamesForIndexes(mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec) []string {
+	names := make([]string, 0)
+	for _, item := range mrs.GetDesiredSpecList() {
+		names = append(names, item.ClusterName)
+	}
+	for _, item := range mrs.Spec.ClusterSpecList {
+		names = append(names, item.ClusterName)
+	}
+	if lastAchieved != nil {
+		for _, item := range lastAchieved.GetClusterSpecList() {
+			names = append(names, item.ClusterName)
+		}
+	}
+	return names
+}
+
+// loadMultiReplicaSetDeploymentState returns the persisted state without writing it. needsWrite is true when
+// the returned state differs from what the ConfigMap holds.
+func loadMultiReplicaSetDeploymentState(ctx context.Context, c kubernetesClient.Client, store *StateStore[MultiReplicaSetDeploymentState], mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger) (*MultiReplicaSetDeploymentState, bool, error) {
+	if err := verifyMultiReplicaSetStateOwner(ctx, c, mrs); err != nil {
+		return nil, false, err
+	}
+
+	state, err := store.ReadState(ctx)
+	if err != nil {
+		if !apiErrors.IsNotFound(err) {
+			return nil, false, err
+		}
+		// A fresh deployment, the first reconcile after an operator upgrade and a deleted state ConfigMap look the same:
+		// the state is rebuilt from the legacy annotations, which are kept up to date for downgrade.
+		log.Infof("Migrating deployment state from annotations to the configmap based deployment state")
+		migrated, err := migrateToNewDeploymentState(mrs)
+		return migrated, true, err
+	}
+	if state.ClusterMapping == nil {
+		state.ClusterMapping = map[string]int{}
+	}
+	if state.LastAchievedRsMemberIds == nil {
+		state.LastAchievedRsMemberIds = map[string]int{}
+	}
+
+	adopted, err := adoptAnnotationStateIfNewer(mrs, state)
+	if err != nil {
+		return nil, false, err
+	}
+	return state, adopted, nil
+}
+
+// verifyMultiReplicaSetStateOwner fails when a <name>-state ConfigMap exists but belongs to another kind
+// (a MongoDB resource with the same name uses the same ConfigMap name).
+func verifyMultiReplicaSetStateOwner(ctx context.Context, c kubernetesClient.Client, mrs *mdbmultiv1.MongoDBMultiCluster) error {
+	cmName := fmt.Sprintf("%s-state", mrs.Name)
+	cm, err := c.GetConfigMap(ctx, kube.ObjectKey(mrs.Namespace, cmName))
+	if err != nil {
+		if apiErrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if expected := mrs.GetOwnerLabels()[mdbmultiv1.LabelResourceOwner]; cm.Labels[mdbmultiv1.LabelResourceOwner] != expected {
+		return xerrors.Errorf("ConfigMap %s/%s already exists and is not owned by the MongoDBMultiCluster %s (expected label %s=%s)", mrs.Namespace, cmName, mrs.Name, mdbmultiv1.LabelResourceOwner, expected)
+	}
+	return nil
+}
+
+// migrateToNewDeploymentState builds the state from the legacy annotations and the status.
+func migrateToNewDeploymentState(mrs *mdbmultiv1.MongoDBMultiCluster) (*MultiReplicaSetDeploymentState, error) {
+	state := NewMultiReplicaSetDeploymentState()
+
+	lastAchievedSpec, err := mrs.ReadLastAchievedSpec()
+	if err != nil {
+		return nil, err
+	}
+	state.LastAchievedSpec = lastAchievedSpec
+
+	if mappingStr, ok := mrs.Annotations[mdbmultiv1.LastClusterNumMapping]; ok {
+		if err := json.Unmarshal([]byte(mappingStr), &state.ClusterMapping); err != nil {
+			return nil, xerrors.Errorf("failed to read the %s annotation: %w", mdbmultiv1.LastClusterNumMapping, err)
+		}
+		if state.ClusterMapping == nil {
+			state.ClusterMapping = map[string]int{}
+		}
+	}
+
+	memberIds, err := getReplicaSetProcessIdsFromAnnotation(*mrs)
+	if err != nil {
+		return nil, err
+	}
+	if memberIds != nil {
+		state.LastAchievedRsMemberIds = memberIds
+	}
+
+	roles, err := getPreviousRolesFromAnnotation(*mrs)
+	if err != nil {
+		return nil, err
+	}
+	if roles != nil {
+		state.LastConfiguredRoles = roles
+	}
+
+	state.LastAppliedFCV = mrs.Status.FeatureCompatibilityVersion
+	return state, nil
+}
+
+// adoptAnnotationStateIfNewer handles an older operator that advanced the legacy annotations after a downgrade,
+// leaving the state ConfigMap stale. As the annotations are written before the ConfigMap, a lastAchievedSpec annotation
+// that differs from the state can only come from someone else, so the state is rebuilt from the annotations.
+// An absent annotation means the ConfigMap is trusted.
+func adoptAnnotationStateIfNewer(mrs *mdbmultiv1.MongoDBMultiCluster, state *MultiReplicaSetDeploymentState) (bool, error) {
+	annotationSpec, err := mrs.ReadLastAchievedSpec()
+	if err != nil {
+		return false, err
+	}
+	if annotationSpec == nil {
+		return false, nil
+	}
+
+	// Compared after a round trip through the type, to ignore serialization differences (nil vs empty, field order).
+	annotationSpecBytes, err := json.Marshal(annotationSpec)
+	if err != nil {
+		return false, err
+	}
+	stateSpecBytes, err := json.Marshal(state.LastAchievedSpec)
+	if err != nil {
+		return false, err
+	}
+	if bytes.Equal(annotationSpecBytes, stateSpecBytes) {
+		return false, nil
+	}
+
+	migrated, err := migrateToNewDeploymentState(mrs)
+	if err != nil {
+		return false, err
+	}
+
+	// Annotation entries win. An entry only in the ConfigMap (reserved by a reconcile that did not succeed) is kept
+	// unless the annotation mapping already uses its index.
+	mergedMapping := maps.Clone(migrated.ClusterMapping)
+	usedIndexes := map[int]bool{}
+	for _, index := range mergedMapping {
+		usedIndexes[index] = true
+	}
+	for clusterName, index := range state.ClusterMapping {
+		if _, ok := mergedMapping[clusterName]; !ok && !usedIndexes[index] {
+			mergedMapping[clusterName] = index
+			usedIndexes[index] = true
+		}
+	}
+
+	state.LastAchievedSpec = migrated.LastAchievedSpec
+	state.ClusterMapping = mergedMapping
+	state.LastAchievedRsMemberIds = migrated.LastAchievedRsMemberIds
+	state.LastConfiguredRoles = migrated.LastConfiguredRoles
+	if state.LastAppliedFCV == "" {
+		state.LastAppliedFCV = migrated.LastAppliedFCV
+	}
+	return true, nil
+}
+
+// saveLastAchievedSpec persists the state this reconcile achieved. The legacy annotations are written first
+// and kept for downgrade: if the state ConfigMap write fails, the annotations are ahead and the next
+// reconcile adopts them (see adoptAnnotationStateIfNewer).
+func (r *ReconcileMongoDbMultiReplicaSet) saveLastAchievedSpec(ctx context.Context, mrs mdbmultiv1.MongoDBMultiCluster, reconcileState *multiReplicaSetReconcileState, achievedSpecList mdb.ClusterSpecList, rsMemberIds map[string]map[string]int, log *zap.SugaredLogger) error {
 	lastAchievedSpec := mrs.Spec
-	lastAchievedSpec.ClusterSpecList = clusterSpecs
+	lastAchievedSpec.ClusterSpecList = achievedSpecList
 	achievedSpecBytes, err := json.Marshal(lastAchievedSpec)
 	if err != nil {
 		return err
@@ -1254,21 +1466,34 @@ func (r *ReconcileMongoDbMultiReplicaSet) saveLastAchievedSpec(ctx context.Conte
 	}
 
 	// Set annotation and state for previously configured roles
-	roleAnnotation, _, err := r.getRoleAnnotation(ctx, mrs.Spec.DbCommonSpec, r.enableClusterMongoDBRoles, kube.ObjectKeyFromApiObject(&mrs))
+	roleAnnotation, roles, err := r.getRoleAnnotation(ctx, mrs.Spec.DbCommonSpec, r.enableClusterMongoDBRoles, kube.ObjectKeyFromApiObject(&mrs))
 	if err != nil {
 		return err
 	}
 	maps.Copy(annotationsToAdd, roleAnnotation)
 
-	return annotations.SetAnnotations(ctx, &mrs, annotationsToAdd, r.client)
+	if err := annotations.SetAnnotations(ctx, &mrs, annotationsToAdd, r.client); err != nil {
+		return err
+	}
+
+	state := reconcileState.deployment
+	state.LastAchievedSpec = &lastAchievedSpec
+	state.ClusterMapping = mrs.Spec.Mapping
+	state.LastAchievedRsMemberIds = rsMemberIds[mrs.Name]
+	if state.LastAchievedRsMemberIds == nil {
+		state.LastAchievedRsMemberIds = map[string]int{}
+	}
+	state.LastConfiguredRoles = roles
+	state.LastAppliedFCV = mrs.Status.FeatureCompatibilityVersion
+	return reconcileState.store.WriteState(ctx, state, log)
 }
 
 // updateOmDeploymentRs performs OM registration operation for the replicaset. So the changes will be finally propagated
 // to automation agents in containers
-func (r *ReconcileMongoDbMultiReplicaSet) updateOmDeploymentRs(ctx context.Context, conn om.Connection, mrs *mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, agentCertPath, tlsCertPath, internalClusterCertPath string, isRecovering bool, waitForReadyState bool, skipAgentWaits bool, log *zap.SugaredLogger) error {
+func (r *ReconcileMongoDbMultiReplicaSet) updateOmDeploymentRs(ctx context.Context, conn om.Connection, mrs *mdbmultiv1.MongoDBMultiCluster, state *MultiReplicaSetDeploymentState, agentCertPath, tlsCertPath, internalClusterCertPath string, isRecovering bool, waitForReadyState bool, skipAgentWaits bool, log *zap.SugaredLogger) error {
 	reachableHostnames := make([]string, 0)
 
-	clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
+	clusterSpecList, err := mrs.GetClusterSpecItems(state.LastAchievedSpec)
 	if err != nil {
 		return err
 	}
@@ -1305,17 +1530,14 @@ func (r *ReconcileMongoDbMultiReplicaSet) updateOmDeploymentRs(ctx context.Conte
 
 	processIds := getReplicaSetProcessIdsFromReplicaSets(mrs.GetName(), existingDeployment)
 
-	// If there is no replicaset configuration saved in OM, it might be a new project, so we check the ids saved in annotation
+	// If there is no replicaset configuration saved in OM, it might be a new project, so we check the ids saved in the deployment state
 	// A project migration can happen if .spec.opsManager.configMapRef is changed, or the original configMap has been modified.
 	if len(processIds) == 0 {
-		processIds, err = getReplicaSetProcessIdsFromAnnotation(*mrs)
-		if err != nil {
-			return xerrors.Errorf("failed to get member ids from annotation: %w", err)
-		}
+		processIds = maps.Clone(state.LastAchievedRsMemberIds)
 	}
 	log.Debugf("Existing process Ids: %+v", processIds)
 
-	processes, err := process.CreateMongodProcessesWithLimitMulti(r.imageUrls[util.MongodbImageEnv], r.forceEnterprise, *mrs, clusterSpecList, tlsCertPath, r.defaultArchitecture, true)
+	processes, err := process.CreateMongodProcessesWithLimitMulti(r.imageUrls[util.MongodbImageEnv], r.forceEnterprise, *mrs, clusterSpecList, mrs.CalculateFeatureCompatibilityVersion(state.LastAppliedFCV), tlsCertPath, r.defaultArchitecture, true)
 	if err != nil && !isRecovering {
 		return err
 	}
@@ -1338,7 +1560,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) updateOmDeploymentRs(ctx context.Conte
 		return xerrors.Errorf("failed to enable Authentication for MongoDB Multi Replicaset")
 	}
 
-	lastMongodbConfig := mrs.GetLastAdditionalMongodConfig(lastAchieved)
+	lastMongodbConfig := mrs.GetLastAdditionalMongodConfig(state.LastAchievedSpec)
 
 	err = conn.ReadUpdateDeployment(ctx,
 		func(d om.Deployment) error {
@@ -1858,7 +2080,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) OnDelete(ctx context.Context, obj runt
 }
 
 // cleanOpsManagerState removes the project configuration (processes, auth settings etc.) from the corresponding OM project.
-func (r *ReconcileMongoDbMultiReplicaSet) cleanOpsManagerState(ctx context.Context, mrs mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger) error {
+func (r *ReconcileMongoDbMultiReplicaSet) cleanOpsManagerState(ctx context.Context, mrs mdbmultiv1.MongoDBMultiCluster, lastAchieved *mdbmultiv1.MongoDBMultiSpec, log *zap.SugaredLogger) error {
 	conn, err := connection.PrepareCleanupConnection(ctx, r.client, r.SecretClient, &mrs, r.omConnectionFactory, log)
 	if err != nil {
 		return err
@@ -1902,11 +2124,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) cleanOpsManagerState(ctx context.Conte
 	}
 
 	keepBackup := mrs.Spec.Backup != nil && !mrs.Spec.Backup.AutoTerminateOnDeletion
-	lastAchieved, err := mrs.ReadLastAchievedSpec()
-	var hostsToRemove []string
-	if err == nil {
-		hostsToRemove, err = mrs.GetMultiClusterAgentHostnames(lastAchieved)
-	}
+	hostsToRemove, err := mrs.GetMultiClusterAgentHostnames(lastAchieved)
 	if err != nil {
 		errs = errors.Join(errs, xerrors.Errorf("failed to get multi-cluster agent hostnames. Continuing with cleanup: %w", err))
 	}
@@ -2065,7 +2283,14 @@ func (r *ReconcileMongoDbMultiReplicaSet) deleteManagedResources(ctx context.Con
 	// AppDB-role CR deletion is a reverse-migration handover, not a deprovision:
 	// the project and member-cluster resources are handed back to Ops Manager.
 	if !mrs.IsRoleAppDB() {
-		if err := r.cleanOpsManagerState(ctx, mrs, log); err != nil {
+		// Read-only: creating the state ConfigMap in a terminating namespace fails and would keep the finalizer.
+		reconcileState, err := initializeMultiReplicaSetStateStore(ctx, r.client, &mrs, true, log)
+		if err != nil {
+			return errors.Join(errs, xerrors.Errorf("failed to read the deployment state: %w", err))
+		}
+		lastAchieved := reconcileState.deployment.LastAchievedSpec
+
+		if err := r.cleanOpsManagerState(ctx, mrs, lastAchieved, log); err != nil {
 			errs = errors.Join(errs, err)
 		}
 
@@ -2073,11 +2298,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) deleteManagedResources(ctx context.Con
 			errs = errors.Join(errs, err)
 		}
 
-		lastAchieved, err := mrs.ReadLastAchievedSpec()
-		var clusterSpecList mdb.ClusterSpecList
-		if err == nil {
-			clusterSpecList, err = mrs.GetClusterSpecItems(lastAchieved)
-		}
+		clusterSpecList, err := mrs.GetClusterSpecItems(lastAchieved)
 		if err != nil {
 			errs = errors.Join(errs, err)
 		} else {

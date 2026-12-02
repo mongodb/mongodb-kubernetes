@@ -324,7 +324,7 @@ func (m *MongoDBMultiCluster) UpdateStatus(phase status.Phase, statusOptions ...
 	}
 
 	if phase == status.PhaseRunning {
-		m.Status.FeatureCompatibilityVersion = m.CalculateFeatureCompatibilityVersion()
+		m.Status.FeatureCompatibilityVersion = m.CalculateFeatureCompatibilityVersion(m.Status.FeatureCompatibilityVersion)
 	}
 }
 
@@ -672,15 +672,6 @@ func (m *MongoDBMultiCluster) ClusterNum(clusterName string) int {
 		return val
 	}
 
-	// next check if the clusterName is present in the annotations
-	if bytes, ok := m.Annotations[LastClusterNumMapping]; ok {
-		_ = json.Unmarshal([]byte(bytes), &m.Spec.Mapping)
-
-		if val, ok := m.Spec.Mapping[clusterName]; ok {
-			return val
-		}
-	}
-
 	index := getNextIndex(m.Spec.Mapping)
 	m.Spec.Mapping[clusterName] = index
 	return index
@@ -736,8 +727,8 @@ func (m *MongoDBMultiCluster) IsInChangeVersion(lastAchieved *MongoDBMultiSpec) 
 	return false
 }
 
-func (m *MongoDBMultiCluster) CalculateFeatureCompatibilityVersion() string {
-	return fcv.CalculateFeatureCompatibilityVersion(m.Spec.Version, m.Status.FeatureCompatibilityVersion, m.Spec.FeatureCompatibilityVersion)
+func (m *MongoDBMultiCluster) CalculateFeatureCompatibilityVersion(lastAppliedFCV string) string {
+	return fcv.CalculateFeatureCompatibilityVersion(m.Spec.Version, lastAppliedFCV, m.Spec.FeatureCompatibilityVersion)
 }
 
 func (m *MongoDBMultiCluster) IsReconciliationDisabled() bool {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 	"testing/synctest"
@@ -23,6 +24,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
@@ -36,6 +38,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/deployment"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/connection"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/connectionstring"
 	operatorConstruct "github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/create"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
@@ -46,6 +49,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/images"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
+	"github.com/mongodb/mongodb-kubernetes/pkg/kube/configmap"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/secret"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster/failedcluster"
@@ -105,6 +109,27 @@ func TestMultiReplicaSetHostnameConfigMapUsesStableClusterIndexes(t *testing.T) 
 		require.NoError(t, members[item.ClusterName].Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-hostname-override"), &cm))
 		for pod := range item.Members {
 			name := fmt.Sprintf("%s-%d-%d", mrs.Name, mrs.Spec.Mapping[item.ClusterName], pod)
+			assert.Equal(t, name+"-svc."+mrs.Namespace+".svc.cluster.local", cm.Data[name])
+		}
+	}
+}
+
+func TestMultiReplicaSetHostnameConfigMapUsesClusterIndexesFromState(t *testing.T) {
+	ctx := context.Background()
+	mapping := map[string]int{clusters[0]: 5, clusters[1]: 3, clusters[2]: 8}
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 2, 2, 2)
+	reconciler, c, members, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	writeMultiReplicaSetDeploymentState(ctx, t, c, mrs, &MultiReplicaSetDeploymentState{CommonDeploymentState: CommonDeploymentState{ClusterMapping: mapping}})
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	assert.Equal(t, mapping, readMultiReplicaSetDeploymentState(ctx, t, c, mrs).ClusterMapping)
+	for _, item := range mrs.Spec.ClusterSpecList {
+		cm := corev1.ConfigMap{}
+		require.NoError(t, members[item.ClusterName].Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-hostname-override"), &cm))
+		for pod := range item.Members {
+			name := fmt.Sprintf("%s-%d-%d", mrs.Name, mapping[item.ClusterName], pod)
 			assert.Equal(t, name+"-svc."+mrs.Namespace+".svc.cluster.local", cm.Data[name])
 		}
 	}
@@ -1355,6 +1380,12 @@ func TestSpecIsSavedAsAnnotation_WhenReconciliationIsSuccessful(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.True(t, areEqual)
+
+	state := readMultiReplicaSetDeploymentState(ctx, t, client, mrs)
+	require.NotNil(t, state.LastAchievedSpec)
+	areEqual, err = specsAreEqual(expected, *state.LastAchievedSpec)
+	assert.NoError(t, err)
+	assert.True(t, areEqual)
 }
 
 func TestMultiReplicaSetRace(t *testing.T) {
@@ -1604,8 +1635,9 @@ func TestScaling(t *testing.T) {
 
 		rsMemberIdsBytes, _ := json.Marshal(rsMemberIds)
 
-		// Assert that the member ids are saved in the annotation
+		// Assert that the member ids are saved in the annotation and in the state
 		assert.Equal(t, mrs.GetAnnotations()[util.LastAchievedRsMemberIds], string(rsMemberIdsBytes))
+		assert.Equal(t, rsMemberIds[mrs.GetName()], readMultiReplicaSetDeploymentState(ctx, t, client, mrs).LastAchievedRsMemberIds)
 
 		// Scaling up this cluster means we get non-sequential member Ids
 		mrs.Spec.ClusterSpecList[0].Members = 2
@@ -1630,6 +1662,7 @@ func TestScaling(t *testing.T) {
 		rsMemberIds[mrs.GetName()][fmt.Sprintf("%s-0-1", mrs.Name)] = 3
 		rsMemberIdsBytes, _ = json.Marshal(rsMemberIds)
 		assert.Equal(t, mrs.GetAnnotations()[util.LastAchievedRsMemberIds], string(rsMemberIdsBytes))
+		assert.Equal(t, rsMemberIds[mrs.GetName()], readMultiReplicaSetDeploymentState(ctx, t, client, mrs).LastAchievedRsMemberIds)
 
 		// We simulate a changing the project by recreating the omConnection. The resource will keep the annotation.
 		// This part would have failed before 1.2.0.
@@ -1764,7 +1797,7 @@ func TestClusterNumbering(t *testing.T) {
 		reconciler, client, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 		checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 
-		clusterNumMap := getClusterNumMapping(t, mrs)
+		clusterNumMap := getClusterNumMapping(ctx, t, client, mrs)
 		assertClusterpresent(t, clusterNumMap, mrs.Spec.ClusterSpecList, []int{0, 1, 2})
 	})
 
@@ -1775,7 +1808,7 @@ func TestClusterNumbering(t *testing.T) {
 		reconciler, client, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 		checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 
-		clusterNumMap := getClusterNumMapping(t, mrs)
+		clusterNumMap := getClusterNumMapping(ctx, t, client, mrs)
 		assertClusterpresent(t, clusterNumMap, mrs.Spec.ClusterSpecList, []int{0, 1})
 
 		// add cluster
@@ -1788,7 +1821,7 @@ func TestClusterNumbering(t *testing.T) {
 		assert.NoError(t, err)
 
 		checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
-		clusterNumMap = getClusterNumMapping(t, mrs)
+		clusterNumMap = getClusterNumMapping(ctx, t, client, mrs)
 
 		assert.Equal(t, 2, clusterNumMap[clusters[2]])
 	})
@@ -1803,7 +1836,7 @@ func TestClusterNumbering(t *testing.T) {
 		reconciler, client, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 		checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 
-		clusterNumMap := getClusterNumMapping(t, mrs)
+		clusterNumMap := getClusterNumMapping(ctx, t, client, mrs)
 		assertClusterpresent(t, clusterNumMap, mrs.Spec.ClusterSpecList, []int{0, 1, 2})
 		clusterOneIndex := clusterNumMap[clusters[1]]
 
@@ -1834,17 +1867,19 @@ func TestClusterNumbering(t *testing.T) {
 
 		checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, client, false)
 		// assert the index corresponsing to cluster 1 is still 1
-		clusterNumMap = getClusterNumMapping(t, mrs)
+		clusterNumMap = getClusterNumMapping(ctx, t, client, mrs)
 		assert.Equal(t, clusterOneIndex, clusterNumMap[clusters[1]])
 	})
 }
 
-func getClusterNumMapping(t *testing.T, m *mdbmulti.MongoDBMultiCluster) map[string]int {
+// getClusterNumMapping returns the cluster mapping after checking that the state ConfigMap and the legacy annotation agree.
+func getClusterNumMapping(ctx context.Context, t *testing.T, c client.Client, m *mdbmulti.MongoDBMultiCluster) map[string]int {
 	clusterMapping := make(map[string]int)
 	bytes := m.Annotations[mdbmulti.LastClusterNumMapping]
 	err := json.Unmarshal([]byte(bytes), &clusterMapping)
 	assert.NoError(t, err)
 
+	assert.Equal(t, clusterMapping, readMultiReplicaSetDeploymentState(ctx, t, c, m).ClusterMapping)
 	return clusterMapping
 }
 
@@ -2019,7 +2054,9 @@ func TestMultiClusterFailover(t *testing.T) {
 	clusterSpecBytes, err := json.Marshal(failedClusters)
 	assert.NoError(t, err)
 
+	// Replacing the annotations drops the legacy state, so the state ConfigMap is dropped too and the failover starts from scratch.
 	mrs.SetAnnotations(map[string]string{failedcluster.FailedClusterAnnotation: string(clusterSpecBytes)})
+	require.NoError(t, client.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: mrs.Name + "-state", Namespace: mrs.Namespace}}))
 
 	err = client.Update(ctx, mrs)
 	assert.NoError(t, err)
@@ -2121,8 +2158,9 @@ func TestRoleAnnotationIsSet(t *testing.T) {
 
 	roleString, _ := json.Marshal([]string{"embedded-role@admin"})
 
-	// Assert that the member ids are saved in the annotation
+	// Assert that the roles are saved in the annotation and in the state
 	assert.Equal(t, mrs.GetAnnotations()[util.LastConfiguredRoles], string(roleString))
+	assert.Equal(t, []string{"embedded-role@admin"}, readMultiReplicaSetDeploymentState(ctx, t, client, mrs).LastConfiguredRoles)
 
 	roles := omConnectionFactory.GetConnection().(*om.MockedOmConnection).GetRoles()
 	assert.Len(t, roles, 1)
@@ -2135,6 +2173,7 @@ func TestRoleAnnotationIsSet(t *testing.T) {
 
 	// Assert that the roles annotation is updated and role is removed
 	assert.Equal(t, mrs.GetAnnotations()[util.LastConfiguredRoles], "[]")
+	assert.Empty(t, readMultiReplicaSetDeploymentState(ctx, t, client, mrs).LastConfiguredRoles)
 
 	roles = omConnectionFactory.GetConnection().(*om.MockedOmConnection).GetRoles()
 	assert.Len(t, roles, 0)
@@ -2166,7 +2205,19 @@ func lastAchievedFromAnnotation(t *testing.T, mrs *mdbmulti.MongoDBMultiCluster)
 	return lastAchieved
 }
 
+// hydrateMappingFromAnnotation sets the cluster mapping the way a reconcile does, from the legacy annotation kept in sync with the state ConfigMap.
+func hydrateMappingFromAnnotation(mrs *mdbmulti.MongoDBMultiCluster) {
+	if mappingStr, ok := mrs.Annotations[mdbmulti.LastClusterNumMapping]; ok {
+		mapping := map[string]int{}
+		if err := json.Unmarshal([]byte(mappingStr), &mapping); err != nil {
+			panic(err)
+		}
+		mrs.Spec.Mapping = mapping
+	}
+}
+
 func clusterSpecItemsFromAnnotation(mrs *mdbmulti.MongoDBMultiCluster) (mdb.ClusterSpecList, error) {
+	hydrateMappingFromAnnotation(mrs)
 	lastAchieved, err := mrs.ReadLastAchievedSpec()
 	if err != nil {
 		return nil, err
@@ -2741,6 +2792,561 @@ func TestEnsureAppDBRoleUser_Multi(t *testing.T) {
 // We are unable to use reflect.DeepEqual for this comparision as when deserialization happens,
 // some fields on spec2 are nil, while spec1 are empty collections. By converting both to bytes
 // we can ensure they are equivalent for our purposes.
+func newMultiReplicaSetStateStoreForTest(c client.Client, mrs *mdbmulti.MongoDBMultiCluster) *StateStore[MultiReplicaSetDeploymentState] {
+	return NewStateStore[MultiReplicaSetDeploymentState](mrs, nil, kubernetesClient.NewClient(c))
+}
+
+func readMultiReplicaSetDeploymentState(ctx context.Context, t *testing.T, c client.Client, mrs *mdbmulti.MongoDBMultiCluster) *MultiReplicaSetDeploymentState {
+	state, err := newMultiReplicaSetStateStoreForTest(c, mrs).ReadState(ctx)
+	require.NoError(t, err)
+	return state
+}
+
+func writeMultiReplicaSetDeploymentState(ctx context.Context, t *testing.T, c client.Client, mrs *mdbmulti.MongoDBMultiCluster, state *MultiReplicaSetDeploymentState) {
+	require.NoError(t, newMultiReplicaSetStateStoreForTest(c, mrs).WriteState(ctx, state, zap.S()))
+}
+
+func setMembers(mrs *mdbmulti.MongoDBMultiCluster, members ...int) {
+	for i, m := range members {
+		mrs.Spec.ClusterSpecList[i].Members = m
+	}
+}
+
+func membersOf(spec *mdbmulti.MongoDBMultiSpec) []int {
+	members := make([]int, 0)
+	for _, item := range spec.ClusterSpecList {
+		members = append(members, item.Members)
+	}
+	return members
+}
+
+// legacyStateAnnotations returns the annotations an operator without the state ConfigMap leaves on the resource.
+func legacyStateAnnotations(t *testing.T, mrs *mdbmulti.MongoDBMultiCluster, achievedMembers []int, mapping map[string]int, memberIds map[string]int, roles []string) map[string]string {
+	achieved := mrs.Spec
+	achieved.ClusterSpecList = slices.Clone(mrs.Spec.ClusterSpecList)
+	for i, m := range achievedMembers {
+		achieved.ClusterSpecList[i].Members = m
+	}
+	specBytes, err := json.Marshal(achieved)
+	require.NoError(t, err)
+	mappingBytes, err := json.Marshal(mapping)
+	require.NoError(t, err)
+	idsBytes, err := json.Marshal(map[string]map[string]int{mrs.Name: memberIds})
+	require.NoError(t, err)
+	rolesBytes, err := json.Marshal(roles)
+	require.NoError(t, err)
+	return map[string]string{
+		util.LastAchievedSpec:          string(specBytes),
+		mdbmulti.LastClusterNumMapping: string(mappingBytes),
+		util.LastAchievedRsMemberIds:   string(idsBytes),
+		util.LastConfiguredRoles:       string(rolesBytes),
+	}
+}
+
+func stateConfigMapExists(ctx context.Context, c client.Client, mrs *mdbmulti.MongoDBMultiCluster) bool {
+	cm := corev1.ConfigMap{}
+	err := c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-state"), &cm)
+	return !apiErrors.IsNotFound(err)
+}
+
+func reconcileOnce(ctx context.Context, t *testing.T, reconciler reconcile.Reconciler, c client.Client, mrs *mdbmulti.MongoDBMultiCluster) reconcile.Result {
+	require.NoError(t, c.Update(ctx, mrs))
+	result, err := reconciler.Reconcile(ctx, requestFromObject(mrs))
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, kube.ObjectKeyFromApiObject(mrs), mrs))
+	return result
+}
+
+func TestMultiReplicaSetMigrateToNewDeploymentState(t *testing.T) {
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 1, 2, 3)
+	mapping := map[string]int{clusters[0]: 2, clusters[1]: 0, clusters[2]: 1}
+	ids := map[string]int{"temple-0-0": 4, "temple-1-0": 5}
+	mrs.Annotations = legacyStateAnnotations(t, mrs, []int{1, 2, 3}, mapping, ids, []string{"a@admin"})
+	mrs.Annotations["unrelated"] = "kept"
+	mrs.Status.FeatureCompatibilityVersion = "6.0"
+
+	state, err := migrateToNewDeploymentState(mrs)
+	require.NoError(t, err)
+
+	assert.Equal(t, mapping, state.ClusterMapping)
+	assert.Equal(t, ids, state.LastAchievedRsMemberIds)
+	assert.Equal(t, []string{"a@admin"}, state.LastConfiguredRoles)
+	assert.Equal(t, "6.0", state.LastAppliedFCV)
+	assert.Equal(t, []int{1, 2, 3}, membersOf(state.LastAchievedSpec))
+}
+
+func TestMultiReplicaSetMigrateToNewDeploymentState_FreshDeploymentIsEmpty(t *testing.T) {
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+
+	state, err := migrateToNewDeploymentState(mrs)
+	require.NoError(t, err)
+
+	assert.Nil(t, state.LastAchievedSpec)
+	assert.Empty(t, state.ClusterMapping)
+	assert.Empty(t, state.LastAchievedRsMemberIds)
+	assert.Empty(t, state.LastConfiguredRoles)
+	assert.Empty(t, state.LastAppliedFCV)
+}
+
+func TestMultiReplicaSetStateIsMigratedFromAnnotations(t *testing.T) {
+	ctx := context.Background()
+	role := mdb.MongoDBRole{Role: "embedded-role", Db: "admin", Roles: []mdb.InheritedRole{{Db: "admin", Role: "read"}}}
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).SetRoles([]mdb.MongoDBRole{role}).Build()
+	setMembers(mrs, 1, 1, 1)
+	mapping := map[string]int{clusters[0]: 2, clusters[1]: 0, clusters[2]: 1}
+	ids := map[string]int{"temple-2-0": 7, "temple-0-0": 8, "temple-1-0": 9}
+	mrs.Annotations = legacyStateAnnotations(t, mrs, []int{1, 1, 1}, mapping, ids, []string{"embedded-role@admin"})
+	mrs.Annotations["unrelated"] = "kept"
+	reconciler, c, _, omConnectionFactory := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	state := readMultiReplicaSetDeploymentState(ctx, t, c, mrs)
+	assert.Equal(t, mapping, state.ClusterMapping)
+	assert.Equal(t, ids, state.LastAchievedRsMemberIds)
+	assert.Equal(t, []string{"embedded-role@admin"}, state.LastConfiguredRoles)
+	assert.Equal(t, []int{1, 1, 1}, membersOf(state.LastAchievedSpec))
+	dep, err := omConnectionFactory.GetConnection().ReadDeployment(ctx)
+	require.NoError(t, err)
+	assertMemberNameAndId(t, dep.GetReplicaSets()[0].Members(), "temple-2-0", 7)
+
+	assert.Equal(t, "kept", mrs.Annotations["unrelated"])
+	annotationSpec, err := mrs.ReadLastAchievedSpec()
+	require.NoError(t, err)
+	areEqual, err := specsAreEqual(*annotationSpec, *state.LastAchievedSpec)
+	require.NoError(t, err)
+	assert.True(t, areEqual)
+	assert.Equal(t, mapping, getClusterNumMapping(ctx, t, c, mrs))
+	annotationIds := map[string]map[string]int{}
+	require.NoError(t, json.Unmarshal([]byte(mrs.Annotations[util.LastAchievedRsMemberIds]), &annotationIds))
+	assert.Equal(t, state.LastAchievedRsMemberIds, annotationIds[mrs.Name])
+	assert.JSONEq(t, `["embedded-role@admin"]`, mrs.Annotations[util.LastConfiguredRoles])
+}
+
+func TestMultiReplicaSetStateMigrationKeepsSteppingWhenScaleIsInProgress(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 3, 3, 3)
+	mrs.Annotations = legacyStateAnnotations(t, mrs, []int{1, 1, 1}, map[string]int{clusters[0]: 0, clusters[1]: 1, clusters[2]: 2}, nil, nil)
+	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, true)
+	assert.Equal(t, []int{2, 1, 1}, membersOf(readMultiReplicaSetDeploymentState(ctx, t, c, mrs).LastAchievedSpec))
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, true)
+	assert.Equal(t, []int{3, 1, 1}, membersOf(readMultiReplicaSetDeploymentState(ctx, t, c, mrs).LastAchievedSpec))
+}
+
+func TestMultiReplicaSetFreshDeploymentCreatesStateInDesiredOrder(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	mrs.Spec.ClusterSpecList[0], mrs.Spec.ClusterSpecList[2] = mrs.Spec.ClusterSpecList[2], mrs.Spec.ClusterSpecList[0]
+	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	require.False(t, stateConfigMapExists(ctx, c, mrs))
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	state := readMultiReplicaSetDeploymentState(ctx, t, c, mrs)
+	assert.Equal(t, map[string]int{clusters[2]: 0, clusters[1]: 1, clusters[0]: 2}, state.ClusterMapping)
+	cm := corev1.ConfigMap{}
+	require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-state"), &cm))
+	assert.Equal(t, mrs.GetOwnerLabels(), cm.Labels)
+}
+
+func TestMultiReplicaSetStateIsUsedWhenAnnotationsAreStripped(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 1, 1, 1)
+	mrs.Spec.ClusterSpecList[0], mrs.Spec.ClusterSpecList[2] = mrs.Spec.ClusterSpecList[2], mrs.Spec.ClusterSpecList[0]
+	reconciler, c, members, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+	mapping := map[string]int{clusters[2]: 0, clusters[1]: 1, clusters[0]: 2}
+	require.Equal(t, mapping, readMultiReplicaSetDeploymentState(ctx, t, c, mrs).ClusterMapping)
+
+	mrs.SetAnnotations(nil)
+	mrs.Spec.ClusterSpecList[0], mrs.Spec.ClusterSpecList[2] = mrs.Spec.ClusterSpecList[2], mrs.Spec.ClusterSpecList[0]
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	assert.Equal(t, mapping, readMultiReplicaSetDeploymentState(ctx, t, c, mrs).ClusterMapping)
+	for clusterName, index := range mapping {
+		stsList := appsv1.StatefulSetList{}
+		require.NoError(t, members[clusterName].List(ctx, &stsList))
+		require.Len(t, stsList.Items, 1)
+		assert.Equal(t, fmt.Sprintf("%s-%d", mrs.Name, index), stsList.Items[0].Name)
+	}
+	assert.Equal(t, mapping, getClusterNumMapping(ctx, t, c, mrs))
+}
+
+func TestMultiReplicaSetCorruptStateFailsWithoutResettingIt(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	corrupt := "{not json"
+	require.NoError(t, configmap.CreateOrUpdate(ctx, c, configmap.Builder().
+		SetName(mrs.Name+"-state").
+		SetNamespace(mrs.Namespace).
+		SetLabels(mrs.GetOwnerLabels()).
+		SetData(map[string]string{"state": corrupt}).
+		Build()))
+
+	reconcileOnce(ctx, t, reconciler, c, mrs)
+
+	assert.Equal(t, status.PhaseFailed, mrs.Status.Phase)
+	assert.Contains(t, mrs.Status.Message, "cannot unmarshal deployment state")
+	cm := corev1.ConfigMap{}
+	require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-state"), &cm))
+	assert.Equal(t, corrupt, cm.Data["state"])
+}
+
+func TestMultiReplicaSetStateConfigMapOfAnotherOwnerIsRejected(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	require.NoError(t, configmap.CreateOrUpdate(ctx, c, configmap.Builder().
+		SetName(mrs.Name+"-state").
+		SetNamespace(mrs.Namespace).
+		SetLabels(map[string]string{util.MongoDBResourceOwnerLabel: mrs.Name}).
+		SetData(map[string]string{"state": "{}"}).
+		Build()))
+
+	reconcileOnce(ctx, t, reconciler, c, mrs)
+
+	assert.Equal(t, status.PhaseFailed, mrs.Status.Phase)
+	assert.Contains(t, mrs.Status.Message, "is not owned by the MongoDBMultiCluster")
+	_, err := ReadMultiReplicaSetClusterMapping(ctx, kubernetesClient.NewClient(c), mrs)
+	assert.ErrorContains(t, err, "is not owned by the MongoDBMultiCluster")
+}
+
+func TestMultiReplicaSetStaysPendingWhenNextScalingStepIsTheDesiredOne(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 1, 1, 1)
+	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	mrs.Spec.ClusterSpecList[0].Members = 3
+
+	// This reconcile achieves 2-1-1. The next step, 3-1-1, is the desired one, but it has not been achieved yet.
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, true)
+	assert.Equal(t, status.PhasePending, mrs.Status.Phase)
+	assert.Equal(t, []int{2, 1, 1}, membersOf(readMultiReplicaSetDeploymentState(ctx, t, c, mrs).LastAchievedSpec))
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+	assert.Equal(t, status.PhaseRunning, mrs.Status.Phase)
+	assert.Equal(t, []int{3, 1, 1}, membersOf(readMultiReplicaSetDeploymentState(ctx, t, c, mrs).LastAchievedSpec))
+}
+
+func TestMultiReplicaSetClusterIndexIsPersistedOnFailureAndNotReused(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 1, 1, 1)
+	mrs.Spec.ClusterSpecList = mrs.Spec.ClusterSpecList[:2]
+	reconciler, c, _, omConnectionFactory := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	mrs.Spec.ClusterSpecList = append(mrs.Spec.ClusterSpecList, mdb.ClusterSpecItem{ClusterName: clusters[2], Members: 1})
+	omConnectionFactory.GetConnection().(*om.MockedOmConnection).ReadUpdateDeploymentError = fmt.Errorf("Ops Manager is down")
+	reconcileOnce(ctx, t, reconciler, c, mrs)
+
+	assert.Equal(t, status.PhaseFailed, mrs.Status.Phase)
+	state := readMultiReplicaSetDeploymentState(ctx, t, c, mrs)
+	assert.Equal(t, 2, state.ClusterMapping[clusters[2]])
+	assert.Len(t, state.LastAchievedSpec.ClusterSpecList, 2, "the achieved spec advances only on success")
+
+	omConnectionFactory.GetConnection().(*om.MockedOmConnection).ReadUpdateDeploymentError = nil
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+	mrs.Spec.ClusterSpecList = slices.DeleteFunc(slices.Clone(mrs.Spec.ClusterSpecList), func(item mdb.ClusterSpecItem) bool { return item.ClusterName == clusters[1] })
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	// the index of the removed cluster is kept, so a new cluster does not take it
+	newCluster := "api4.kube.com"
+	withNewCluster := mrs.DeepCopy()
+	withNewCluster.Spec.ClusterSpecList = append(withNewCluster.Spec.ClusterSpecList, mdb.ClusterSpecItem{ClusterName: newCluster, Members: 1})
+	reconcileState, err := initializeMultiReplicaSetStateStore(ctx, kubernetesClient.NewClient(c), withNewCluster, false, zap.S())
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{clusters[0]: 0, clusters[1]: 1, clusters[2]: 2, newCluster: 3}, reconcileState.deployment.ClusterMapping)
+	assert.Equal(t, 3, readMultiReplicaSetDeploymentState(ctx, t, c, mrs).ClusterMapping[newCluster])
+}
+
+func TestMultiReplicaSetMemberIdsComeFromState(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 1, 1, 1)
+	reconciler, c, _, omConnectionFactory := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	ids := map[string]int{"temple-0-0": 7, "temple-1-0": 8, "temple-2-0": 9}
+	state := NewMultiReplicaSetDeploymentState()
+	state.LastAchievedRsMemberIds = ids
+	writeMultiReplicaSetDeploymentState(ctx, t, c, mrs, state)
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	dep, err := omConnectionFactory.GetConnection().ReadDeployment(ctx)
+	require.NoError(t, err)
+	members := dep.GetReplicaSets()[0].Members()
+	assertMemberNameAndId(t, members, "temple-0-0", 7)
+	assertMemberNameAndId(t, members, "temple-1-0", 8)
+	assertMemberNameAndId(t, members, "temple-2-0", 9)
+	assert.Equal(t, ids, readMultiReplicaSetDeploymentState(ctx, t, c, mrs).LastAchievedRsMemberIds)
+}
+
+func TestMultiReplicaSetRemovedRoleIsRemovedBasedOnState(t *testing.T) {
+	ctx := context.Background()
+	role := mdb.MongoDBRole{Role: "embedded-role", Db: "admin", Roles: []mdb.InheritedRole{{Db: "admin", Role: "read"}}}
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).SetRoles([]mdb.MongoDBRole{role}).Build()
+	setMembers(mrs, 1, 1, 1)
+	reconciler, c, _, omConnectionFactory := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+	require.Len(t, omConnectionFactory.GetConnection().(*om.MockedOmConnection).GetRoles(), 1)
+
+	delete(mrs.Annotations, util.LastConfiguredRoles)
+	mrs.GetSecurity().Roles = []mdb.MongoDBRole{}
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	assert.Empty(t, omConnectionFactory.GetConnection().(*om.MockedOmConnection).GetRoles())
+	assert.Empty(t, readMultiReplicaSetDeploymentState(ctx, t, c, mrs).LastConfiguredRoles)
+}
+
+func TestMultiReplicaSetDeletionDoesNotCreateState(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+
+	_ = reconciler.OnDelete(ctx, mrs, zap.S())
+
+	assert.False(t, stateConfigMapExists(ctx, c, mrs))
+}
+
+func TestMultiReplicaSetDeletionUsesClustersFromState(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 1, 1, 1)
+	reconciler, c, members, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+	removedStsName := kube.ObjectKey(mrs.Namespace, fmt.Sprintf("%s-%d", mrs.Name, 2))
+	require.NoError(t, members[clusters[2]].Get(ctx, removedStsName, &appsv1.StatefulSet{}))
+
+	// the cluster is removed from the spec but not yet reconciled, and the legacy annotations are gone
+	mrs.Spec.ClusterSpecList = mrs.Spec.ClusterSpecList[:2]
+	mrs.SetAnnotations(nil)
+	require.NoError(t, c.Update(ctx, mrs))
+	stateBefore := readMultiReplicaSetDeploymentState(ctx, t, c, mrs)
+
+	require.NoError(t, reconciler.OnDelete(ctx, mrs, zap.S()))
+
+	err := members[clusters[2]].Get(ctx, removedStsName, &appsv1.StatefulSet{})
+	assert.True(t, apiErrors.IsNotFound(err), "the StatefulSet of the removed cluster must be deleted, got: %v", err)
+	assert.Equal(t, stateBefore, readMultiReplicaSetDeploymentState(ctx, t, c, mrs))
+}
+
+func TestMultiReplicaSetStateAdoptsNewerAnnotations(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 1, 1, 1)
+	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	// an older operator scaled the deployment and only updated the annotations
+	setMembers(mrs, 2, 2, 2)
+	newer := legacyStateAnnotations(t, mrs, []int{2, 2, 2}, map[string]int{clusters[0]: 0, clusters[1]: 1, clusters[2]: 2}, nil, nil)
+	mrs.Annotations[util.LastAchievedSpec] = newer[util.LastAchievedSpec]
+
+	// the annotation says 2-2-2 was achieved, so nothing is left to do. Following the ConfigMap, the resource would still be at 1-1-1.
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	assert.Equal(t, []int{2, 2, 2}, membersOf(readMultiReplicaSetDeploymentState(ctx, t, c, mrs).LastAchievedSpec))
+}
+
+func TestAdoptAnnotationStateIfNewer(t *testing.T) {
+	newMrs := func() *mdbmulti.MongoDBMultiCluster {
+		mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+		setMembers(mrs, 1, 1, 1)
+		return mrs
+	}
+	newState := func(mrs *mdbmulti.MongoDBMultiCluster) *MultiReplicaSetDeploymentState {
+		state := NewMultiReplicaSetDeploymentState()
+		// like the state read from the ConfigMap, the spec went through JSON
+		specBytes, err := json.Marshal(mrs.Spec)
+		require.NoError(t, err)
+		state.LastAchievedSpec = &mdbmulti.MongoDBMultiSpec{}
+		require.NoError(t, json.Unmarshal(specBytes, state.LastAchievedSpec))
+		state.ClusterMapping = map[string]int{clusters[0]: 0, clusters[1]: 1, clusters[2]: 2}
+		return state
+	}
+
+	t.Run("annotation absent trusts the state", func(t *testing.T) {
+		mrs := newMrs()
+		state := newState(mrs)
+
+		adopted, err := adoptAnnotationStateIfNewer(mrs, state)
+
+		require.NoError(t, err)
+		assert.False(t, adopted)
+		assert.Equal(t, []int{1, 1, 1}, membersOf(state.LastAchievedSpec))
+	})
+
+	t.Run("annotation equal up to serialization is not adopted", func(t *testing.T) {
+		mrs := newMrs()
+		state := newState(mrs)
+		specBytes, err := json.Marshal(mrs.Spec)
+		require.NoError(t, err)
+		asMap := map[string]any{}
+		require.NoError(t, json.Unmarshal(specBytes, &asMap))
+		indented, err := json.MarshalIndent(asMap, "", "  ")
+		require.NoError(t, err)
+		mrs.Annotations = map[string]string{util.LastAchievedSpec: string(indented), mdbmulti.LastClusterNumMapping: `{"other":9}`}
+
+		adopted, err := adoptAnnotationStateIfNewer(mrs, state)
+
+		require.NoError(t, err)
+		assert.False(t, adopted)
+		assert.Equal(t, 2, state.ClusterMapping[clusters[2]])
+		assert.NotContains(t, state.ClusterMapping, "other")
+	})
+
+	t.Run("a different annotation is adopted and the mapping merged", func(t *testing.T) {
+		mrs := newMrs()
+		state := newState(mrs)
+		state.ClusterMapping["reserved-free-index"] = 4
+		state.ClusterMapping["reserved-colliding-index"] = 3
+		state.LastAppliedFCV = "7.0"
+		mrs.Annotations = legacyStateAnnotations(t, mrs, []int{2, 2, 2},
+			map[string]int{clusters[0]: 0, clusters[1]: 1, clusters[2]: 2, "added-by-old-operator": 3},
+			map[string]int{"temple-0-0": 1}, []string{"r@admin"})
+
+		adopted, err := adoptAnnotationStateIfNewer(mrs, state)
+
+		require.NoError(t, err)
+		assert.True(t, adopted)
+		assert.Equal(t, []int{2, 2, 2}, membersOf(state.LastAchievedSpec))
+		assert.Equal(t, map[string]int{clusters[0]: 0, clusters[1]: 1, clusters[2]: 2, "added-by-old-operator": 3, "reserved-free-index": 4}, state.ClusterMapping)
+		assert.Equal(t, map[string]int{"temple-0-0": 1}, state.LastAchievedRsMemberIds)
+		assert.Equal(t, []string{"r@admin"}, state.LastConfiguredRoles)
+		assert.Equal(t, "7.0", state.LastAppliedFCV)
+	})
+}
+
+func TestMultiReplicaSetFCVComesFromState(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).SetVersion("8.0.0").Build()
+	setMembers(mrs, 1, 1, 1)
+	reconciler, c, _, omConnectionFactory := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	mrs.Status.FeatureCompatibilityVersion = "7.0"
+	require.NoError(t, c.Status().Update(ctx, mrs))
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	assert.Equal(t, "7.0", readMultiReplicaSetDeploymentState(ctx, t, c, mrs).LastAppliedFCV)
+	assertProcessesFCV(ctx, t, omConnectionFactory, "7.0")
+
+	mrs.Status.FeatureCompatibilityVersion = ""
+	require.NoError(t, c.Status().Update(ctx, mrs))
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	assert.Equal(t, "7.0", readMultiReplicaSetDeploymentState(ctx, t, c, mrs).LastAppliedFCV)
+	assertProcessesFCV(ctx, t, omConnectionFactory, "7.0")
+}
+
+func assertProcessesFCV(ctx context.Context, t *testing.T, omConnectionFactory *om.CachedOMConnectionFactory, expected string) {
+	dep, err := omConnectionFactory.GetConnection().ReadDeployment(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, dep.GetProcesses())
+	for _, p := range dep.GetProcesses() {
+		assert.Equal(t, expected, p.FeatureCompatibilityVersion())
+	}
+}
+
+func TestReadMultiReplicaSetClusterMapping(t *testing.T) {
+	ctx := context.Background()
+	mapping := map[string]int{clusters[0]: 5, clusters[1]: 3, clusters[2]: 8}
+	newFixture := func() (*mdbmulti.MongoDBMultiCluster, kubernetesClient.Client) {
+		mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+		return mrs, kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build())
+	}
+
+	t.Run("reads the ConfigMap", func(t *testing.T) {
+		mrs, c := newFixture()
+		state := NewMultiReplicaSetDeploymentState()
+		state.ClusterMapping = mapping
+		writeMultiReplicaSetDeploymentState(ctx, t, c, mrs, state)
+
+		got, err := ReadMultiReplicaSetClusterMapping(ctx, c, mrs)
+
+		require.NoError(t, err)
+		assert.Equal(t, mapping, got)
+	})
+
+	t.Run("falls back to the annotation without writing", func(t *testing.T) {
+		mrs, c := newFixture()
+		mrs.Annotations = legacyStateAnnotations(t, mrs, []int{1, 1, 1}, mapping, nil, nil)
+
+		got, err := ReadMultiReplicaSetClusterMapping(ctx, c, mrs)
+
+		require.NoError(t, err)
+		assert.Equal(t, mapping, got)
+		assert.False(t, stateConfigMapExists(ctx, c, mrs))
+	})
+
+	t.Run("returns an empty mapping without any state", func(t *testing.T) {
+		mrs, c := newFixture()
+
+		got, err := ReadMultiReplicaSetClusterMapping(ctx, c, mrs)
+
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.False(t, stateConfigMapExists(ctx, c, mrs))
+	})
+}
+
+func TestMongoDBUserConnectionStringUsesClusterMappingFromState(t *testing.T) {
+	ctx := context.Background()
+	mapping := map[string]int{clusters[0]: 5, clusters[1]: 3, clusters[2]: 8}
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetName("my-mrs").SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 1, 1, 1)
+	user := DefaultMongoDBUserBuilder().SetMongoDBResourceName(mrs.Name).Build()
+	reconciler, c, _ := defaultUserReconciler(ctx, user)
+	require.NoError(t, c.Create(ctx, mrs))
+	state := NewMultiReplicaSetDeploymentState()
+	state.ClusterMapping = mapping
+	writeMultiReplicaSetDeploymentState(ctx, t, c, mrs, state)
+
+	builder, err := reconciler.getMongoDBConnectionBuilder(ctx, *user)
+	require.NoError(t, err)
+	connectionString := builder.BuildConnectionString("user", "password", "admin", connectionstring.SchemeMongoDB, nil)
+
+	for _, index := range mapping {
+		assert.Contains(t, connectionString, fmt.Sprintf("my-mrs-%d-0-svc", index))
+	}
+}
+
+func TestExternalAppDBConnectionStringUsesClusterMappingFromState(t *testing.T) {
+	ctx := context.Background()
+	mapping := map[string]int{"cluster-1": 5, "cluster-2": 3, "cluster-3": 8}
+	mdbm := validExternalAppDBMongoDBMultiCluster()
+	setMembers(mdbm, 1, 1, 1)
+	testOm := withExternalAppDBRef(DefaultOpsManagerBuilder().SetName("test-om").Build(), &omv1.ExternalAppDBRef{
+		Name:      mdbm.Name,
+		Kind:      omv1.ExternalAppDBRefKindMongoDBMultiCluster,
+		Namespace: mock.TestNamespace,
+	})
+	reconciler, c, _ := defaultTestOmReconciler(ctx, t, nil, "", "", testOm, nil, om.NewDefaultCachedOMConnectionFactory(), architectures.NonStatic)
+	require.NoError(t, c.Create(ctx, mdbm))
+	require.NoError(t, c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: omv1.OpsManagerUserPasswordSecretName(mdbm.Name), Namespace: mock.TestNamespace},
+		Data:       map[string][]byte{util.OpsManagerPasswordKey: []byte("password")},
+	}))
+	state := NewMultiReplicaSetDeploymentState()
+	state.ClusterMapping = mapping
+	writeMultiReplicaSetDeploymentState(ctx, t, c, mdbm, state)
+
+	config, err := reconciler.createNewExternalAppDBReconciler(zap.S()).GetAppDBConfig(ctx, testOm, zap.S())
+	require.NoError(t, err)
+
+	for _, index := range mapping {
+		assert.Contains(t, config.ConnectionString, fmt.Sprintf("test-om-db-%d-0-svc", index))
+	}
+}
+
 func specsAreEqual(spec1, spec2 mdbmulti.MongoDBMultiSpec) (bool, error) {
 	spec1Bytes, err := json.Marshal(spec1)
 	if err != nil {
