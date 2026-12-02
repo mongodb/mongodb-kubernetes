@@ -65,6 +65,8 @@ func updateConfFile(confFile string) error {
 
 	// any -Xmx makes the JVM ignore MaxRAMPercentage, and any -Xms makes it ignore InitialRAMPercentage.
 	// Without a max heap flag the operator still passes -Xmx, so the stock one can stay.
+	// keep in sync with userMaxHeapFlagPrefixes and userInitialHeapPercentagePrefixes in
+	// controllers/operator/construct/jvm.go, otherwise the operator stops passing -Xmx but the stock one stays.
 	stripXmx := hasAnyFlag(jvmParams, "-XX:MaxRAMPercentage=")
 	stripXms := stripXmx || hasAnyFlag(jvmParams, "-XX:InitialRAMPercentage=")
 	if stripXms {

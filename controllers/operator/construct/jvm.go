@@ -20,7 +20,6 @@ const (
 	opsManagerPodMemPercentage = 90
 	oneMB                      = 1048576
 	backupDaemonHealthPort     = 8090
-	omAutoHeapEnvVar           = "OM_AUTO_HEAP"
 )
 
 // userMaxHeapFlagPrefixes are the JVM flags that mean the user sizes the max heap themselves.
@@ -79,13 +78,7 @@ func buildJvmParamsEnvVars(m omv1.MongoDBOpsManagerSpec, containerName string, t
 		maxPodMem = minPodMem
 	}
 
-	// OM's start script sizes the heap itself when OM_AUTO_HEAP=true, but only if we don't pass -Xmx.
-	// The Backup Daemon start script has no auto heap, so this only applies to Ops Manager.
-	mmsMaxMem, mmsMinMem := maxPodMem, minPodMem
-	if isOmAutoHeapEnabled(omContainer.Env) {
-		mmsMaxMem, mmsMinMem = 0, 0
-	}
-	mmsJvmEnvVar.Value = buildJvmEnvVar(m.JVMParams, mmsMaxMem, mmsMinMem)
+	mmsJvmEnvVar.Value = buildJvmEnvVar(m.JVMParams, maxPodMem, minPodMem)
 	backupJvmEnvVar.Value = buildJvmEnvVar(m.Backup.JVMParams, maxPodMem, minPodMem)
 
 	// If a debug port is set, add the JVM debug agent to the JVM parameters
@@ -131,17 +124,6 @@ func getPercentOfQuantityAsInt(q resource.Quantity, percent int) (int, error) {
 	percentage := float64(percent) / 100.0
 
 	return int(float64(quantityAsInt)*percentage) / oneMB, nil
-}
-
-// isOmAutoHeapEnabled uses the last OM_AUTO_HEAP entry, like Kubernetes does with duplicate env names.
-func isOmAutoHeapEnabled(envVars []corev1.EnvVar) bool {
-	enabled := false
-	for _, envVar := range envVars {
-		if envVar.Name == omAutoHeapEnvVar {
-			enabled = envVar.Value == "true"
-		}
-	}
-	return enabled
 }
 
 // buildJvmEnvVar returns the string representation of the JVM environment variable.

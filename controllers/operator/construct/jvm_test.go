@@ -4,12 +4,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"k8s.io/apimachinery/pkg/api/resource"
-
-	corev1 "k8s.io/api/core/v1"
-
-	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
-	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 )
 
 func TestBuildJvmEnvVar(t *testing.T) {
@@ -113,78 +107,6 @@ func TestBuildJvmEnvVar(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, buildJvmEnvVar(tt.customParams, tt.maxPodMem, tt.minPodMem))
-		})
-	}
-}
-
-func TestBuildJvmParamsEnvVars_AutoHeap(t *testing.T) {
-	sixteenGi := resource.MustParse("16Gi")
-	templateWithEnv := func(env ...corev1.EnvVar) corev1.PodTemplateSpec {
-		return corev1.PodTemplateSpec{
-			Spec: corev1.PodSpec{
-				Containers: []corev1.Container{{
-					Name: util.OpsManagerContainerName,
-					Env:  env,
-					Resources: corev1.ResourceRequirements{
-						Limits:   corev1.ResourceList{corev1.ResourceMemory: sixteenGi},
-						Requests: corev1.ResourceList{corev1.ResourceMemory: sixteenGi},
-					},
-				}},
-			},
-		}
-	}
-
-	tests := []struct {
-		name       string
-		spec       omv1.MongoDBOpsManagerSpec
-		env        []corev1.EnvVar
-		wantMms    string
-		wantBackup string
-	}{
-		{
-			name:       "no auto heap uses 90 percent",
-			spec:       omv1.MongoDBOpsManagerSpec{Backup: &omv1.MongoDBOpsManagerBackup{}},
-			wantMms:    "-Xmx14745m -Xms14745m",
-			wantBackup: "-Xmx14745m -Xms14745m -DDAEMON.DEBUG.PORT=8090",
-		},
-		{
-			name:       "auto heap skips operator flags for ops manager only",
-			spec:       omv1.MongoDBOpsManagerSpec{Backup: &omv1.MongoDBOpsManagerBackup{}},
-			env:        []corev1.EnvVar{{Name: "OM_AUTO_HEAP", Value: "true"}},
-			wantMms:    "",
-			wantBackup: "-Xmx14745m -Xms14745m -DDAEMON.DEBUG.PORT=8090",
-		},
-		{
-			name:       "auto heap false keeps operator flags",
-			spec:       omv1.MongoDBOpsManagerSpec{Backup: &omv1.MongoDBOpsManagerBackup{}},
-			env:        []corev1.EnvVar{{Name: "OM_AUTO_HEAP", Value: "false"}},
-			wantMms:    "-Xmx14745m -Xms14745m",
-			wantBackup: "-Xmx14745m -Xms14745m -DDAEMON.DEBUG.PORT=8090",
-		},
-		{
-			name:       "last OM_AUTO_HEAP entry wins",
-			spec:       omv1.MongoDBOpsManagerSpec{Backup: &omv1.MongoDBOpsManagerBackup{}},
-			env:        []corev1.EnvVar{{Name: "OM_AUTO_HEAP", Value: "true"}, {Name: "OM_AUTO_HEAP", Value: "false"}},
-			wantMms:    "-Xmx14745m -Xms14745m",
-			wantBackup: "-Xmx14745m -Xms14745m -DDAEMON.DEBUG.PORT=8090",
-		},
-		{
-			name: "auto heap keeps user params",
-			spec: omv1.MongoDBOpsManagerSpec{
-				JVMParams: []string{"-XX:MaxRAMPercentage=65"},
-				Backup:    &omv1.MongoDBOpsManagerBackup{JVMParams: []string{"-XX:MaxRAMPercentage=50"}},
-			},
-			env:        []corev1.EnvVar{{Name: "OM_AUTO_HEAP", Value: "true"}},
-			wantMms:    "-XX:MaxRAMPercentage=65",
-			wantBackup: "-XX:MaxRAMPercentage=50 -DDAEMON.DEBUG.PORT=8090",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			envVars, err := buildJvmParamsEnvVars(tt.spec, util.OpsManagerContainerName, templateWithEnv(tt.env...))
-			assert.NoError(t, err)
-			assert.Equal(t, tt.wantMms, envVars[0].Value)
-			assert.Equal(t, tt.wantBackup, envVars[1].Value)
 		})
 	}
 }
