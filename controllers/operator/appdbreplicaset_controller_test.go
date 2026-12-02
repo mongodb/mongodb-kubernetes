@@ -878,7 +878,7 @@ func TestTryConfigureMonitoringInOpsManager(t *testing.T) {
 	assert.NoError(t, err)
 
 	// Monitoring is enabled now (ProjectID populated), so the agent-api-key volume must be mounted
-	// to feed the -mmsApiKey CLI flag via ${AGENT_API_KEY}.
+	// to feed the -mmsApiKeyExec CLI flag.
 	assert.NotNil(t, findVolumeByName(appDbSts.Spec.Template.Spec.Volumes, construct.AgentAPIKeyVolumeName))
 }
 

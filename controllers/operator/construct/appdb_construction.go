@@ -244,7 +244,7 @@ func tlsVolumes(appDb om.AppDBSpec, podVars *env.PodEnvVars, log *zap.SugaredLog
 	volumesToAdd, volumeMounts := getTLSVolumesAndVolumeMounts(appDb, podVars, log)
 
 	// In non-Vault mode the agent-api-key secret is mounted directly so the single agent can read it
-	// for the -mmsApiKey monitoring flag. In Vault mode the key is injected via annotations instead.
+	// for the -mmsApiKeyExec monitoring flag. In Vault mode the key is injected via annotations instead.
 	if !vault.IsVaultSecretBackend() && ShouldEnableMonitoring(podVars) {
 		volumeMounts = append(volumeMounts, statefulset.CreateVolumeMount(AgentAPIKeyVolumeName, AgentAPIKeySecretPath))
 	}
@@ -406,14 +406,18 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 	}
 
 	// We copy the Automation Agent command from community and add the agent startup parameters
-	automationAgentCommand := AutomationAgentCommand(architectures.IsRunningStaticArchitecture(opsManager.Annotations, defaultArchitecture), ShouldEnableMonitoring(podVars), opsManager.Spec.AppDB.GetAgentLogLevel(), opsManager.Spec.AppDB.GetAgentLogFile(), opsManager.Spec.AppDB.GetAgentMaxLogFileDurationHours())
+	automationAgentCommand := AutomationAgentCommand(architectures.IsRunningStaticArchitecture(opsManager.Annotations, defaultArchitecture), opsManager.Spec.AppDB.GetAgentLogLevel(), opsManager.Spec.AppDB.GetAgentLogFile(), opsManager.Spec.AppDB.GetAgentMaxLogFileDurationHours())
 	idx := len(automationAgentCommand) - 1
 	automationAgentCommand[idx] += appDb.AutomationAgent.StartupParameters.ToCommandLineArgs()
 
-	// Deliver the AppDB monitoring credentials to the single agent as CLI flags (sourced from the
-	// mounted agent-api-key secret via ${AGENT_API_KEY}) instead of embedding them in the automation config.
+	// Deliver the AppDB monitoring credentials to the single agent as CLI flags instead of embedding
+	// them in the automation config. The agent reads the key from the mounted agent-api-key secret,
+	// so it never appears in the process arguments. A customer mmsApiKeyExec wins, as on database pods.
 	if ShouldEnableMonitoring(podVars) {
-		automationAgentCommand[idx] += " -mmsGroupId=" + podVars.ProjectID + " -mmsApiKey=${AGENT_API_KEY}"
+		automationAgentCommand[idx] += " -mmsGroupId=" + podVars.ProjectID
+		if (AgentSettingsSource{Config: &appDb.AutomationAgent}).CustomerAPIKeyExec() == "" {
+			automationAgentCommand[idx] += ` -mmsApiKeyExec="` + agentAPIKeyExecCommand() + `"`
+		}
 	}
 
 	// Trust the Ops Manager CA for the monitoring connection to Ops Manager. The agent hands

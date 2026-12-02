@@ -22,6 +22,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
+	"github.com/mongodb/mongodb-kubernetes/pkg/vault"
 )
 
 func init() {
@@ -143,13 +144,68 @@ func TestAppDbStatefulSet_MonitoringCredentialsAsCLIFlags(t *testing.T) {
 	agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
 	command := agent.Command[len(agent.Command)-1]
 	assert.Contains(t, command, "-mmsGroupId=proj-123")
-	assert.Contains(t, command, "-mmsApiKey=${AGENT_API_KEY}")
-	assert.Contains(t, command, `AGENT_API_KEY="$(cat /mongodb-automation/agent-api-key/agentApiKey)"`)
+	assert.Contains(t, command, `-mmsApiKeyExec="cat '/mongodb-automation/agent-api-key/agentApiKey'"`)
+	assert.NotContains(t, command, "-mmsApiKey=")
+	assert.NotContains(t, command, "AGENT_API_KEY")
 
 	assert.NotNil(t, findVolumeByName(sts.Spec.Template.Spec.Volumes, AgentAPIKeyVolumeName),
 		"agent-api-key volume must be present when monitoring is enabled")
 	assert.True(t, containerMountsVolume(agent.VolumeMounts, AgentAPIKeyVolumeName),
 		"agent container must mount the agent-api-key volume when monitoring is enabled")
+}
+
+func TestAppDbStatefulSet_CustomerAPIKeyExecReplacesGeneratedFlag(t *testing.T) {
+	t.Setenv(util.OpsManagerMonitorAppDB, "true")
+	podVars := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key"}
+
+	tests := map[string]struct {
+		parameters mdbv1.StartupParameters
+		expected   string
+	}{
+		"customer command":        {parameters: mdbv1.StartupParameters{"mmsApiKeyExec": "/custom/read-key"}, expected: " -mmsApiKeyExec=/custom/read-key"},
+		"dashed customer command": {parameters: mdbv1.StartupParameters{"-mmsApiKeyExec": "/custom/read-key"}, expected: " --mmsApiKeyExec=/custom/read-key"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			om := omv1.NewOpsManagerBuilderDefault().Build()
+			om.Spec.AppDB.AutomationAgent.StartupParameters = tc.parameters
+			scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+
+			sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
+			require.NoError(t, err)
+
+			agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
+			command := agent.Command[len(agent.Command)-1]
+			assert.Contains(t, command, tc.expected)
+			assert.Equal(t, 1, strings.Count(command, "mmsApiKeyExec"), "the generated flag must not follow the customer's")
+			assert.Contains(t, command, "-mmsGroupId=proj-123")
+		})
+	}
+}
+
+func TestAppDbStatefulSet_VaultMonitoringCommandMatchesKubernetesSecret(t *testing.T) {
+	t.Setenv(util.OpsManagerMonitorAppDB, "true")
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+	podVars := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key"}
+
+	buildStatefulSet := func() appsv1.StatefulSet {
+		sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
+		require.NoError(t, err)
+		return sts
+	}
+	agentCommand := func(sts appsv1.StatefulSet) []string {
+		return findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName).Command
+	}
+
+	kubernetesSecretSts := buildStatefulSet()
+	t.Setenv("SECRET_BACKEND", vault.VaultBackend)
+	vaultSts := buildStatefulSet()
+
+	assert.Equal(t, agentCommand(kubernetesSecretSts), agentCommand(vaultSts))
+	assert.Equal(t, AgentAPIKeySecretPath, vaultSts.Spec.Template.Annotations["vault.hashicorp.com/secret-volume-path-agentApiKey"],
+		"Vault must inject the key file where the generated command reads it")
+	assert.Contains(t, vaultSts.Spec.Template.Annotations, "vault.hashicorp.com/agent-inject-secret-agentApiKey")
 }
 
 func TestAppDbStatefulSet_MonitoringTrustsOpsManagerCA(t *testing.T) {
@@ -258,8 +314,8 @@ func TestAppDbStatefulSet_NoMonitoringCredentialsWhenDisabled(t *testing.T) {
 	agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
 	command := agent.Command[len(agent.Command)-1]
 	assert.NotContains(t, command, "-mmsGroupId=")
-	assert.NotContains(t, command, "-mmsApiKey=")
-	assert.NotContains(t, command, "AGENT_API_KEY=")
+	assert.NotContains(t, command, "-mmsApiKey")
+	assert.NotContains(t, command, "AGENT_API_KEY")
 
 	assert.Nil(t, findVolumeByName(sts.Spec.Template.Spec.Volumes, AgentAPIKeyVolumeName),
 		"agent-api-key volume must be absent when monitoring is disabled")
@@ -501,7 +557,7 @@ func TestAutomationAgentCommandStaticVsNonStatic(t *testing.T) {
 	maxLogFileDurationHours := 24
 
 	t.Run("non-static includes download snippet", func(t *testing.T) {
-		cmd := AutomationAgentCommand(false, false, logLevel, logFile, maxLogFileDurationHours)
+		cmd := AutomationAgentCommand(false, logLevel, logFile, maxLogFileDurationHours)
 		assert.Equal(t, "/bin/bash", cmd[0])
 		assert.Equal(t, "-c", cmd[1])
 		assert.Contains(t, cmd[2], "MDB_CUSTOM_AGENT_URL")
@@ -511,7 +567,7 @@ func TestAutomationAgentCommandStaticVsNonStatic(t *testing.T) {
 	})
 
 	t.Run("static excludes download snippet", func(t *testing.T) {
-		cmd := AutomationAgentCommand(true, false, logLevel, logFile, maxLogFileDurationHours)
+		cmd := AutomationAgentCommand(true, logLevel, logFile, maxLogFileDurationHours)
 		assert.Equal(t, "/bin/bash", cmd[0])
 		assert.Equal(t, "-c", cmd[1])
 		assert.NotContains(t, cmd[2], "MDB_CUSTOM_AGENT_URL")
