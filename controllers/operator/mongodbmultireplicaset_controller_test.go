@@ -2849,6 +2849,19 @@ func stateConfigMapExists(ctx context.Context, c client.Client, mrs *mdbmulti.Mo
 	return !apiErrors.IsNotFound(err)
 }
 
+func assertStateConfigMapOwnedBy(t *testing.T, cm corev1.ConfigMap, mrs *mdbmulti.MongoDBMultiCluster) {
+	require.NotEmpty(t, mrs.UID)
+	require.Len(t, cm.OwnerReferences, 1)
+	ref := cm.OwnerReferences[0]
+	assert.Equal(t, "MongoDBMultiCluster", ref.Kind)
+	assert.Equal(t, mrs.Name, ref.Name)
+	assert.Equal(t, mrs.UID, ref.UID)
+	require.NotNil(t, ref.Controller)
+	assert.True(t, *ref.Controller)
+	require.NotNil(t, ref.BlockOwnerDeletion)
+	assert.True(t, *ref.BlockOwnerDeletion)
+}
+
 func reconcileOnce(ctx context.Context, t *testing.T, reconciler reconcile.Reconciler, c client.Client, mrs *mdbmulti.MongoDBMultiCluster) reconcile.Result {
 	require.NoError(t, c.Update(ctx, mrs))
 	result, err := reconciler.Reconcile(ctx, requestFromObject(mrs))
@@ -2893,6 +2906,7 @@ func TestMultiReplicaSetStateIsMigratedFromAnnotations(t *testing.T) {
 	ctx := context.Background()
 	role := mdb.MongoDBRole{Role: "embedded-role", Db: "admin", Roles: []mdb.InheritedRole{{Db: "admin", Role: "read"}}}
 	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).SetRoles([]mdb.MongoDBRole{role}).Build()
+	mrs.UID = types.UID(uuid.NewString())
 	setMembers(mrs, 1, 1, 1)
 	mapping := map[string]int{clusters[0]: 2, clusters[1]: 0, clusters[2]: 1}
 	ids := map[string]int{"temple-2-0": 7, "temple-0-0": 8, "temple-1-0": 9}
@@ -2907,6 +2921,9 @@ func TestMultiReplicaSetStateIsMigratedFromAnnotations(t *testing.T) {
 	assert.Equal(t, ids, state.LastAchievedRsMemberIds)
 	assert.Equal(t, []string{"embedded-role@admin"}, state.LastConfiguredRoles)
 	assert.Equal(t, []int{1, 1, 1}, membersOf(state.LastAchievedSpec))
+	cm := corev1.ConfigMap{}
+	require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name+"-mdbmc-state"), &cm))
+	assertStateConfigMapOwnedBy(t, cm, mrs)
 	dep, err := omConnectionFactory.GetConnection().ReadDeployment(ctx)
 	require.NoError(t, err)
 	assertMemberNameAndId(t, dep.GetReplicaSets()[0].Members(), "temple-2-0", 7)
@@ -2941,6 +2958,7 @@ func TestMultiReplicaSetStateMigrationKeepsSteppingWhenScaleIsInProgress(t *test
 func TestMultiReplicaSetFreshDeploymentCreatesStateInDesiredOrder(t *testing.T) {
 	ctx := context.Background()
 	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	mrs.UID = types.UID(uuid.NewString())
 	mrs.Spec.ClusterSpecList[0], mrs.Spec.ClusterSpecList[2] = mrs.Spec.ClusterSpecList[2], mrs.Spec.ClusterSpecList[0]
 	reconciler, c, _, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 	require.False(t, stateConfigMapExists(ctx, c, mrs))
@@ -2952,6 +2970,62 @@ func TestMultiReplicaSetFreshDeploymentCreatesStateInDesiredOrder(t *testing.T) 
 	cm := corev1.ConfigMap{}
 	require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, mrs.Name + "-mdbmc-state"), &cm))
 	assert.Equal(t, mrs.GetOwnerLabels(), cm.Labels)
+	assertStateConfigMapOwnedBy(t, cm, mrs)
+}
+
+func TestMultiReplicaSetStateConfigMapIsRecreatedWithoutChangesOnRunningDeployment(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	mrs.UID = types.UID(uuid.NewString())
+	setMembers(mrs, 1, 1, 1)
+	// Cluster indexes end up as {clusters[2]: 0, clusters[0]: 1, clusters[1]: 2}: neither spec order nor 0/1/2 by name.
+	mrs.Spec.ClusterSpecList = mdb.ClusterSpecList{mrs.Spec.ClusterSpecList[2], mrs.Spec.ClusterSpecList[0]}
+	reconciler, c, memberClusters, omConnectionFactory := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+	mrs.Spec.ClusterSpecList = append(mrs.Spec.ClusterSpecList, mdb.ClusterSpecItem{ClusterName: clusters[1], Members: 1})
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+	require.Equal(t, map[string]int{clusters[2]: 0, clusters[0]: 1, clusters[1]: 2}, readMultiReplicaSetDeploymentState(ctx, t, c, mrs).ClusterMapping)
+	// The spec order differs from the index order, so indexes can't be rebuilt from the spec.
+	mrs.Spec.ClusterSpecList = mdb.ClusterSpecList{{ClusterName: clusters[0], Members: 1}, {ClusterName: clusters[1], Members: 1}, {ClusterName: clusters[2], Members: 1}}
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+	require.Equal(t, status.PhaseRunning, mrs.Status.Phase)
+
+	stateKey := kube.ObjectKey(mrs.Namespace, mrs.Name+"-mdbmc-state")
+	stateBefore := corev1.ConfigMap{}
+	require.NoError(t, c.Get(ctx, stateKey, &stateBefore))
+	stsBefore := readStatefulSets(ctx, mrs, memberClusters)
+	require.Len(t, stsBefore, 3)
+	mockedOm := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+	deploymentBefore, err := mockedOm.ReadDeployment(ctx)
+	require.NoError(t, err)
+	deploymentBeforeBytes, err := json.Marshal(deploymentBefore)
+	require.NoError(t, err)
+
+	// An operator without the state ConfigMap only writes the legacy annotations, which are still on the resource.
+	require.NoError(t, c.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: stateKey.Name, Namespace: stateKey.Namespace}}))
+	mockedOm.CleanHistory()
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, c, false)
+
+	stateAfter := corev1.ConfigMap{}
+	require.NoError(t, c.Get(ctx, stateKey, &stateAfter))
+	assert.Equal(t, stateBefore.Data, stateAfter.Data)
+	assert.Equal(t, stateBefore.Labels, stateAfter.Labels)
+	assertStateConfigMapOwnedBy(t, stateAfter, mrs)
+
+	stsAfter := readStatefulSets(ctx, mrs, memberClusters)
+	require.Len(t, stsAfter, len(stsBefore))
+	for clusterName, before := range stsBefore {
+		assert.Equal(t, before.Spec, stsAfter[clusterName].Spec, "StatefulSet spec changed in %s", clusterName)
+	}
+
+	deploymentAfter, err := mockedOm.ReadDeployment(ctx)
+	require.NoError(t, err)
+	deploymentAfterBytes, err := json.Marshal(deploymentAfter)
+	require.NoError(t, err)
+	// The mocked ReadUpdateDeployment mutates in place and counts every call as a request, unlike the HTTP client that skips an unchanged PUT, so deployment equality is the proof that nothing new was pushed.
+	assert.JSONEq(t, string(deploymentBeforeBytes), string(deploymentAfterBytes))
+	mockedOm.CheckOperationsDidntHappen(t, reflect.ValueOf(mockedOm.UpdateDeployment), reflect.ValueOf(mockedOm.UpdateAutomationConfig))
 }
 
 func TestMultiReplicaSetStateIsUsedWhenAnnotationsAreStripped(t *testing.T) {

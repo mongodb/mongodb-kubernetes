@@ -58,6 +58,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/replicaset"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/agents"
 	certspkg "github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/connectionstring"
 	operatorConstruct "github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct/scalers"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
@@ -130,6 +131,32 @@ func TestOpsManagerReconciler_ExternalAppDBRefMongoDBMultiClusterWatchesReferenc
 
 	assert.Contains(t, reconciler.resourceWatcher.GetWatchedResources(), key)
 	assert.Contains(t, reconciler.resourceWatcher.GetWatchedResources()[key], mock.ObjectKeyFromApiObject(testOm))
+}
+
+func TestOpsManagerS3ConfigUsesClusterMappingFromState(t *testing.T) {
+	ctx := context.Background()
+	mapping := map[string]int{clusters[0]: 5, clusters[1]: 3, clusters[2]: 8}
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetName("my-mrs").SetClusterSpecList(clusters).Build()
+	setMembers(mrs, 1, 1, 1)
+	testOm := DefaultOpsManagerBuilder().Build()
+	mrs.Namespace = testOm.Namespace
+	reconciler, c, _ := defaultTestOmReconciler(ctx, t, nil, "", "", testOm, nil, om.NewDefaultCachedOMConnectionFactory(), architectures.NonStatic)
+	require.NoError(t, c.Create(ctx, mrs))
+	state := NewMultiReplicaSetDeploymentState()
+	state.ClusterMapping = mapping
+	writeMultiReplicaSetDeploymentState(ctx, t, c, mrs, state)
+	require.Empty(t, mrs.Annotations)
+
+	getter, status := reconciler.getMongoDbForS3Config(ctx, testOm, omv1.S3Config{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: mrs.Name}})
+
+	require.True(t, status.IsOK())
+	connectionString := getter.BuildConnectionString("user", "password", "admin", connectionstring.SchemeMongoDB, nil)
+	for _, index := range mapping {
+		assert.Contains(t, connectionString, fmt.Sprintf("my-mrs-%d-0-svc", index))
+	}
+	for _, index := range []int{0, 1, 2} {
+		assert.NotContains(t, connectionString, fmt.Sprintf("my-mrs-%d-0-svc", index))
+	}
 }
 
 func TestOpsManagerReconciler_ExternalAppDBRefMongoDBMultiClusterEventHandlerRoutesOnlyWatchedObjects(t *testing.T) {
