@@ -1848,6 +1848,19 @@ func TestResizePVCsStorage(t *testing.T) {
 			t.Fatal("no pvc was compared while we should have at least detected and compared one")
 		}
 	}
+
+	// Later Pending passes must not update PVCs that already request the target size.
+	resourceVersions := map[string]string{}
+	for _, pvc := range pvcList.Items {
+		resourceVersions[pvc.Namespace+"/"+pvc.Name] = pvc.ResourceVersion
+	}
+	err = resizePVCsStorage(context.TODO(), fakeClient, createStatefulSet(testStsName, testStsNamespace, "30Gi", "30Gi", "20Gi"), zap.S())
+	assert.NoError(t, err)
+	pvcList = corev1.PersistentVolumeClaimList{}
+	assert.NoError(t, fakeClient.List(context.TODO(), &pvcList))
+	for _, pvc := range pvcList.Items {
+		assert.Equal(t, resourceVersions[pvc.Namespace+"/"+pvc.Name], pvc.ResourceVersion, pvc.Name)
+	}
 }
 
 // Helper function to create a StatefulSet
@@ -2083,6 +2096,20 @@ func TestHasFinishedResizing(t *testing.T) {
 		finished, err := hasFinishedResizing(ctx, fakeClient, sts)
 		assert.NoError(t, err)
 		assert.False(t, finished, "PVCs should not be finished resizing")
+	}
+
+	{
+		// Scenario 3: the provider rounded the capacity up, or the expansion only finishes on pod restart
+		fakeClient, _ := mock.NewDefaultFakeClient()
+		pvc1RoundedUp := createPVCWithCapacity("data-"+sts.Name+"-0", sts.Namespace, "22G")
+		pvc2OfflineExpansion := createPVCWithCapacity("logs-"+sts.Name+"-0", sts.Namespace, "10Gi")
+		pvc2OfflineExpansion.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue}}
+		require.NoError(t, fakeClient.Create(ctx, pvc1RoundedUp))
+		require.NoError(t, fakeClient.Create(ctx, pvc2OfflineExpansion))
+
+		finished, err := hasFinishedResizing(ctx, fakeClient, sts)
+		assert.NoError(t, err)
+		assert.True(t, finished, "a larger capacity or a pending file system resize should count as finished")
 	}
 }
 

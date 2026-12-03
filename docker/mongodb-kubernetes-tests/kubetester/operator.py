@@ -17,6 +17,7 @@ from kubetester.helm import (
     helm_uninstall,
     helm_upgrade,
 )
+from kubetester.kubetester import run_periodically
 from tests import test_logger
 
 OPERATOR_CRDS = (
@@ -186,6 +187,21 @@ class Operator(object):
             logger.info("Operator pods: %d", len(pods))
             logger.info("Operator spec: %s", pods[0].spec)
             logger.info("Operator status: %s", pods[0].status)
+
+    def scale(self, replicas: int):
+        """Scales the Operator Deployment and waits until it runs exactly that many pods."""
+        client.AppsV1Api(api_client=self.api_client).patch_namespaced_deployment_scale(
+            self.name, self.namespace, {"spec": {"replicas": replicas}}
+        )
+        if replicas:
+            self.wait_for_operator_ready()
+            return
+
+        def stopped() -> tuple[bool, str]:
+            pods = self.list_operator_pods()
+            return not pods, f"operator pods: {[p.metadata.name for p in pods]}"
+
+        run_periodically(stopped, timeout=120, sleep_time=3, msg=f"Operator Deployment {self.name} scale-down")
 
     def restart_operator_deployment(self):
         client.AppsV1Api(api_client=self.api_client).patch_namespaced_deployment_scale(
