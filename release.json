@@ -6,7 +6,7 @@
   "initDatabaseVersion": "1.17.0",
   "initOpsManagerVersion": "1.17.0",
   "databaseImageVersion": "1.17.0",
-  "agentVersion": "109.0.2.9380-1",
+  "agentVersion": "109.0.3.9449-1",
   "readinessProbeVersion": "1.0.24",
   "versionUpgradeHookVersion": "1.0.10",
   "openshift": {
@@ -38,8 +38,8 @@
     },
     {
       "9": {
-        "opsManagerVersion": "9.0.2",
-        "agentVersion": "109.0.2.9380-1"
+        "opsManagerVersion": "9.0.3",
+        "agentVersion": "109.0.3.9449-1"
       }
     }
   ],
