@@ -115,6 +115,8 @@ type ReplicaSetReconcilerHelper struct {
 	reconciler             *ReconcileMongoDbReplicaSet
 	log                    *zap.SugaredLogger
 	automationAgentVersion string
+	// rolloutStatus is set while the static-ga member pods are being replaced: the reconcile cannot finish yet.
+	rolloutStatus workflow.Status
 }
 
 func (r *ReconcileMongoDbReplicaSet) newReconcilerHelper(
@@ -499,6 +501,11 @@ func (r *ReplicaSetReconcilerHelper) Reconcile(ctx context.Context) (reconcile.R
 		return r.updateStatus(ctx, status)
 	}
 
+	// A static-ga rollout outlives this reconcile: report its progress and requeue until the members are replaced.
+	if r.rolloutStatus != nil && !r.rolloutStatus.IsOK() {
+		return r.updateStatus(ctx, r.rolloutStatus)
+	}
+
 	// === 6. Final steps
 	if scale.IsStillScaling(rs) {
 		return r.updateStatus(ctx, workflow.Pending("Continuing scaling operation for ReplicaSet %s, desiredMembers=%d, currentMembers=%d", rs.ObjectKey(), rs.DesiredReplicas(), scale.ReplicasThisReconciliation(rs)), mdbstatus.MembersOption(rs))
@@ -603,7 +610,7 @@ type deploymentOptionsRS struct {
 
 // Generic Kubernetes Resources
 // +kubebuilder:rbac:groups=core,resources=namespaces,verbs=list;watch,namespace=placeholder
-// +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch,namespace=placeholder
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch;delete,namespace=placeholder
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update,namespace=placeholder
 // +kubebuilder:rbac:groups=core,resources={secrets,configmaps},verbs=get;list;watch;create;delete;update,namespace=placeholder
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=create;get;list;watch;delete;update,namespace=placeholder
@@ -780,6 +787,13 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 	rsConfig := r.buildStatefulSetOptions(conn, projectConfig, deploymentOptions)(*rs)
 	sts := construct.DatabaseStatefulSetFromOptions(*rs, rsConfig, log)
 
+	// A user StatefulSetSpec or pod template override is merged after construction and can silently bypass the handshake.
+	if architectures.IsRunningStaticGAArchitecture(rs.Annotations, reconciler.defaultArchitecture) {
+		if err := validateStaticGAStatefulSet(sts); err != nil {
+			return workflow.Failed(err)
+		}
+	}
+
 	// Handle PVC resize if needed
 	if workflowStatus := r.handlePVCResize(ctx, &sts); !workflowStatus.IsOK() {
 		return workflowStatus
@@ -798,6 +812,10 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 		if status := r.publishDesiredInfraRevision(ctx, conn, expectedGeneration); !status.IsOK() {
 			return status
 		}
+		// Kubernetes never replaces the pods of an OnDelete StatefulSet, so the operator does it one at a time.
+		if status := r.coordinateRestarts(ctx, conn, expectedGeneration); !status.IsOK() {
+			return status
+		}
 	}
 
 	// Check StatefulSet status
@@ -807,6 +825,15 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 
 	log.Info("Updated StatefulSet for replica set")
 	return workflow.OK()
+}
+
+// validateStaticGAStatefulSet rejects a static-ga replica set StatefulSet whose agent would not take
+// part in the operator's pod-by-pod replacement handshake.
+func validateStaticGAStatefulSet(sts appsv1.StatefulSet) error {
+	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && construct.HasAgentInfraRevisionEnv(sts) {
+		return nil
+	}
+	return xerrors.Errorf("static-ga replica set requires update strategy OnDelete and the agent env %s", util.InfraRevisionEnv)
 }
 
 // publishDesiredInfraRevision publishes the StatefulSet revision that the agents should converge to.
