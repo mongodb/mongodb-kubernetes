@@ -4032,7 +4032,7 @@ func TestOpsManagerManagedCAConsumableByMongoDBProjectConfig(t *testing.T) {
 				// SSL_REQUIRE_VALID_MMS_CERTIFICATES reaches the agent through the settings file.
 				settings, err := operatorConstruct.DatabaseAgentSettingsConfigMap(sts, *operatorConstruct.AgentContainer(sts), stsOptions(*rs))
 				require.NoError(t, err)
-				assert.Contains(t, settings.Data[operatorConstruct.AgentSettingsFileName], "tlsRequireValidMMSServerCertificates=true\n")
+				assert.Contains(t, settings.Data[util.AgentSettingsFileName], "tlsRequireValidMMSServerCertificates=true\n")
 				deployment := om.NewDeployment()
 				deployment.ConfigureTLS(rs.GetSecurity(), rs.GetSecurity().GetTLSCAFilePath(util.TLSCaMountPath+"/ca-pem"), "")
 				assert.Equal(t, util.TLSCaMountPath+"/ca-pem", deployment["tls"].(map[string]any)["CAFilePath"])
