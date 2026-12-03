@@ -5,6 +5,7 @@ package featuregate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -22,7 +23,7 @@ type RBACRequirement struct {
 
 // RBACGate gates an optional feature on a member-cluster entry being registered in the
 // multicluster.Provider and its ServiceAccount holding the required RBAC there. It is
-// stateless: Enabled verifies the requirement via SelfSubjectAccessReview on every call,
+// stateless: Check verifies the requirement via SelfSubjectAccessReview on every call,
 // so granting or revoking the RBAC takes effect on the next probe.
 type RBACGate struct {
 	clusterName string
@@ -36,17 +37,16 @@ func NewRBACGate(clusterName string, provider *multicluster.Provider, req RBACRe
 	return &RBACGate{clusterName: clusterName, provider: provider, req: req}
 }
 
-// Enabled reports whether the member cluster's ServiceAccount currently holds the
-// required RBAC, verified via SelfSubjectAccessReview on every call. When it does not,
-// the returned reason says why; the reason is empty when enabled. It is a pure predicate:
-// it mutates no state.
-func (g *RBACGate) Enabled(ctx context.Context) (bool, string) {
+// Check returns nil when the member cluster's ServiceAccount currently holds the
+// required RBAC, verified via SelfSubjectAccessReview on every call. Otherwise the
+// returned error says why the feature is disabled. It mutates no state.
+func (g *RBACGate) Check(ctx context.Context) error {
 	if g.provider == nil || g.clusterName == "" {
-		return false, "no member cluster name is configured"
+		return errors.New("no member cluster name is configured")
 	}
 	entry, ok := g.provider.Get(g.clusterName)
 	if !ok {
-		return false, fmt.Sprintf("member cluster %q is not registered", g.clusterName)
+		return fmt.Errorf("member cluster %q is not registered", g.clusterName)
 	}
 	for _, verb := range g.req.Verbs {
 		review := &authorizationv1.SelfSubjectAccessReview{
@@ -59,11 +59,11 @@ func (g *RBACGate) Enabled(ctx context.Context) (bool, string) {
 			},
 		}
 		if err := entry.Client.Create(ctx, review); err != nil {
-			return false, fmt.Sprintf("could not check whether the ServiceAccount on member cluster %q may %s %s.%s: %s", g.clusterName, verb, g.req.Resource, g.req.Group, err)
+			return fmt.Errorf("could not check whether the ServiceAccount on member cluster %q may %s %s.%s: %s", g.clusterName, verb, g.req.Resource, g.req.Group, err)
 		}
 		if !review.Status.Allowed {
-			return false, fmt.Sprintf("the ServiceAccount on member cluster %q is not allowed to %s %s.%s", g.clusterName, verb, g.req.Resource, g.req.Group)
+			return fmt.Errorf("the ServiceAccount on member cluster %q is not allowed to %s %s.%s", g.clusterName, verb, g.req.Resource, g.req.Group)
 		}
 	}
-	return true, ""
+	return nil
 }

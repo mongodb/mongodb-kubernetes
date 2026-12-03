@@ -47,38 +47,33 @@ func entryWithClient(c client.Client) multicluster.Entry {
 	return multicluster.Entry{Cluster: multicluster.New(c), Client: c, ResourceName: "member-cluster"}
 }
 
-func isEnabled(ctx context.Context, gate *RBACGate) bool {
-	enabled, _ := gate.Enabled(ctx)
-	return enabled
-}
-
 func TestRBACGateDisabledReasons(t *testing.T) {
 	tests := []struct {
 		name           string
 		gateCluster    string
 		entryCluster   string
 		createErr      error
-		expectedReason string
+		expectedErr    string
 		expectedProbes int32
 	}{
 		{
-			name:           "empty cluster name",
-			gateCluster:    "",
-			entryCluster:   "",
-			expectedReason: "no member cluster name is configured",
+			name:         "empty cluster name",
+			gateCluster:  "",
+			entryCluster: "",
+			expectedErr:  "no member cluster name is configured",
 		},
 		{
-			name:           "member cluster not registered",
-			gateCluster:    "member",
-			entryCluster:   "other",
-			expectedReason: `member cluster "member" is not registered`,
+			name:         "member cluster not registered",
+			gateCluster:  "member",
+			entryCluster: "other",
+			expectedErr:  `member cluster "member" is not registered`,
 		},
 		{
 			name:           "SSAR create fails",
 			gateCluster:    "member",
 			entryCluster:   "member",
 			createErr:      errors.New("connection refused"),
-			expectedReason: `could not check whether the ServiceAccount on member cluster "member" may get clustermongodbroles.mongodb.com: connection refused`,
+			expectedErr:    `could not check whether the ServiceAccount on member cluster "member" may get clustermongodbroles.mongodb.com: connection refused`,
 			expectedProbes: 1,
 		},
 		{
@@ -86,7 +81,7 @@ func TestRBACGateDisabledReasons(t *testing.T) {
 			name:           "SSAR denies",
 			gateCluster:    "member",
 			entryCluster:   "member",
-			expectedReason: `the ServiceAccount on member cluster "member" is not allowed to get clustermongodbroles.mongodb.com`,
+			expectedErr:    `the ServiceAccount on member cluster "member" is not allowed to get clustermongodbroles.mongodb.com`,
 			expectedProbes: 1,
 		},
 	}
@@ -100,9 +95,7 @@ func TestRBACGateDisabledReasons(t *testing.T) {
 			var probes atomic.Int32
 			provider.Set(ctx, tc.entryCluster, entryWithClient(ssarClient(&allowed, &probes, tc.createErr)))
 
-			enabled, reason := gate.Enabled(ctx)
-			assert.False(t, enabled)
-			assert.Equal(t, tc.expectedReason, reason)
+			assert.EqualError(t, gate.Check(ctx), tc.expectedErr)
 			assert.Equal(t, tc.expectedProbes, probes.Load())
 		})
 	}
@@ -113,16 +106,14 @@ func TestRBACGateEnabledWhenSSARAllows(t *testing.T) {
 	provider := multicluster.NewProvider()
 	gate := NewRBACGate("member", provider, testRequirement)
 
-	assert.False(t, isEnabled(ctx, gate))
+	assert.Error(t, gate.Check(ctx))
 
 	var allowed atomic.Bool
 	var probes atomic.Int32
 	allowed.Store(true)
 	provider.Set(ctx, "member", entryWithClient(ssarClient(&allowed, &probes, nil)))
 
-	enabled, reason := gate.Enabled(ctx)
-	assert.True(t, enabled)
-	assert.Empty(t, reason)
+	assert.NoError(t, gate.Check(ctx))
 	assert.Equal(t, int32(len(testRequirement.Verbs)), probes.Load())
 }
 
@@ -135,10 +126,10 @@ func TestRBACGateDisabledWhenMemberClusterEntryRemoved(t *testing.T) {
 	var probes atomic.Int32
 	allowed.Store(true)
 	provider.Set(ctx, "member", entryWithClient(ssarClient(&allowed, &probes, nil)))
-	assert.True(t, isEnabled(ctx, gate))
+	assert.NoError(t, gate.Check(ctx))
 
 	provider.Delete(ctx, "member", "member-cluster")
-	assert.False(t, isEnabled(ctx, gate))
+	assert.Error(t, gate.Check(ctx))
 }
 
 func TestRBACGateProbesEveryCall(t *testing.T) {
@@ -150,18 +141,18 @@ func TestRBACGateProbesEveryCall(t *testing.T) {
 	var probes atomic.Int32
 	provider.Set(ctx, "member", entryWithClient(ssarClient(&allowed, &probes, nil)))
 
-	// Every Enabled call reflects the current RBAC state and re-probes: there is no
+	// Every Check call reflects the current RBAC state and re-probes: there is no
 	// caching or throttling.
-	assert.False(t, isEnabled(ctx, gate))
+	assert.Error(t, gate.Check(ctx))
 	assert.Equal(t, int32(1), probes.Load())
 
 	probes.Store(0)
 	allowed.Store(true)
-	assert.True(t, isEnabled(ctx, gate))
+	assert.NoError(t, gate.Check(ctx))
 	assert.Equal(t, int32(len(testRequirement.Verbs)), probes.Load())
 
 	probes.Store(0)
 	allowed.Store(false)
-	assert.False(t, isEnabled(ctx, gate))
+	assert.Error(t, gate.Check(ctx))
 	assert.Equal(t, int32(1), probes.Load())
 }

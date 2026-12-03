@@ -286,8 +286,8 @@ func (r *ReconcileCommonController) getRoles(ctx context.Context, db mdbv1.DbCom
 
 	var roles []mdbv1.MongoDBRole
 	if len(roleRefs) > 0 {
-		if enabled, reason := r.clusterMongoDBRolesGate.Enabled(ctx); !enabled {
-			return nil, clusterMongoDBRolesUnavailableErr(reason)
+		if err := r.clusterMongoDBRolesGate.Check(ctx); err != nil {
+			return nil, clusterMongoDBRolesUnavailableErr(err.Error())
 		}
 		entry, ok := r.memberClustersProvider.Get(r.clusterIdentity)
 		if !ok {
