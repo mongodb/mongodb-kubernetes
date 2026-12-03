@@ -3,9 +3,11 @@ package operator
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"golang.org/x/xerrors"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,6 +18,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/process"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/agents"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/workflow"
+	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
 )
 
@@ -35,10 +38,23 @@ type restartDecision struct {
 	Reason       string
 }
 
+// restartMember is a member pod with the revision its StatefulSet is rolling out.
+type restartMember struct {
+	Pod            corev1.Pod
+	UpdateRevision string
+}
+
+// restartTarget is one StatefulSet of the resource, with the client of the cluster it lives in.
+type restartTarget struct {
+	client             kubernetesClient.Client
+	key                client.ObjectKey
+	expectedGeneration int64
+}
+
 // decideNextRestart picks the single member pod that may be deleted now. static-ga member pods are only ever
 // replaced by the operator, so a pod is deleted only once its agent has parked the process and every other member
 // is healthy and already converged, which keeps the replica set at most one member down.
-func decideNextRestart(updateRevision string, expectedPods int, pods []corev1.Pod, cluster agents.MongoDBClusterStateInOM, now time.Time) restartDecision {
+func decideNextRestart(expectedPods int, members []restartMember, cluster agents.MongoDBClusterStateInOM, now time.Time) restartDecision {
 	// A pod's process is named either after the pod or with the k8s/<namespace> prefix, depending on the agent.
 	stateByProcessName := make(map[string]agents.ProcessState, len(cluster.ProcessStateMap))
 	for _, state := range cluster.ProcessStateMap {
@@ -57,9 +73,9 @@ func decideNextRestart(updateRevision string, expectedPods int, pods []corev1.Po
 	decision := restartDecision{ExpectedPods: expectedPods}
 	preparedPodIndex := -1
 	var preparedPods []string
-	for i := range pods {
-		pod := &pods[i]
-		if pod.Labels[controllerRevisionHashLabel] == updateRevision {
+	for i := range members {
+		pod := &members[i].Pod
+		if pod.Labels[controllerRevisionHashLabel] == members[i].UpdateRevision {
 			decision.UpdatedPods++
 		} else {
 			decision.Rolling = true
@@ -83,27 +99,27 @@ func decideNextRestart(updateRevision string, expectedPods int, pods []corev1.Po
 		return decision
 	}
 
-	prepared := &pods[preparedPodIndex]
-	if prepared.Labels[controllerRevisionHashLabel] == updateRevision {
+	prepared := &members[preparedPodIndex].Pod
+	if prepared.Labels[controllerRevisionHashLabel] == members[preparedPodIndex].UpdateRevision {
 		decision.Reason = fmt.Sprintf("pod %s is already on the desired revision", prepared.Name)
 		return decision
 	}
-	if len(pods) != expectedPods {
-		decision.Reason = fmt.Sprintf("expected %d pods, found %d", expectedPods, len(pods))
+	if len(members) != expectedPods {
+		decision.Reason = fmt.Sprintf("expected %d pods, found %d", expectedPods, len(members))
 		return decision
 	}
-	if decision.ReadyPods != len(pods) {
-		decision.Reason = fmt.Sprintf("only %d of %d pods are ready", decision.ReadyPods, len(pods))
+	if decision.ReadyPods != len(members) {
+		decision.Reason = fmt.Sprintf("only %d of %d pods are ready", decision.ReadyPods, len(members))
 		return decision
 	}
 
-	for i := range pods {
+	for i := range members {
 		if i == preparedPodIndex {
 			continue
 		}
-		pod := &pods[i]
+		pod := &members[i].Pod
 		state, ok := stateForPod(pod)
-		if pod.Labels[controllerRevisionHashLabel] == updateRevision {
+		if pod.Labels[controllerRevisionHashLabel] == members[i].UpdateRevision {
 			if !ok || state.GoalVersionAchieved < cluster.GoalVersion || len(state.Plan) != 0 || state.IsStale() {
 				decision.Reason = fmt.Sprintf("pod %s has not reached the goal state in Ops Manager yet", pod.Name)
 				return decision
@@ -139,61 +155,83 @@ func podIsReady(pod *corev1.Pod) bool {
 // coordinateRestarts deletes at most one member pod per reconcile, and only once its agent has prepared the process
 // for the replacement. Until every member runs the update revision the reconcile reports progress and requeues.
 func (r *ReplicaSetReconcilerHelper) coordinateRestarts(ctx context.Context, conn om.Connection, expectedGeneration int64) workflow.Status {
-	rs := r.resource
-	log := r.log
+	target := restartTarget{client: r.reconciler.client, key: r.resource.ObjectKey(), expectedGeneration: expectedGeneration}
+	rollout, status := coordinateRestarts(ctx, conn, r.resource.Name, []restartTarget{target}, r.log)
+	r.rolloutStatus = rollout
+	return status
+}
 
-	revision, err := statefulset.GetUpdateRevision(ctx, rs.Namespace, rs.Name, &expectedGeneration, r.reconciler.client)
-	if err != nil {
-		return workflow.Failed(err)
-	}
-	if revision == "" {
-		return workflow.Pending("StatefulSet %s revision is not available yet", rs.Name).WithRetry(3)
-	}
+// coordinateRestarts runs one restart pass over the StatefulSets of a resource, which may live in different clusters.
+// rollout is the non-blocking progress status (nil when no StatefulSet is rolling out); status is what the reconcile
+// must return now.
+func coordinateRestarts(ctx context.Context, conn om.Connection, resourceName string, targets []restartTarget, log *zap.SugaredLogger) (rollout workflow.Status, status workflow.Status) {
+	var members []restartMember
+	var memberClients []kubernetesClient.Client
+	var revisions []string
+	expectedPods := 0
+	for _, target := range targets {
+		revision, err := statefulset.GetUpdateRevision(ctx, target.key.Namespace, target.key.Name, &target.expectedGeneration, target.client)
+		if err != nil {
+			return nil, workflow.Failed(err)
+		}
+		if revision == "" {
+			return nil, workflow.Pending("StatefulSet %s revision is not available yet", target.key.Name).WithRetry(3)
+		}
 
-	sts, err := r.reconciler.client.GetStatefulSet(ctx, rs.ObjectKey())
-	if err != nil {
-		return workflow.Failed(err)
-	}
-	pods := &corev1.PodList{}
-	if err := r.reconciler.client.List(ctx, pods, client.InNamespace(rs.Namespace), client.MatchingLabels(sts.Spec.Selector.MatchLabels)); err != nil {
-		return workflow.Failed(err)
+		sts, err := target.client.GetStatefulSet(ctx, target.key)
+		if err != nil {
+			return nil, workflow.Failed(err)
+		}
+		pods := &corev1.PodList{}
+		if err := target.client.List(ctx, pods, client.InNamespace(target.key.Namespace), client.MatchingLabels(sts.Spec.Selector.MatchLabels)); err != nil {
+			return nil, workflow.Failed(err)
+		}
+		for _, pod := range pods.Items {
+			members = append(members, restartMember{Pod: pod, UpdateRevision: revision})
+			memberClients = append(memberClients, target.client)
+		}
+		revisions = append(revisions, revision)
+		expectedPods += int(*sts.Spec.Replicas)
 	}
 
 	cluster, err := agents.GetMongoDBClusterState(ctx, conn)
 	if err != nil {
-		return workflow.Failed(err)
+		return nil, workflow.Failed(err)
 	}
 
-	decision := decideNextRestart(revision, int(*sts.Spec.Replicas), pods.Items, cluster, time.Now())
+	decision := decideNextRestart(expectedPods, members, cluster, time.Now())
 	switch {
 	case decision.Rolling:
-		r.rolloutStatus = workflow.Pending("StatefulSet %s is rolling out revision %s: %d/%d pods updated", rs.Name, revision, decision.UpdatedPods, decision.ExpectedPods).WithRetry(10)
+		slices.Sort(revisions)
+		revisions = slices.Compact(revisions)
+		rollout = workflow.Pending("StatefulSet %s is rolling out revision %s: %d/%d pods updated", resourceName, strings.Join(revisions, ", "), decision.UpdatedPods, decision.ExpectedPods).WithRetry(10)
 	case decision.ReadyPods != decision.ExpectedPods:
-		return workflow.Pending("StatefulSet %s: not all pods are ready (wanted: %d, ready: %d)", rs.Name, decision.ExpectedPods, decision.ReadyPods).WithRetry(3)
+		return nil, workflow.Pending("StatefulSet %s: not all pods are ready (wanted: %d, ready: %d)", resourceName, decision.ExpectedPods, decision.ReadyPods).WithRetry(3)
 	}
 
 	if decision.PodToDelete == nil {
 		// Only a rollout in progress is worth an Info line; at steady state this runs on every reconcile.
 		if decision.Rolling {
-			log.Infof("Not restarting a member of replica set %s: %s", rs.Name, decision.Reason)
+			log.Infof("Not restarting a member of replica set %s: %s", resourceName, decision.Reason)
 		}
-		return workflow.OK()
+		return rollout, workflow.OK()
 	}
 
 	pod := decision.PodToDelete
-	log.Infof("Restarting pod %s of replica set %s on revision %s: %s", pod.Name, rs.Name, revision, decision.Reason)
+	i := slices.IndexFunc(members, func(m restartMember) bool { return m.Pod.Name == pod.Name })
+	log.Infof("Restarting pod %s of replica set %s on revision %s: %s", pod.Name, resourceName, members[i].UpdateRevision, decision.Reason)
 	// The UID precondition keeps a pod that was recreated in the meantime from being deleted.
-	if err := r.reconciler.client.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil {
+	if err := memberClients[i].Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil {
 		if errors.IsNotFound(err) {
 			log.Infof("Pod %s was already deleted: %s", pod.Name, err)
-			return workflow.OK()
+			return rollout, workflow.OK()
 		}
 		if errors.IsConflict(err) {
 			log.Infof("Pod %s was replaced while it was being restarted: %s", pod.Name, err)
-			return workflow.Pending("Pod %s was replaced while it was being restarted", pod.Name).WithRetry(3)
+			return rollout, workflow.Pending("Pod %s was replaced while it was being restarted", pod.Name).WithRetry(3)
 		}
-		return workflow.Failed(xerrors.Errorf("failed to delete pod %s: %w", pod.Name, err))
+		return rollout, workflow.Failed(xerrors.Errorf("failed to delete pod %s: %w", pod.Name, err))
 	}
 
-	return workflow.OK()
+	return rollout, workflow.OK()
 }
