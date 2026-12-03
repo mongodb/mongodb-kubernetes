@@ -1,22 +1,29 @@
 package operator
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
+	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/agents"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/pkg/dns"
+	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
+	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 )
 
 const (
@@ -30,6 +37,10 @@ const (
 	restartTestGoalVersion = 42
 	// restartTestReplicaSetName is the replica set the tests build; member pods and processes are named after it.
 	restartTestReplicaSetName = "temple"
+	// restartTestClusterAUpdateRevision and restartTestClusterBUpdateRevision are the update revisions of two
+	// StatefulSets of the same resource, one per member cluster.
+	restartTestClusterAUpdateRevision = "temple-a-5d9f8b7c6d"
+	restartTestClusterBUpdateRevision = "temple-b-5d9f8b7c6d"
 )
 
 func restartTestPod(name, revision string, ready bool) corev1.Pod {
@@ -82,10 +93,25 @@ func restartTestWaitingExecution(automationConfigVersion int, reportedAt time.Ti
 	}
 }
 
+// restartTestMembersOn makes each pod a member of a StatefulSet rolling out updateRevision.
+func restartTestMembersOn(updateRevision string, pods ...corev1.Pod) []restartMember {
+	members := make([]restartMember, 0, len(pods))
+	for _, pod := range pods {
+		members = append(members, restartMember{Pod: pod, UpdateRevision: updateRevision})
+	}
+
+	return members
+}
+
 // restartTestCluster builds the OM state of the three members, replacing the states for the overridden pod names.
 func restartTestCluster(overrides map[string]agents.ProcessState, without ...string) agents.MongoDBClusterStateInOM {
+	return restartTestClusterOf([]string{"temple-0", "temple-1", "temple-2"}, overrides, without...)
+}
+
+// restartTestClusterOf builds the OM state of the named members at goal, replacing the overridden ones.
+func restartTestClusterOf(names []string, overrides map[string]agents.ProcessState, without ...string) agents.MongoDBClusterStateInOM {
 	processStates := map[string]agents.ProcessState{}
-	for _, name := range []string{"temple-0", "temple-1", "temple-2"} {
+	for _, name := range names {
 		processStates[name] = restartTestProcessState(name, restartTestGoalVersion, time.Now())
 	}
 	for name, state := range overrides {
@@ -104,29 +130,29 @@ func TestDecideNextRestart(t *testing.T) {
 	stalePing := now.Add(-agents.StaleProcessDuration - time.Minute)
 
 	// rolloutInProgress is a replica set where temple-1 still runs the old revision.
-	rolloutInProgress := func() []corev1.Pod {
-		return []corev1.Pod{
+	rolloutInProgress := func() []restartMember {
+		return restartTestMembersOn(restartTestUpdateRevision,
 			restartTestPod("temple-0", restartTestUpdateRevision, true),
 			restartTestPod("temple-1", restartTestOldRevision, true),
 			restartTestPod("temple-2", restartTestUpdateRevision, true),
-		}
+		)
 	}
 
 	// rolloutStart is a replica set where no member runs the update revision yet.
-	rolloutStart := func() []corev1.Pod {
-		return []corev1.Pod{
+	rolloutStart := func() []restartMember {
+		return restartTestMembersOn(restartTestUpdateRevision,
 			restartTestPod("temple-0", restartTestOldRevision, true),
 			restartTestPod("temple-1", restartTestOldRevision, true),
 			restartTestPod("temple-2", restartTestOldRevision, true),
-		}
+		)
 	}
 
-	allOnDesiredRevision := func() []corev1.Pod {
-		return []corev1.Pod{
+	allOnDesiredRevision := func() []restartMember {
+		return restartTestMembersOn(restartTestUpdateRevision,
 			restartTestPod("temple-0", restartTestUpdateRevision, true),
 			restartTestPod("temple-1", restartTestUpdateRevision, true),
 			restartTestPod("temple-2", restartTestUpdateRevision, true),
-		}
+		)
 	}
 
 	// preparedMember is how an agent reports a member right before its pod is replaced.
@@ -153,9 +179,29 @@ func TestDecideNextRestart(t *testing.T) {
 	pendingPlan := restartTestProcessState("temple-0", restartTestGoalVersion, freshPing)
 	pendingPlan.Plan = []string{"StartServer"}
 
+	// twoClusters is the members of cluster a and cluster b, each on its own StatefulSet's update revision.
+	twoClusters := func(clusterA, clusterB []corev1.Pod) []restartMember {
+		return append(restartTestMembersOn(restartTestClusterAUpdateRevision, clusterA...), restartTestMembersOn(restartTestClusterBUpdateRevision, clusterB...)...)
+	}
+	multiCluster := func(overrides map[string]agents.ProcessState) agents.MongoDBClusterStateInOM {
+		return restartTestClusterOf([]string{"temple-a-0", "temple-a-1", "temple-b-0", "temple-b-1"}, overrides)
+	}
+	clusterAOnOwnRevision := []corev1.Pod{
+		restartTestPod("temple-a-0", restartTestClusterAUpdateRevision, true),
+		restartTestPod("temple-a-1", restartTestClusterAUpdateRevision, true),
+	}
+	clusterBOnOwnRevision := []corev1.Pod{
+		restartTestPod("temple-b-0", restartTestClusterBUpdateRevision, true),
+		restartTestPod("temple-b-1", restartTestClusterBUpdateRevision, true),
+	}
+	clusterAWithOldPod := []corev1.Pod{
+		restartTestPod("temple-a-0", restartTestClusterAUpdateRevision, true),
+		restartTestPod("temple-a-1", restartTestOldRevision, true),
+	}
+
 	tests := []struct {
 		name            string
-		pods            []corev1.Pod
+		members         []restartMember
 		expectedPods    int
 		cluster         agents.MongoDBClusterStateInOM
 		expectedDelete  string
@@ -166,7 +212,7 @@ func TestDecideNextRestart(t *testing.T) {
 	}{
 		{
 			name:            "no pod is waiting for its replacement",
-			pods:            rolloutInProgress(),
+			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(nil),
 			expectedRolling: true,
@@ -176,7 +222,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "one prepared pod on the old revision is deleted",
-			pods:            rolloutInProgress(),
+			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": prepared}),
 			expectedDelete:  "temple-1",
@@ -187,7 +233,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:         "two prepared pods are never replaced together",
-			pods:         rolloutInProgress(),
+			members:      rolloutInProgress(),
 			expectedPods: 3,
 			cluster: restartTestCluster(map[string]agents.ProcessState{
 				"temple-1": prepared,
@@ -200,7 +246,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a stale report does not count as waiting",
-			pods:            rolloutInProgress(),
+			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": preparedMember("temple-1", restartTestReplacementExecution(restartTestGoalVersion, now.Add(-om.StaleProcessDuration-time.Minute)))}),
 			expectedRolling: true,
@@ -210,7 +256,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a report for another automation config version does not count as waiting",
-			pods:            rolloutInProgress(),
+			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": preparedMember("temple-1", restartTestReplacementExecution(restartTestGoalVersion-1, now))}),
 			expectedRolling: true,
@@ -220,7 +266,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a prepared pod without a process state does not count as waiting",
-			pods:            rolloutInProgress(),
+			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(nil, "temple-1"),
 			expectedRolling: true,
@@ -230,7 +276,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a prepared pod already on the desired revision is not deleted",
-			pods:            allOnDesiredRevision(),
+			members:         allOnDesiredRevision(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": prepared}),
 			expectedRolling: false,
@@ -240,11 +286,11 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name: "a pod that is not ready blocks the replacement",
-			pods: []corev1.Pod{
+			members: restartTestMembersOn(restartTestUpdateRevision,
 				restartTestPod("temple-0", restartTestUpdateRevision, true),
 				restartTestPod("temple-1", restartTestOldRevision, true),
 				restartTestPod("temple-2", restartTestUpdateRevision, false),
-			},
+			),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": prepared}),
 			expectedRolling: true,
@@ -254,11 +300,11 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name: "a terminating pod blocks the replacement",
-			pods: []corev1.Pod{
+			members: restartTestMembersOn(restartTestUpdateRevision,
 				restartTestPod("temple-0", restartTestUpdateRevision, true),
 				restartTestPod("temple-1", restartTestOldRevision, true),
 				restartTestTerminatingPod(restartTestPod("temple-2", restartTestUpdateRevision, true)),
-			},
+			),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": prepared}),
 			expectedRolling: true,
@@ -268,10 +314,10 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name: "a missing pod blocks the replacement",
-			pods: []corev1.Pod{
+			members: restartTestMembersOn(restartTestUpdateRevision,
 				restartTestPod("temple-0", restartTestUpdateRevision, true),
 				restartTestPod("temple-1", restartTestOldRevision, true),
-			},
+			),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": prepared}),
 			expectedRolling: true,
@@ -281,7 +327,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a replaced pod with a pending plan blocks the replacement",
-			pods:            rolloutInProgress(),
+			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": pendingPlan, "temple-1": prepared}),
 			expectedRolling: true,
@@ -291,7 +337,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a replaced pod behind the goal version blocks the replacement",
-			pods:            rolloutInProgress(),
+			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": restartTestProcessState("temple-0", restartTestGoalVersion-1, freshPing), "temple-1": prepared}),
 			expectedRolling: true,
@@ -301,7 +347,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a replaced pod with a stale agent ping blocks the replacement",
-			pods:            rolloutInProgress(),
+			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": restartTestProcessState("temple-0", restartTestGoalVersion, stalePing), "temple-1": prepared}),
 			expectedRolling: true,
@@ -311,7 +357,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a replaced pod without a process state blocks the replacement",
-			pods:            rolloutInProgress(),
+			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": prepared}, "temple-0"),
 			expectedRolling: true,
@@ -321,7 +367,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "process names with the k8s/<namespace>/ prefix are matched",
-			pods:            rolloutInProgress(),
+			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": preparedMember("k8s/"+mock.TestNamespace+"/temple-1", restartTestReplacementExecution(restartTestGoalVersion, now))}),
 			expectedDelete:  "temple-1",
@@ -332,7 +378,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "peers at goal do not block the replacement",
-			pods:            rolloutStart(),
+			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-2": preparedLast}),
 			expectedDelete:  "temple-2",
@@ -343,7 +389,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "peers waiting for their turn do not block the replacement",
-			pods:            rolloutStart(),
+			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": waitingPeer("temple-0"), "temple-1": waitingPeer("temple-1"), "temple-2": preparedLast}),
 			expectedDelete:  "temple-2",
@@ -354,7 +400,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a peer executing another step blocks the replacement",
-			pods:            rolloutStart(),
+			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": atGoalWith("temple-0", &om.ProcessExecution{AutomationConfigVersion: restartTestGoalVersion, Step: "StartFresh", ReportedAt: now}), "temple-2": preparedLast}),
 			expectedRolling: true,
@@ -364,7 +410,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a peer behind the goal without a step report blocks the replacement",
-			pods:            rolloutStart(),
+			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": restartTestProcessState("temple-0", restartTestGoalVersion-1, freshPing), "temple-2": preparedLast}),
 			expectedRolling: true,
@@ -374,7 +420,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a peer with a pending plan and no step report blocks the replacement",
-			pods:            rolloutStart(),
+			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": pendingPlan, "temple-2": preparedLast}),
 			expectedRolling: true,
@@ -384,7 +430,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a peer with a stale step report blocks the replacement",
-			pods:            rolloutStart(),
+			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": atGoalWith("temple-0", restartTestWaitingExecution(restartTestGoalVersion, now.Add(-om.StaleProcessDuration-time.Minute))), "temple-2": preparedLast}),
 			expectedRolling: true,
@@ -394,7 +440,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a peer with a step report for another config version blocks the replacement",
-			pods:            rolloutStart(),
+			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": atGoalWith("temple-0", restartTestWaitingExecution(restartTestGoalVersion-1, now)), "temple-2": preparedLast}),
 			expectedRolling: true,
@@ -404,7 +450,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a peer with a stale agent ping blocks the replacement",
-			pods:            rolloutStart(),
+			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": restartTestProcessState("temple-0", restartTestGoalVersion, stalePing), "temple-2": preparedLast}),
 			expectedRolling: true,
@@ -414,7 +460,7 @@ func TestDecideNextRestart(t *testing.T) {
 		},
 		{
 			name:            "a peer without a process state blocks the replacement",
-			pods:            rolloutStart(),
+			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-2": preparedLast}, "temple-0"),
 			expectedRolling: true,
@@ -423,8 +469,72 @@ func TestDecideNextRestart(t *testing.T) {
 			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
 		},
 		{
+			name:            "pods on their own StatefulSet's revision are updated",
+			members:         twoClusters(clusterAOnOwnRevision, clusterBOnOwnRevision),
+			expectedPods:    4,
+			cluster:         multiCluster(nil),
+			expectedRolling: false,
+			expectedUpdated: 4,
+			expectedReady:   4,
+			expectedReason:  restartNoWaitingReason,
+		},
+		{
+			name:            "a parked pod in cluster a is deleted while cluster b is at goal",
+			members:         twoClusters(clusterAWithOldPod, clusterBOnOwnRevision),
+			expectedPods:    4,
+			cluster:         multiCluster(map[string]agents.ProcessState{"temple-a-1": preparedMember("temple-a-1", restartTestReplacementExecution(restartTestGoalVersion, now))}),
+			expectedDelete:  "temple-a-1",
+			expectedRolling: true,
+			expectedUpdated: 3,
+			expectedReady:   4,
+			expectedReason:  "agent on pod temple-a-1 is waiting for node replacement",
+		},
+		{
+			name:         "parked pods in different clusters are never replaced together",
+			members:      twoClusters(clusterAWithOldPod, []corev1.Pod{restartTestPod("temple-b-0", restartTestOldRevision, true), restartTestPod("temple-b-1", restartTestClusterBUpdateRevision, true)}),
+			expectedPods: 4,
+			cluster: multiCluster(map[string]agents.ProcessState{
+				"temple-a-1": preparedMember("temple-a-1", restartTestReplacementExecution(restartTestGoalVersion, now)),
+				"temple-b-0": preparedMember("temple-b-0", restartTestReplacementExecution(restartTestGoalVersion, now)),
+			}),
+			expectedRolling: true,
+			expectedUpdated: 2,
+			expectedReady:   4,
+			expectedReason:  "2 pods are waiting for node replacement (temple-a-1, temple-b-0), expected exactly one",
+		},
+		{
+			name:            "a not ready pod in another cluster blocks the replacement",
+			members:         twoClusters(clusterAWithOldPod, []corev1.Pod{restartTestPod("temple-b-0", restartTestClusterBUpdateRevision, true), restartTestPod("temple-b-1", restartTestClusterBUpdateRevision, false)}),
+			expectedPods:    4,
+			cluster:         multiCluster(map[string]agents.ProcessState{"temple-a-1": preparedMember("temple-a-1", restartTestReplacementExecution(restartTestGoalVersion, now))}),
+			expectedRolling: true,
+			expectedUpdated: 3,
+			expectedReady:   3,
+			expectedReason:  "only 3 of 4 pods are ready",
+		},
+		{
+			name:            "a member of another cluster that is not settled blocks the replacement",
+			members:         twoClusters(clusterAWithOldPod, []corev1.Pod{restartTestPod("temple-b-0", restartTestOldRevision, true), restartTestPod("temple-b-1", restartTestClusterBUpdateRevision, true)}),
+			expectedPods:    4,
+			cluster:         multiCluster(map[string]agents.ProcessState{"temple-a-1": preparedMember("temple-a-1", restartTestReplacementExecution(restartTestGoalVersion, now)), "temple-b-0": atGoalWith("temple-b-0", &om.ProcessExecution{AutomationConfigVersion: restartTestGoalVersion, Step: "StartFresh", ReportedAt: now})}),
+			expectedRolling: true,
+			expectedUpdated: 2,
+			expectedReady:   4,
+			expectedReason:  "pod temple-b-0 is not settled in Ops Manager yet",
+		},
+		{
+			name:            "expected pods are counted across clusters",
+			members:         twoClusters(clusterAWithOldPod, []corev1.Pod{restartTestPod("temple-b-0", restartTestClusterBUpdateRevision, true)}),
+			expectedPods:    4,
+			cluster:         multiCluster(map[string]agents.ProcessState{"temple-a-1": preparedMember("temple-a-1", restartTestReplacementExecution(restartTestGoalVersion, now))}),
+			expectedRolling: true,
+			expectedUpdated: 2,
+			expectedReady:   3,
+			expectedReason:  "expected 4 pods, found 3",
+		},
+		{
 			name:            "every pod is on the desired revision",
-			pods:            allOnDesiredRevision(),
+			members:         allOnDesiredRevision(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(nil),
 			expectedRolling: false,
@@ -436,7 +546,7 @@ func TestDecideNextRestart(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			decision := decideNextRestart(restartTestUpdateRevision, tt.expectedPods, tt.pods, tt.cluster, now)
+			decision := decideNextRestart(tt.expectedPods, tt.members, tt.cluster, now)
 
 			if tt.expectedDelete == "" {
 				assert.Nil(t, decision.PodToDelete)
@@ -552,4 +662,124 @@ func restartTestOMConnection(processes ...om.ProcessStatus) *om.MockedOmConnecti
 	restartTestReportProcesses(conn, hostnames, processes)
 
 	return conn
+}
+
+// restartTestClusterStatefulSet is the StatefulSet of one member cluster of the resource.
+func restartTestClusterStatefulSet(name string, replicas int32) appsv1.StatefulSet {
+	return appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: mock.TestNamespace},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: new(replicas),
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
+		},
+	}
+}
+
+// TestCoordinateRestartsAcrossStatefulSets checks that one restart pass deletes through the client of the cluster
+// that owns the chosen pod and leaves the other cluster's pods alone.
+func TestCoordinateRestartsAcrossStatefulSets(t *testing.T) {
+	ctx := context.Background()
+	const replicas = 2
+	stsA := restartTestClusterStatefulSet("temple-a", replicas)
+	stsB := restartTestClusterStatefulSet("temple-b", replicas)
+
+	tests := []struct {
+		name                      string
+		clusterASecondPodRevision string
+		clusterBSecondPodRevision string
+		expectedGenerationA       int64
+		processes                 []om.ProcessStatus
+		expectedDeletedPod        string
+		expectedPhase             status.Phase
+		expectedMessage           string
+		expectedRolloutStatus     string
+	}{
+		{
+			name:                      "a prepared pod is deleted through its own cluster",
+			clusterASecondPodRevision: restartTestOldRevision,
+			clusterBSecondPodRevision: restartTestClusterBUpdateRevision,
+			processes:                 []om.ProcessStatus{restartTestAtGoalProcess("temple-a-0"), restartTestPreparedProcess("temple-a-1"), restartTestAtGoalProcess("temple-b-0"), restartTestAtGoalProcess("temple-b-1")},
+			expectedDeletedPod:        "temple-a-1",
+			expectedPhase:             status.PhaseRunning,
+			expectedRolloutStatus:     "StatefulSet temple is rolling out revision %s, %s: 3/4 pods updated",
+		},
+		{
+			name:                      "a prepared pod of the second cluster is deleted through that cluster",
+			clusterASecondPodRevision: restartTestClusterAUpdateRevision,
+			clusterBSecondPodRevision: restartTestOldRevision,
+			processes:                 []om.ProcessStatus{restartTestAtGoalProcess("temple-a-0"), restartTestAtGoalProcess("temple-a-1"), restartTestAtGoalProcess("temple-b-0"), restartTestPreparedProcess("temple-b-1")},
+			expectedDeletedPod:        "temple-b-1",
+			expectedPhase:             status.PhaseRunning,
+			expectedRolloutStatus:     "StatefulSet temple is rolling out revision %s, %s: 3/4 pods updated",
+		},
+		{
+			name:                      "a revision that is not available in the first cluster blocks the restart",
+			clusterASecondPodRevision: restartTestOldRevision,
+			clusterBSecondPodRevision: restartTestClusterBUpdateRevision,
+			expectedGenerationA:       1,
+			processes:                 []om.ProcessStatus{restartTestAtGoalProcess("temple-a-0"), restartTestPreparedProcess("temple-a-1"), restartTestAtGoalProcess("temple-b-0"), restartTestAtGoalProcess("temple-b-1")},
+			expectedPhase:             status.PhasePending,
+			expectedMessage:           "StatefulSet temple-a revision is not available yet",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clientA, _ := mock.NewDefaultFakeClient(restartTestClusterObjects(&stsA, restartTestClusterAUpdateRevision, tt.clusterASecondPodRevision)...)
+			clientB, _ := mock.NewDefaultFakeClient(restartTestClusterObjects(&stsB, restartTestClusterBUpdateRevision, tt.clusterBSecondPodRevision)...)
+			targets := []restartTarget{
+				{client: clientA, key: kube.ObjectKey(mock.TestNamespace, stsA.Name), expectedGeneration: tt.expectedGenerationA},
+				{client: clientB, key: kube.ObjectKey(mock.TestNamespace, stsB.Name), expectedGeneration: 0},
+			}
+
+			rollout, st := coordinateRestarts(ctx, restartTestOMConnection(tt.processes...), "temple", targets, zap.S())
+
+			assert.Equal(t, tt.expectedPhase, st.Phase())
+			if tt.expectedMessage != "" {
+				assert.Equal(t, tt.expectedMessage, statusMessage(st))
+			}
+			for _, pod := range []string{"temple-a-0", "temple-a-1"} {
+				restartTestAssertPodPresence(ctx, t, clientA, pod, tt.expectedDeletedPod)
+			}
+			for _, pod := range []string{"temple-b-0", "temple-b-1"} {
+				restartTestAssertPodPresence(ctx, t, clientB, pod, tt.expectedDeletedPod)
+			}
+			if tt.expectedRolloutStatus == "" {
+				assert.Nil(t, rollout)
+			} else {
+				require.NotNil(t, rollout)
+				assert.Equal(t, status.PhasePending, rollout.Phase())
+				revA, err := clientA.GetStatefulSet(ctx, kube.ObjectKey(mock.TestNamespace, stsA.Name))
+				require.NoError(t, err)
+				revB, err := clientB.GetStatefulSet(ctx, kube.ObjectKey(mock.TestNamespace, stsB.Name))
+				require.NoError(t, err)
+				assert.Equal(t, fmt.Sprintf(tt.expectedRolloutStatus, revA.Status.UpdateRevision, revB.Status.UpdateRevision), statusMessage(rollout))
+			}
+		})
+	}
+}
+
+// restartTestClusterObjects returns a StatefulSet with one member pod on the update revision and one on the old revision.
+func restartTestClusterObjects(sts *appsv1.StatefulSet, updateRevision, secondPodRevision string) []client.Object {
+	pods := []corev1.Pod{
+		restartTestMemberPod(sts, 0, updateRevision, true),
+		restartTestMemberPod(sts, 1, secondPodRevision, true),
+	}
+	objects := []client.Object{sts}
+	for i := range pods {
+		objects = append(objects, &pods[i])
+	}
+
+	return objects
+}
+
+// restartTestAssertPodPresence checks that the pod is still there, or gone when it is the deleted pod.
+func restartTestAssertPodPresence(ctx context.Context, t *testing.T, c kubernetesClient.Client, name, deletedPod string) {
+	t.Helper()
+	err := c.Get(ctx, kube.ObjectKey(mock.TestNamespace, name), &corev1.Pod{})
+	if name == deletedPod {
+		assert.True(t, apiErrors.IsNotFound(err), "expected pod %s to be deleted, got %v", name, err)
+		return
+	}
+	assert.NoError(t, err, name)
 }
