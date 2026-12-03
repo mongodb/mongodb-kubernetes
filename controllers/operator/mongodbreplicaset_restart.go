@@ -98,13 +98,23 @@ func decideNextRestart(updateRevision string, expectedPods int, pods []corev1.Po
 	}
 
 	for i := range pods {
-		pod := &pods[i]
-		if pod.Labels[controllerRevisionHashLabel] != updateRevision {
+		if i == preparedPodIndex {
 			continue
 		}
+		pod := &pods[i]
 		state, ok := stateForPod(pod)
-		if !ok || state.GoalVersionAchieved < cluster.GoalVersion || len(state.Plan) != 0 || state.IsStale() {
-			decision.Reason = fmt.Sprintf("pod %s has not reached the goal state in Ops Manager yet", pod.Name)
+		if pod.Labels[controllerRevisionHashLabel] == updateRevision {
+			if !ok || state.GoalVersionAchieved < cluster.GoalVersion || len(state.Plan) != 0 || state.IsStale() {
+				decision.Reason = fmt.Sprintf("pod %s has not reached the goal state in Ops Manager yet", pod.Name)
+				return decision
+			}
+			continue
+		}
+		// A member on the old revision must be idle or waiting for its turn; any other step means it is changing.
+		idle := state.Execution == nil && state.GoalVersionAchieved >= cluster.GoalVersion && len(state.Plan) == 0
+		settled := ok && !state.IsStale() && (idle || state.Execution.IsParked(cluster.GoalVersion, now))
+		if !settled {
+			decision.Reason = fmt.Sprintf("pod %s is not settled in Ops Manager yet", pod.Name)
 			return decision
 		}
 	}

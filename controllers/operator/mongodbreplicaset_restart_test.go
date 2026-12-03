@@ -74,6 +74,14 @@ func restartTestReplacementExecution(automationConfigVersion int, reportedAt tim
 	}
 }
 
+func restartTestWaitingExecution(automationConfigVersion int, reportedAt time.Time) *om.ProcessExecution {
+	return &om.ProcessExecution{
+		AutomationConfigVersion: automationConfigVersion,
+		Step:                    om.ExecutionStepWaitCanUpdate,
+		ReportedAt:              reportedAt,
+	}
+}
+
 // restartTestCluster builds the OM state of the three members, replacing the states for the overridden pod names.
 func restartTestCluster(overrides map[string]agents.ProcessState, without ...string) agents.MongoDBClusterStateInOM {
 	processStates := map[string]agents.ProcessState{}
@@ -104,6 +112,15 @@ func TestDecideNextRestart(t *testing.T) {
 		}
 	}
 
+	// rolloutStart is a replica set where no member runs the update revision yet.
+	rolloutStart := func() []corev1.Pod {
+		return []corev1.Pod{
+			restartTestPod("temple-0", restartTestOldRevision, true),
+			restartTestPod("temple-1", restartTestOldRevision, true),
+			restartTestPod("temple-2", restartTestOldRevision, true),
+		}
+	}
+
 	allOnDesiredRevision := func() []corev1.Pod {
 		return []corev1.Pod{
 			restartTestPod("temple-0", restartTestUpdateRevision, true),
@@ -119,6 +136,19 @@ func TestDecideNextRestart(t *testing.T) {
 		return state
 	}
 	prepared := preparedMember("temple-1", restartTestReplacementExecution(restartTestGoalVersion, now))
+	preparedLast := preparedMember("temple-2", restartTestReplacementExecution(restartTestGoalVersion, now))
+	// waitingPeer is a member behind the goal that is parked waiting for its turn.
+	waitingPeer := func(processName string) agents.ProcessState {
+		state := restartTestProcessState(processName, restartTestGoalVersion-1, freshPing)
+		state.Execution = restartTestWaitingExecution(restartTestGoalVersion, now)
+		return state
+	}
+	// atGoalWith is a member at goal that reports the given execution.
+	atGoalWith := func(processName string, execution *om.ProcessExecution) agents.ProcessState {
+		state := restartTestProcessState(processName, restartTestGoalVersion, freshPing)
+		state.Execution = execution
+		return state
+	}
 
 	pendingPlan := restartTestProcessState("temple-0", restartTestGoalVersion, freshPing)
 	pendingPlan.Plan = []string{"StartServer"}
@@ -299,6 +329,98 @@ func TestDecideNextRestart(t *testing.T) {
 			expectedUpdated: 2,
 			expectedReady:   3,
 			expectedReason:  "agent on pod temple-1 is waiting for node replacement",
+		},
+		{
+			name:            "peers at goal do not block the replacement",
+			pods:            rolloutStart(),
+			expectedPods:    3,
+			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-2": preparedLast}),
+			expectedDelete:  "temple-2",
+			expectedRolling: true,
+			expectedUpdated: 0,
+			expectedReady:   3,
+			expectedReason:  "agent on pod temple-2 is waiting for node replacement",
+		},
+		{
+			name:            "peers waiting for their turn do not block the replacement",
+			pods:            rolloutStart(),
+			expectedPods:    3,
+			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": waitingPeer("temple-0"), "temple-1": waitingPeer("temple-1"), "temple-2": preparedLast}),
+			expectedDelete:  "temple-2",
+			expectedRolling: true,
+			expectedUpdated: 0,
+			expectedReady:   3,
+			expectedReason:  "agent on pod temple-2 is waiting for node replacement",
+		},
+		{
+			name:            "a peer executing another step blocks the replacement",
+			pods:            rolloutStart(),
+			expectedPods:    3,
+			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": atGoalWith("temple-0", &om.ProcessExecution{AutomationConfigVersion: restartTestGoalVersion, Step: "StartFresh", ReportedAt: now}), "temple-2": preparedLast}),
+			expectedRolling: true,
+			expectedUpdated: 0,
+			expectedReady:   3,
+			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+		},
+		{
+			name:            "a peer behind the goal without a step report blocks the replacement",
+			pods:            rolloutStart(),
+			expectedPods:    3,
+			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": restartTestProcessState("temple-0", restartTestGoalVersion-1, freshPing), "temple-2": preparedLast}),
+			expectedRolling: true,
+			expectedUpdated: 0,
+			expectedReady:   3,
+			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+		},
+		{
+			name:            "a peer with a pending plan and no step report blocks the replacement",
+			pods:            rolloutStart(),
+			expectedPods:    3,
+			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": pendingPlan, "temple-2": preparedLast}),
+			expectedRolling: true,
+			expectedUpdated: 0,
+			expectedReady:   3,
+			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+		},
+		{
+			name:            "a peer with a stale step report blocks the replacement",
+			pods:            rolloutStart(),
+			expectedPods:    3,
+			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": atGoalWith("temple-0", restartTestWaitingExecution(restartTestGoalVersion, now.Add(-om.StaleProcessDuration-time.Minute))), "temple-2": preparedLast}),
+			expectedRolling: true,
+			expectedUpdated: 0,
+			expectedReady:   3,
+			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+		},
+		{
+			name:            "a peer with a step report for another config version blocks the replacement",
+			pods:            rolloutStart(),
+			expectedPods:    3,
+			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": atGoalWith("temple-0", restartTestWaitingExecution(restartTestGoalVersion-1, now)), "temple-2": preparedLast}),
+			expectedRolling: true,
+			expectedUpdated: 0,
+			expectedReady:   3,
+			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+		},
+		{
+			name:            "a peer with a stale agent ping blocks the replacement",
+			pods:            rolloutStart(),
+			expectedPods:    3,
+			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": restartTestProcessState("temple-0", restartTestGoalVersion, stalePing), "temple-2": preparedLast}),
+			expectedRolling: true,
+			expectedUpdated: 0,
+			expectedReady:   3,
+			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+		},
+		{
+			name:            "a peer without a process state blocks the replacement",
+			pods:            rolloutStart(),
+			expectedPods:    3,
+			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-2": preparedLast}, "temple-0"),
+			expectedRolling: true,
+			expectedUpdated: 0,
+			expectedReady:   3,
+			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
 		},
 		{
 			name:            "every pod is on the desired revision",
