@@ -104,9 +104,7 @@ type ReconcileCommonController struct {
 
 	resourceWatcher *watch.ResourceWatcher
 
-	clusterRolesGate *featuregate.RBACGate
-	// clusterRolesWatch is attached to the member cluster's cache by the first getRoles call
-	// that resolves roleRefs. It is nil in unit tests that don't run controller setup.
+	clusterRolesGate  *featuregate.ClusterMongoDBRolesGate
 	clusterRolesWatch *watch.LazyWatch
 
 	memberClustersProvider *multicluster.Provider
@@ -412,9 +410,6 @@ func (r *ReconcileCommonController) getRoleRefs(ctx context.Context, roleClient 
 			if err != nil {
 				if apiErrors.IsNotFound(err) {
 					return nil, xerrors.Errorf("ClusterMongoDBRole '%s' not found. If the resource was deleted, the role is still present in MongoDB. To correctly remove a role from MongoDB, please remove the reference from spec.security.roleRefs.", ref.Name)
-				}
-				if apiErrors.IsForbidden(err) {
-					return nil, clusterMongoDBRolesUnavailableErr(fmt.Sprintf("access to ClusterMongoDBRole '%s' was denied: %s", ref.Name, err))
 				}
 				return nil, xerrors.Errorf("Failed to retrieve ClusterMongoDBRole '%s': %w", ref.Name, err)
 			}

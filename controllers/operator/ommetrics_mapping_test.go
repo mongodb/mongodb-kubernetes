@@ -260,7 +260,7 @@ func TestReplicaSetReconcile_ExportsEvenWhenLaterStepsFail(t *testing.T) {
 		Get: mock.GetFakeClientInterceptorGetFunc(omConnectionFactory, false, false),
 	})
 	recorder := &recordedMonitoringMapping{}
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, featuregate.NewRBACGate("", nil, featuregate.RBACRequirement{}), nil, "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, omConnectionFactory.GetConnectionFunc, recorder, certs.CertManagerReadiness{})
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, featuregate.NewClusterMongoDBRolesGate("", nil), nil, "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, omConnectionFactory.GetConnectionFunc, recorder, certs.CertManagerReadiness{})
 
 	checkReconcilePending(ctx, t, reconciler, rs, "StatefulSet not ready", kubeClient, 3)
 

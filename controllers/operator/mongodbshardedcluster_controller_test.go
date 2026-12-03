@@ -254,7 +254,7 @@ func TestShardedClusterRace(t *testing.T) {
 		WithObjects(mock.GetDefaultResources()...).
 		Build()
 
-	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, featuregate.NewRBACGate("", nil, featuregate.RBACRequirement{}), "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(nil), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
+	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, featuregate.NewClusterMongoDBRolesGate("", nil), "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(nil), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
 
 	testConcurrentReconciles(ctx, t, fakeClient, reconciler, sc1, sc2, sc3)
 }
@@ -1316,7 +1316,7 @@ func TestFeatureControlsNoAuth(t *testing.T) {
 	sc := test.DefaultClusterBuilder().RemoveAuth().Build()
 	omConnectionFactory := om.NewCachedOMConnectionFactory(omConnectionFactoryFuncSettingVersion())
 	fakeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, sc)
-	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, featuregate.NewRBACGate("", nil, featuregate.RBACRequirement{}), "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(nil), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
+	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, featuregate.NewClusterMongoDBRolesGate("", nil), "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(nil), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
 
 	checkReconcileSuccessful(ctx, t, reconciler, sc, fakeClient)
 
@@ -1517,7 +1517,7 @@ func TestFeatureControlsAuthEnabled(t *testing.T) {
 	sc := test.DefaultClusterBuilder().Build()
 	omConnectionFactory := om.NewCachedOMConnectionFactory(omConnectionFactoryFuncSettingVersion())
 	fakeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, sc)
-	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, featuregate.NewRBACGate("", nil, featuregate.RBACRequirement{}), "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(nil), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
+	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, featuregate.NewClusterMongoDBRolesGate("", nil), "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(nil), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
 
 	checkReconcileSuccessful(ctx, t, reconciler, sc, fakeClient)
 
@@ -2199,7 +2199,7 @@ func defaultShardedClusterReconciler(ctx context.Context, imageUrls images.Image
 }
 
 func newShardedClusterReconcilerFromResource(ctx context.Context, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, sc *mdbv1.MongoDB, globalMemberClustersMap map[string]client.Client, kubeClient kubernetesClient.Client, omConnectionFactory *om.CachedOMConnectionFactory, backupEnableDelay time.Duration, arch architectures.DefaultArchitecture) (*ReconcileMongoDbShardedCluster, *ShardedClusterReconcileHelper, error) {
-	r := newShardedClusterReconciler(ctx, kubeClient, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, featuregate.NewRBACGate("", nil, featuregate.RBACRequirement{}), "", false, "", arch, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(globalMemberClustersMap), omConnectionFactory.GetConnectionFunc, backupEnableDelay, nil, certs.CertManagerReadiness{})
+	r := newShardedClusterReconciler(ctx, kubeClient, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, featuregate.NewClusterMongoDBRolesGate("", nil), "", false, "", arch, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(globalMemberClustersMap), omConnectionFactory.GetConnectionFunc, backupEnableDelay, nil, certs.CertManagerReadiness{})
 	reconcileHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, "", arch, r.defaultImageType, false, true, 1200, sc, multiClusterProviderFromClientMap(globalMemberClustersMap).Entries(), omConnectionFactory.GetConnectionFunc, zap.S(), backupEnableDelay, certs.CertManagerReadiness{})
 	if err != nil {
 		return nil, nil, err

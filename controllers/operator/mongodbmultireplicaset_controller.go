@@ -81,9 +81,8 @@ import (
 // ReconcileMongoDbMultiReplicaSet reconciles a MongoDB ReplicaSet across multiple Kubernetes clusters
 type ReconcileMongoDbMultiReplicaSet struct {
 	*ReconcileCommonController
-	omConnectionFactory    om.ConnectionFactory
-	memberClustersProvider *multicluster.Provider
-	forceEnterprise        bool
+	omConnectionFactory om.ConnectionFactory
+	forceEnterprise     bool
 
 	imageUrls                         images.ImageUrls
 	initDatabaseNonStaticImageVersion string
@@ -105,11 +104,10 @@ type ReconcileMongoDbMultiReplicaSet struct {
 
 var _ reconcile.Reconciler = &ReconcileMongoDbMultiReplicaSet{}
 
-func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise bool, clusterRolesGate *featuregate.RBACGate, clusterIdentity string, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, omFunc om.ConnectionFactory, memberClustersProvider *multicluster.Provider, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbMultiReplicaSet {
+func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise bool, clusterRolesGate *featuregate.ClusterMongoDBRolesGate, clusterIdentity string, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, omFunc om.ConnectionFactory, memberClustersProvider *multicluster.Provider, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbMultiReplicaSet {
 	reconciler := &ReconcileMongoDbMultiReplicaSet{
 		ReconcileCommonController:         NewReconcileCommonController(ctx, kubeClient, omMetrics),
 		omConnectionFactory:               omFunc,
-		memberClustersProvider:            memberClustersProvider,
 		forceEnterprise:                   forceEnterprise,
 		imageUrls:                         imageUrls,
 		initDatabaseNonStaticImageVersion: initDatabaseNonStaticImageVersion,
@@ -124,7 +122,7 @@ func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.
 		certManagerReadiness:              certManagerReadiness,
 	}
 	reconciler.clusterRolesGate = clusterRolesGate
-	reconciler.ReconcileCommonController.memberClustersProvider = memberClustersProvider
+	reconciler.memberClustersProvider = memberClustersProvider
 	reconciler.clusterIdentity = clusterIdentity
 	return reconciler
 }
@@ -1752,7 +1750,7 @@ func AddMultiReplicaSetController(
 	initDatabaseNonStaticImageVersion,
 	databaseNonStaticImageVersion string,
 	forceEnterprise bool,
-	clusterRolesGate *featuregate.RBACGate,
+	clusterRolesGate *featuregate.ClusterMongoDBRolesGate,
 	clusterIdentity string,
 	agentDebug bool,
 	agentDebugImage string,

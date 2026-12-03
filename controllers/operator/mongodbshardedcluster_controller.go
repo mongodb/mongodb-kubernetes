@@ -84,10 +84,9 @@ import (
 // ReconcileMongoDbShardedCluster is the reconciler for the sharded cluster
 type ReconcileMongoDbShardedCluster struct {
 	*ReconcileCommonController
-	omConnectionFactory    om.ConnectionFactory
-	memberClustersProvider *multicluster.Provider
-	imageUrls              images.ImageUrls
-	forceEnterprise        bool
+	omConnectionFactory om.ConnectionFactory
+	imageUrls           images.ImageUrls
+	forceEnterprise     bool
 
 	initDatabaseNonStaticImageVersion string
 	databaseNonStaticImageVersion     string
@@ -107,11 +106,10 @@ type ReconcileMongoDbShardedCluster struct {
 	automaticRecoveryBackoffSeconds int
 }
 
-func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise bool, clusterRolesGate *featuregate.RBACGate, clusterIdentity string, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, memberClustersProvider *multicluster.Provider, omFunc om.ConnectionFactory, backupEnableDelay time.Duration, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbShardedCluster {
+func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise bool, clusterRolesGate *featuregate.ClusterMongoDBRolesGate, clusterIdentity string, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, memberClustersProvider *multicluster.Provider, omFunc om.ConnectionFactory, backupEnableDelay time.Duration, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbShardedCluster {
 	reconciler := &ReconcileMongoDbShardedCluster{
 		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, omMetrics),
 		omConnectionFactory:       omFunc,
-		memberClustersProvider:    memberClustersProvider,
 		forceEnterprise:           forceEnterprise,
 		imageUrls:                 imageUrls,
 
@@ -131,7 +129,7 @@ func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, 
 		automaticRecoveryBackoffSeconds: automaticRecoveryBackoffSeconds,
 	}
 	reconciler.clusterRolesGate = clusterRolesGate
-	reconciler.ReconcileCommonController.memberClustersProvider = memberClustersProvider
+	reconciler.memberClustersProvider = memberClustersProvider
 	reconciler.clusterIdentity = clusterIdentity
 	return reconciler
 }
@@ -2241,7 +2239,7 @@ func AddShardedClusterController(
 	initDatabaseNonStaticImageVersion,
 	databaseNonStaticImageVersion string,
 	forceEnterprise bool,
-	clusterRolesGate *featuregate.RBACGate,
+	clusterRolesGate *featuregate.ClusterMongoDBRolesGate,
 	clusterIdentity string,
 	agentDebug bool,
 	agentDebugImage string,
