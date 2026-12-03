@@ -30,6 +30,7 @@ import (
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -56,6 +57,7 @@ import (
 	mcov1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1"                       //nolint:depguard
 	mcoController "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/controllers"          //nolint:depguard
 	mcoConstruct "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/controllers/construct" //nolint:depguard
+	"github.com/mongodb/mongodb-kubernetes/pkg/featuregate"
 	"github.com/mongodb/mongodb-kubernetes/pkg/images"
 	"github.com/mongodb/mongodb-kubernetes/pkg/membercluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
@@ -81,7 +83,6 @@ const (
 	mongoDBSearchCRDPlural       = "mongodbsearch"
 	voyageAICRDPlural            = "voyageais"
 	voyageRouterCRDPlural        = "voyagerouters"
-	clusterMongoDBRoleCRDPlural  = "clustermongodbroles"
 )
 
 var (
@@ -106,6 +107,7 @@ func init() {
 	utilruntime.Must(corev1.AddToScheme(scheme))
 	utilruntime.Must(vaiv1.AddToScheme(scheme))
 	utilruntime.Must(certmanagerv1.AddToScheme(scheme))
+	utilruntime.Must(authorizationv1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -261,7 +263,6 @@ func run() error {
 	for i, r := range operatorCfg.Spec.WatchedResources {
 		watchedResources[i] = string(r)
 	}
-	enableClusterMongoDBRoles := slices.Contains(watchedResources, clusterMongoDBRoleCRDPlural)
 
 	log.Info("Registering Components.")
 
@@ -352,6 +353,8 @@ func run() error {
 		return err
 	}
 
+	clusterMongoDBRolesGate := featuregate.NewClusterMongoDBRolesGate(clusterIdentity, memberClustersProvider)
+
 	// Setup all Controllers
 	if slices.Contains(watchedResources, mongoDBCRDPlural) {
 		if err := setupMongoDBCRD(
@@ -361,7 +364,7 @@ func run() error {
 			initDatabaseNonStaticImageVersion,
 			databaseNonStaticImageVersion,
 			forceEnterprise,
-			enableClusterMongoDBRoles,
+			clusterMongoDBRolesGate,
 			agentDebug,
 			agentDebugImage,
 			defaultArchitecture,
@@ -370,6 +373,7 @@ func run() error {
 			automaticRecoveryEnabled,
 			automaticRecoveryBackoffSeconds,
 			memberClustersProvider,
+			clusterIdentity,
 			backupEnableDelay,
 			omMetricsMultiplexer,
 			operatorCfg.Spec.MaxConcurrentReconciles,
@@ -388,7 +392,7 @@ func run() error {
 		}
 	}
 	if slices.Contains(watchedResources, mongoDBMultiClusterCRDPlural) {
-		if err := setupMongoDBMultiClusterCRD(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, requiredHealthyStreak, memberClusterClientTimeout, memberClustersProvider, omMetricsMultiplexer, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
+		if err := setupMongoDBMultiClusterCRD(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, clusterMongoDBRolesGate, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, requiredHealthyStreak, memberClusterClientTimeout, memberClustersProvider, clusterIdentity, omMetricsMultiplexer, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
 			return err
 		}
 	}
@@ -491,8 +495,8 @@ func setupMongoDBCRD(
 	imageUrls images.ImageUrls,
 	initDatabaseNonStaticImageVersion,
 	databaseNonStaticImageVersion string,
-	forceEnterprise,
-	enableClusterMongoDBRoles,
+	forceEnterprise bool,
+	clusterMongoDBRolesGate *featuregate.ClusterMongoDBRolesGate,
 	agentDebug bool,
 	agentDebugImage string,
 	defaultArchitecture architectures.DefaultArchitecture,
@@ -501,6 +505,7 @@ func setupMongoDBCRD(
 	automaticRecoveryEnabled bool,
 	automaticRecoveryBackoffSeconds int,
 	memberClustersProvider *multicluster.Provider,
+	clusterIdentity string,
 	backupEnableDelay time.Duration,
 	omMetrics operator.OMMetricsMultiplexer,
 	maxConcurrentReconciles int,
@@ -512,7 +517,9 @@ func setupMongoDBCRD(
 		initDatabaseNonStaticImageVersion,
 		databaseNonStaticImageVersion,
 		forceEnterprise,
-		enableClusterMongoDBRoles,
+		clusterMongoDBRolesGate,
+		memberClustersProvider,
+		clusterIdentity,
 		agentDebug,
 		agentDebugImage,
 		defaultArchitecture,
@@ -530,7 +537,9 @@ func setupMongoDBCRD(
 		initDatabaseNonStaticImageVersion,
 		databaseNonStaticImageVersion,
 		forceEnterprise,
-		enableClusterMongoDBRoles,
+		clusterMongoDBRolesGate,
+		memberClustersProvider,
+		clusterIdentity,
 		agentDebug,
 		agentDebugImage,
 		defaultArchitecture,
@@ -551,7 +560,8 @@ func setupMongoDBCRD(
 		initDatabaseNonStaticImageVersion,
 		databaseNonStaticImageVersion,
 		forceEnterprise,
-		enableClusterMongoDBRoles,
+		clusterMongoDBRolesGate,
+		clusterIdentity,
 		agentDebug,
 		agentDebugImage,
 		defaultArchitecture,
@@ -585,8 +595,8 @@ func setupMongoDBUserCRD(ctx context.Context, mgr manager.Manager, memberCluster
 	return operator.AddMongoDBUserController(ctx, mgr, memberClustersProvider, backupEnableDelay, maxConcurrentReconciles)
 }
 
-func setupMongoDBMultiClusterCRD(ctx context.Context, mgr manager.Manager, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, requiredHealthyStreak int, memberClusterClientTimeout int, memberClustersProvider *multicluster.Provider, omMetrics operator.OMMetricsMultiplexer, maxConcurrentReconciles int) error {
-	if err := operator.AddMultiReplicaSetController(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, requiredHealthyStreak, memberClusterClientTimeout, memberClustersProvider, omMetrics, managedCertificateAllowedIssuers(), maxConcurrentReconciles); err != nil {
+func setupMongoDBMultiClusterCRD(ctx context.Context, mgr manager.Manager, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise bool, clusterMongoDBRolesGate *featuregate.ClusterMongoDBRolesGate, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, requiredHealthyStreak int, memberClusterClientTimeout int, memberClustersProvider *multicluster.Provider, clusterIdentity string, omMetrics operator.OMMetricsMultiplexer, maxConcurrentReconciles int) error {
+	if err := operator.AddMultiReplicaSetController(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, clusterMongoDBRolesGate, clusterIdentity, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, requiredHealthyStreak, memberClusterClientTimeout, memberClustersProvider, omMetrics, managedCertificateAllowedIssuers(), maxConcurrentReconciles); err != nil {
 		return err
 	}
 	return ctrl.NewWebhookManagedBy(mgr).For(&mdbmultiv1.MongoDBMultiCluster{}).

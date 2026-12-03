@@ -20,6 +20,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
+	"github.com/mongodb/mongodb-kubernetes/pkg/featuregate"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
@@ -52,7 +53,7 @@ func TestReplicaSetManagedCertificate_UserClientCertificateFollowsCARotation(t *
 	}).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, featuregate.NewClusterMongoDBRolesGate("", nil), nil, "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
 	// The first reconcile creates the Certificates, then cert-manager issues them.
@@ -169,7 +170,7 @@ func TestReplicaSetManagedCertificate_WatchesUserClientCertificateSecrets(t *tes
 	}).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, featuregate.NewClusterMongoDBRolesGate("", nil), nil, "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
 	user := &userv1.MongoDBUser{Spec: userv1.MongoDBUserSpec{
