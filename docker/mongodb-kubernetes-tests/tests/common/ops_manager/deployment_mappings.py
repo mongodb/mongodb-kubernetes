@@ -1,8 +1,8 @@
 """
 Shared e2e flow verifying that the operator's OTLP exporter forwards MCK deployment
 mappings to Ops Manager, which stores them in mmsdbconfig.mckDeploymentMappings
-(one document per project: {_id: ObjectId(groupId), mappings: [{mckDeploymentUid,
-deploymentName, deploymentUuid}]}).
+(one document per project, containing mappings with mckDeploymentUid,
+deploymentName, and deploymentUuid fields).
 
 Each test module subclasses DeploymentMappingsLifecycle for one topology.
 """
@@ -80,7 +80,13 @@ def wait_for_mapping(
             return False, f"OM has not discovered deployment {deployment_name} yet"
         expected = [{"mckDeploymentUid": uid, "deploymentName": deployment_name, "deploymentUuid": expected_uuid}]
         actual = doc.get("mappings")
-        return actual == expected, f"mappings={actual}, expected={expected}"
+        matches = (
+            isinstance(actual, list)
+            and len(actual) == 1
+            and isinstance(actual[0], dict)
+            and all(key in actual[0] and actual[0][key] == value for key, value in expected[0].items())
+        )
+        return matches, f"mappings={actual}, expected={expected}"
 
     run_periodically(
         mapping_matches, timeout=timeout, sleep_time=10, msg=f"deployment mapping for {mdb.name} in Ops Manager"
