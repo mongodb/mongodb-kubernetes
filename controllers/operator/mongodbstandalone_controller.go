@@ -88,7 +88,7 @@ func AddStandaloneController(ctx context.Context, mgr manager.Manager, imageUrls
 		return err
 	}
 
-	clusterRolesGate.AddWatch(c, &rolev1.ClusterMongoDBRole{},
+	reconciler.clusterRolesWatch = watch.NewLazyWatch(c, &rolev1.ClusterMongoDBRole{},
 		&watch.ResourcesHandler{ResourceType: watch.ClusterMongoDBRole, ResourceWatcher: reconciler.resourceWatcher})
 
 	// if vault secret backend is enabled watch for Vault secret change and trigger reconcile

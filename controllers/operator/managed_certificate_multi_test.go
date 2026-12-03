@@ -50,7 +50,7 @@ func TestMultiClusterShardedManagedCertificate_RetainsPreviousCAInEveryMemberClu
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(sc)
 	memberClients := getFakeMultiClusterMapWithClusters(memberClusters.ClusterNames, omConnectionFactory)
-	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, featuregate.NewRBACGate(ctx, "", nil, featuregate.RBACRequirement{}, zap.S()), "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(memberClients), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, featuregate.NewRBACGate("", nil, featuregate.RBACRequirement{}), "", false, "", architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(memberClients), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{Ready: true})
 
 	// Register the agents the way the pods would when they start, so that Ops Manager reports the
 	// deployment as ready once the StatefulSets are created.

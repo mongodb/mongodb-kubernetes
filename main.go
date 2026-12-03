@@ -353,7 +353,7 @@ func run() error {
 		return err
 	}
 
-	clusterMongoDBRolesGate := featuregate.NewRBACGate(ctx, clusterIdentity, memberClustersProvider, featuregate.RBACRequirement{Group: "mongodb.com", Resource: "clustermongodbroles", Verbs: []string{"get", "list", "watch"}}, log)
+	clusterMongoDBRolesGate := featuregate.NewRBACGate(clusterIdentity, memberClustersProvider, featuregate.RBACRequirement{Group: "mongodb.com", Resource: "clustermongodbroles", Verbs: []string{"get", "list", "watch"}})
 
 	// Setup all Controllers
 	if slices.Contains(watchedResources, mongoDBCRDPlural) {

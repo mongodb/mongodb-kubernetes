@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -342,11 +343,6 @@ func TestFailWhenRoleAndRoleRefsAreConfigured(t *testing.T) {
 	assert.Empty(t, roles)
 }
 
-// comparableClient wraps a fake client in a pointer type so multicluster.Entry values
-// holding it stay comparable: interceptor-based fake clients are uncomparable struct
-// values, which would panic RBACGate.EnsureWatches' entry comparison.
-type comparableClient struct{ client.Client }
-
 // enableClusterMongoDBRolesForTesting wires a real RBACGate onto the controller whose
 // own-cluster provider entry points at a member fake client that allows the gate's
 // SelfSubjectAccessReview probes. It returns the member client for seeding
@@ -355,7 +351,7 @@ func enableClusterMongoDBRolesForTesting(ctx context.Context, t *testing.T, cont
 	s, err := v1.SchemeBuilder.Build()
 	require.NoError(t, err)
 	require.NoError(t, authorizationv1.AddToScheme(s))
-	memberClient := &comparableClient{fake.NewClientBuilder().WithScheme(s).WithInterceptorFuncs(interceptor.Funcs{
+	memberClient := fake.NewClientBuilder().WithScheme(s).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if review, ok := obj.(*authorizationv1.SelfSubjectAccessReview); ok {
 				review.Status.Allowed = true
@@ -363,9 +359,9 @@ func enableClusterMongoDBRolesForTesting(ctx context.Context, t *testing.T, cont
 			}
 			return c.Create(ctx, obj, opts...)
 		},
-	}).Build()}
+	}).Build()
 	provider := multicluster.NewProvider()
-	controller.clusterRolesGate = featuregate.NewRBACGate(ctx, "test-own-cluster", provider, featuregate.RBACRequirement{Group: "mongodb.com", Resource: "clustermongodbroles", Verbs: []string{"get", "list", "watch"}}, zap.S())
+	controller.clusterRolesGate = featuregate.NewRBACGate("test-own-cluster", provider, featuregate.RBACRequirement{Group: "mongodb.com", Resource: "clustermongodbroles", Verbs: []string{"get", "list", "watch"}})
 	controller.memberClustersProvider = provider
 	controller.clusterIdentity = "test-own-cluster"
 	provider.Set(ctx, "test-own-cluster", multicluster.Entry{Client: memberClient})
@@ -469,7 +465,7 @@ func TestErrorWhenRoleRefsConfiguredAndGateDisabled(t *testing.T) {
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
 	controller := NewReconcileCommonController(ctx, kubeClient, nil)
-	controller.clusterRolesGate = featuregate.NewRBACGate(ctx, "", nil, featuregate.RBACRequirement{}, zap.S())
+	controller.clusterRolesGate = featuregate.NewRBACGate("", nil, featuregate.RBACRequirement{})
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 
 	_ = kubeClient.Create(ctx, roleResource)
@@ -484,8 +480,8 @@ func TestErrorWhenRoleRefsConfiguredAndGateDisabled(t *testing.T) {
 }
 
 // TestRoleRefsRealGateProbe exercises getRoles with a real RBACGate probing a member
-// cluster client: the role is resolved when the SSAR allows and the friendly error is
-// returned when it denies.
+// cluster client: the role is resolved and the watch attached when the SSAR allows, and
+// the friendly error is returned when it denies.
 func TestRoleRefsRealGateProbe(t *testing.T) {
 	ctx := context.Background()
 	roleResource := role.DefaultClusterMongoDBRoleBuilder().Build()
@@ -502,7 +498,7 @@ func TestRoleRefsRealGateProbe(t *testing.T) {
 	require.NoError(t, authorizationv1.AddToScheme(s))
 
 	var allowed atomic.Bool
-	memberClient := &comparableClient{fake.NewClientBuilder().WithScheme(s).WithObjects(roleResource).WithInterceptorFuncs(interceptor.Funcs{
+	memberClient := fake.NewClientBuilder().WithScheme(s).WithObjects(roleResource).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			review, ok := obj.(*authorizationv1.SelfSubjectAccessReview)
 			if !ok {
@@ -511,21 +507,25 @@ func TestRoleRefsRealGateProbe(t *testing.T) {
 			review.Status.Allowed = allowed.Load()
 			return nil
 		},
-	}).Build()}
+	}).Build()
 
 	kubeClient, _ := mock.NewDefaultFakeClient()
 	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	provider := multicluster.NewProvider()
-	controller.clusterRolesGate = featuregate.NewRBACGate(ctx, "test-own-cluster", provider, featuregate.RBACRequirement{Group: "mongodb.com", Resource: "clustermongodbroles", Verbs: []string{"get", "list", "watch"}}, zap.S())
+	controller.clusterRolesGate = featuregate.NewRBACGate("test-own-cluster", provider, featuregate.RBACRequirement{Group: "mongodb.com", Resource: "clustermongodbroles", Verbs: []string{"get", "list", "watch"}})
 	controller.memberClustersProvider = provider
 	controller.clusterIdentity = "test-own-cluster"
 	provider.Set(ctx, "test-own-cluster", multicluster.Entry{Cluster: multicluster.New(memberClient), Client: memberClient, ResourceName: "own-cluster"})
+	watchCtrl := &omCertificateWatchController{}
+	controller.clusterRolesWatch = watch.NewLazyWatch(watchCtrl, &role.ClusterMongoDBRole{}, &handler.EnqueueRequestForObject{})
 
 	allowed.Store(true)
 	roles, err := controller.getRoles(ctx, rs.Spec.DbCommonSpec, kube.ObjectKeyFromApiObject(rs))
 	require.NoError(t, err)
 	require.Len(t, roles, 1)
 	assert.Equal(t, roleResource.Spec.Role, roles[0].Role)
+	// The first getRoles that resolves roleRefs attaches the ClusterMongoDBRole watch.
+	assert.Len(t, watchCtrl.sources, 1)
 
 	allowed.Store(false)
 	_, err = controller.getRoles(ctx, rs.Spec.DbCommonSpec, kube.ObjectKeyFromApiObject(rs))

@@ -2311,7 +2311,7 @@ func AddShardedClusterController(
 		}
 	}
 
-	clusterRolesGate.AddWatch(c, &rolev1.ClusterMongoDBRole{},
+	reconciler.clusterRolesWatch = watch.NewLazyWatch(c, &rolev1.ClusterMongoDBRole{},
 		&watch.ResourcesHandler{ResourceType: watch.ClusterMongoDBRole, ResourceWatcher: reconciler.resourceWatcher})
 
 	// Watch for MongoDBSearch resources that reference ShardedCluster MongoDB resources

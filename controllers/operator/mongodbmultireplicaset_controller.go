@@ -1828,7 +1828,7 @@ func AddMultiReplicaSetController(
 		}
 	}
 
-	clusterRolesGate.AddWatch(c, &rolev1.ClusterMongoDBRole{},
+	reconciler.clusterRolesWatch = watch.NewLazyWatch(c, &rolev1.ClusterMongoDBRole{},
 		&watch.ResourcesHandler{ResourceType: watch.ClusterMongoDBRole, ResourceWatcher: reconciler.resourceWatcher})
 
 	// the operator watches the member clusters' API servers to determine whether the clusters are healthy or not

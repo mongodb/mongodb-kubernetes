@@ -105,6 +105,9 @@ type ReconcileCommonController struct {
 	resourceWatcher *watch.ResourceWatcher
 
 	clusterRolesGate *featuregate.RBACGate
+	// clusterRolesWatch is attached to the member cluster's cache by the first getRoles call
+	// that resolves roleRefs. It is nil in unit tests that don't run controller setup.
+	clusterRolesWatch *watch.LazyWatch
 
 	memberClustersProvider *multicluster.Provider
 	clusterIdentity        string
@@ -269,10 +272,14 @@ func (r *ReconcileCommonController) getRoles(ctx context.Context, db mdbv1.DbCom
 		if enabled, reason := r.clusterRolesGate.Enabled(ctx); !enabled {
 			return nil, clusterMongoDBRolesUnavailableErr(reason)
 		}
-		r.clusterRolesGate.EnsureWatches(ctx)
 		entry, ok := r.memberClustersProvider.Get(r.clusterIdentity)
 		if !ok {
 			return nil, clusterMongoDBRolesUnavailableErr(fmt.Sprintf("member cluster %q is not registered", r.clusterIdentity))
+		}
+		if r.clusterRolesWatch != nil {
+			if err := r.clusterRolesWatch.Ensure(entry); err != nil {
+				return nil, xerrors.Errorf("failed to watch ClusterMongoDBRole resources on member cluster %q: %w", r.clusterIdentity, err)
+			}
 		}
 		var err error
 		roles, err = r.getRoleRefs(ctx, entry.Client, roleRefs, mongodbResourceNsName, db.Version)
