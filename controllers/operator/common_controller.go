@@ -104,8 +104,8 @@ type ReconcileCommonController struct {
 
 	resourceWatcher *watch.ResourceWatcher
 
-	clusterRolesGate  *featuregate.ClusterMongoDBRolesGate
-	clusterRolesWatch *watch.LazyWatch
+	clusterMongoDBRolesGate  *featuregate.ClusterMongoDBRolesGate
+	clusterMongoDBRolesWatch *watch.LazyWatch
 
 	memberClustersProvider *multicluster.Provider
 	clusterIdentity        string
@@ -139,7 +139,23 @@ func (r *ReconcileCommonController) ReleaseOtelExporter(statusLink string, log *
 	}
 }
 
-func NewReconcileCommonController(ctx context.Context, client client.Client, omMetrics OMMetricsMultiplexer) *ReconcileCommonController {
+// ReconcileCommonControllerOption sets an optional dependency of ReconcileCommonController.
+type ReconcileCommonControllerOption func(*ReconcileCommonController)
+
+func WithMemberClusters(provider *multicluster.Provider, clusterIdentity string) ReconcileCommonControllerOption {
+	return func(r *ReconcileCommonController) {
+		r.memberClustersProvider = provider
+		r.clusterIdentity = clusterIdentity
+	}
+}
+
+func WithClusterMongoDBRolesGate(gate *featuregate.ClusterMongoDBRolesGate) ReconcileCommonControllerOption {
+	return func(r *ReconcileCommonController) {
+		r.clusterMongoDBRolesGate = gate
+	}
+}
+
+func NewReconcileCommonController(ctx context.Context, client client.Client, omMetrics OMMetricsMultiplexer, opts ...ReconcileCommonControllerOption) *ReconcileCommonController {
 	newClient := kubernetesClient.NewClient(client)
 	var vaultClient *vault.VaultClient
 
@@ -175,6 +191,9 @@ func NewReconcileCommonController(ctx context.Context, client client.Client, omM
 		customAgentURL:      customAgentURL,
 		omMetrics:           omMetrics,
 		agentErrorsThrottle: util.NewThrottle(agentErrorsLogInterval),
+	}
+	for _, opt := range opts {
+		opt(rc)
 	}
 	return rc
 }
@@ -267,15 +286,15 @@ func (r *ReconcileCommonController) getRoles(ctx context.Context, db mdbv1.DbCom
 
 	var roles []mdbv1.MongoDBRole
 	if len(roleRefs) > 0 {
-		if enabled, reason := r.clusterRolesGate.Enabled(ctx); !enabled {
+		if enabled, reason := r.clusterMongoDBRolesGate.Enabled(ctx); !enabled {
 			return nil, clusterMongoDBRolesUnavailableErr(reason)
 		}
 		entry, ok := r.memberClustersProvider.Get(r.clusterIdentity)
 		if !ok {
 			return nil, clusterMongoDBRolesUnavailableErr(fmt.Sprintf("member cluster %q is not registered", r.clusterIdentity))
 		}
-		if r.clusterRolesWatch != nil {
-			if err := r.clusterRolesWatch.Ensure(entry); err != nil {
+		if r.clusterMongoDBRolesWatch != nil {
+			if err := r.clusterMongoDBRolesWatch.Ensure(entry); err != nil {
 				return nil, xerrors.Errorf("failed to watch ClusterMongoDBRole resources on member cluster %q: %w", r.clusterIdentity, err)
 			}
 		}

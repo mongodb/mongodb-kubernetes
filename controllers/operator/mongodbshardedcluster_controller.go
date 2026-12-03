@@ -106,9 +106,9 @@ type ReconcileMongoDbShardedCluster struct {
 	automaticRecoveryBackoffSeconds int
 }
 
-func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise bool, clusterRolesGate *featuregate.ClusterMongoDBRolesGate, clusterIdentity string, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, memberClustersProvider *multicluster.Provider, omFunc om.ConnectionFactory, backupEnableDelay time.Duration, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbShardedCluster {
+func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise bool, clusterMongoDBRolesGate *featuregate.ClusterMongoDBRolesGate, clusterIdentity string, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, memberClustersProvider *multicluster.Provider, omFunc om.ConnectionFactory, backupEnableDelay time.Duration, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbShardedCluster {
 	reconciler := &ReconcileMongoDbShardedCluster{
-		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, omMetrics),
+		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, omMetrics, WithMemberClusters(memberClustersProvider, clusterIdentity), WithClusterMongoDBRolesGate(clusterMongoDBRolesGate)),
 		omConnectionFactory:       omFunc,
 		forceEnterprise:           forceEnterprise,
 		imageUrls:                 imageUrls,
@@ -128,9 +128,6 @@ func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, 
 		automaticRecoveryEnabled:        automaticRecoveryEnabled,
 		automaticRecoveryBackoffSeconds: automaticRecoveryBackoffSeconds,
 	}
-	reconciler.clusterRolesGate = clusterRolesGate
-	reconciler.memberClustersProvider = memberClustersProvider
-	reconciler.clusterIdentity = clusterIdentity
 	return reconciler
 }
 
@@ -2239,7 +2236,7 @@ func AddShardedClusterController(
 	initDatabaseNonStaticImageVersion,
 	databaseNonStaticImageVersion string,
 	forceEnterprise bool,
-	clusterRolesGate *featuregate.ClusterMongoDBRolesGate,
+	clusterMongoDBRolesGate *featuregate.ClusterMongoDBRolesGate,
 	clusterIdentity string,
 	agentDebug bool,
 	agentDebugImage string,
@@ -2259,7 +2256,7 @@ func AddShardedClusterController(
 	// feature needs. It is checked once here, at startup, and the reconcile path fails with a clear
 	// message when it is false.
 	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
-	reconciler := newShardedClusterReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, clusterRolesGate, clusterIdentity, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, memberClustersProvider, om.NewOpsManagerConnection, backupEnableDelay, omMetrics, certManagerReadiness)
+	reconciler := newShardedClusterReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, clusterMongoDBRolesGate, clusterIdentity, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, memberClustersProvider, om.NewOpsManagerConnection, backupEnableDelay, omMetrics, certManagerReadiness)
 	options := controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: maxConcurrentReconciles}
 	c, err := controller.New(util.MongoDbShardedClusterController, mgr, options)
 	if err != nil {
@@ -2309,7 +2306,7 @@ func AddShardedClusterController(
 		}
 	}
 
-	reconciler.clusterRolesWatch = watch.NewLazyWatch(c, &rolev1.ClusterMongoDBRole{},
+	reconciler.clusterMongoDBRolesWatch = watch.NewLazyWatch(c, &rolev1.ClusterMongoDBRole{},
 		&watch.ResourcesHandler{ResourceType: watch.ClusterMongoDBRole, ResourceWatcher: reconciler.resourceWatcher})
 
 	// Watch for MongoDBSearch resources that reference ShardedCluster MongoDB resources

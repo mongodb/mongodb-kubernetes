@@ -359,7 +359,7 @@ func enableClusterMongoDBRolesForTesting(ctx context.Context, t *testing.T, cont
 		},
 	}).Build()
 	provider := multicluster.NewProvider()
-	controller.clusterRolesGate = featuregate.NewClusterMongoDBRolesGate("test-own-cluster", provider)
+	controller.clusterMongoDBRolesGate = featuregate.NewClusterMongoDBRolesGate("test-own-cluster", provider)
 	controller.memberClustersProvider = provider
 	controller.clusterIdentity = "test-own-cluster"
 	provider.Set(ctx, "test-own-cluster", multicluster.Entry{Client: memberClient})
@@ -463,7 +463,7 @@ func TestErrorWhenRoleRefsConfiguredAndGateDisabled(t *testing.T) {
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
 	controller := NewReconcileCommonController(ctx, kubeClient, nil)
-	controller.clusterRolesGate = featuregate.NewClusterMongoDBRolesGate("", nil)
+	controller.clusterMongoDBRolesGate = featuregate.NewClusterMongoDBRolesGate("", nil)
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 
 	_ = kubeClient.Create(ctx, roleResource)
@@ -510,12 +510,12 @@ func TestRoleRefsRealGateProbe(t *testing.T) {
 	kubeClient, _ := mock.NewDefaultFakeClient()
 	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	provider := multicluster.NewProvider()
-	controller.clusterRolesGate = featuregate.NewClusterMongoDBRolesGate("test-own-cluster", provider)
+	controller.clusterMongoDBRolesGate = featuregate.NewClusterMongoDBRolesGate("test-own-cluster", provider)
 	controller.memberClustersProvider = provider
 	controller.clusterIdentity = "test-own-cluster"
 	provider.Set(ctx, "test-own-cluster", multicluster.Entry{Cluster: multicluster.New(memberClient), Client: memberClient, ResourceName: "own-cluster"})
 	watchCtrl := &omCertificateWatchController{}
-	controller.clusterRolesWatch = watch.NewLazyWatch(watchCtrl, &role.ClusterMongoDBRole{}, &handler.EnqueueRequestForObject{})
+	controller.clusterMongoDBRolesWatch = watch.NewLazyWatch(watchCtrl, &role.ClusterMongoDBRole{}, &handler.EnqueueRequestForObject{})
 
 	allowed.Store(true)
 	roles, err := controller.getRoles(ctx, rs.Spec.DbCommonSpec, kube.ObjectKeyFromApiObject(rs))

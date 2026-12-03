@@ -561,7 +561,7 @@ func newReplicaSetReconciler(
 	initDatabaseNonStaticImageVersion,
 	databaseNonStaticImageVersion string,
 	forceEnterprise bool,
-	clusterRolesGate *featuregate.ClusterMongoDBRolesGate,
+	clusterMongoDBRolesGate *featuregate.ClusterMongoDBRolesGate,
 	memberClustersProvider *multicluster.Provider,
 	clusterIdentity string,
 	agentDebug bool,
@@ -576,7 +576,7 @@ func newReplicaSetReconciler(
 	certManagerReadiness certs.CertManagerReadiness,
 ) *ReconcileMongoDbReplicaSet {
 	reconciler := &ReconcileMongoDbReplicaSet{
-		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, omMetrics),
+		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, omMetrics, WithMemberClusters(memberClustersProvider, clusterIdentity), WithClusterMongoDBRolesGate(clusterMongoDBRolesGate)),
 		omConnectionFactory:       omFunc,
 		imageUrls:                 imageUrls,
 		forceEnterprise:           forceEnterprise,
@@ -594,9 +594,6 @@ func newReplicaSetReconciler(
 		automaticRecoveryEnabled:        automaticRecoveryEnabled,
 		automaticRecoveryBackoffSeconds: automaticRecoveryBackoffSeconds,
 	}
-	reconciler.clusterRolesGate = clusterRolesGate
-	reconciler.memberClustersProvider = memberClustersProvider
-	reconciler.clusterIdentity = clusterIdentity
 	return reconciler
 }
 
@@ -887,7 +884,7 @@ func AddReplicaSetController(
 	initDatabaseNonStaticImageVersion,
 	databaseNonStaticImageVersion string,
 	forceEnterprise bool,
-	clusterRolesGate *featuregate.ClusterMongoDBRolesGate,
+	clusterMongoDBRolesGate *featuregate.ClusterMongoDBRolesGate,
 	memberClustersProvider *multicluster.Provider,
 	clusterIdentity string,
 	agentDebug bool,
@@ -906,7 +903,7 @@ func AddReplicaSetController(
 	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
 
 	// Create a new controller
-	reconciler := newReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, clusterRolesGate, memberClustersProvider, clusterIdentity, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, om.NewOpsManagerConnection, omMetrics, certManagerReadiness)
+	reconciler := newReplicaSetReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, clusterMongoDBRolesGate, memberClustersProvider, clusterIdentity, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, om.NewOpsManagerConnection, omMetrics, certManagerReadiness)
 	c, err := controller.New(util.MongoDbReplicaSetController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: maxConcurrentReconciles})
 	if err != nil {
 		return err
@@ -953,7 +950,7 @@ func AddReplicaSetController(
 		zap.S().Info("Operator is not configured to use cert-manager integration (either cert-manager CRDs are not installed or operator doesn't have appropriate authz). Operator managed certificate feature will not work.")
 	}
 
-	reconciler.clusterRolesWatch = watch.NewLazyWatch(c, &rolev1.ClusterMongoDBRole{},
+	reconciler.clusterMongoDBRolesWatch = watch.NewLazyWatch(c, &rolev1.ClusterMongoDBRole{},
 		&watch.ResourcesHandler{ResourceType: watch.ClusterMongoDBRole, ResourceWatcher: reconciler.resourceWatcher})
 
 	// if vault secret backend is enabled watch for Vault secret change and trigger reconcile
