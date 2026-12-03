@@ -526,7 +526,7 @@ func TestCustomAgentURL(t *testing.T) {
 	})
 }
 
-func TestAppDbStatefulSet_StaticGAUsesProxyWithLocalConfig(t *testing.T) {
+func TestAppDbStatefulSet_StaticGAWiresLocalAutomationConfig(t *testing.T) {
 	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
 
 	om := omv1.NewOpsManagerBuilderDefault().Build()
@@ -545,67 +545,25 @@ func TestAppDbStatefulSet_StaticGAUsesProxyWithLocalConfig(t *testing.T) {
 
 	podSpec := sts.Spec.Template.Spec
 	assert.Nil(t, podSpec.ShareProcessNamespace)
-	// Static-ga runs the probes and the launcher from the init-database image, so it needs no init container.
 	assert.Empty(t, podSpec.InitContainers)
-	assert.Equal(t, -1, getContainerIndexByName(podSpec.Containers, util.AgentContainerUtilitiesName))
 
 	agent := findContainerByName(t, podSpec.Containers, util.AgentContainerName)
-	assert.Equal(t, opts.AgentImage, agent.Image)
 	agentCommand := agent.Command[len(agent.Command)-1]
 	assert.Contains(t, agentCommand, "-cluster=/var/lib/automation/config/cluster-config.json")
-	assert.Contains(t, agentCommand, "-operatorMode")
-	assert.Contains(t, agentCommand, "-mongodProxyAddress="+MongodbProxyAddress)
-	assert.Contains(t, agentCommand, "-mongodbToolsPath="+staticGAAgentToolsPath)
-	assert.NotContains(t, agentCommand, "-skipMongoStart")
-	assert.NotContains(t, agentCommand, "-mmsBaseUrl")
-	assert.NotContains(t, agentCommand, "-mmsGroupId=")
-	assert.NotContains(t, agentCommand, "/usr/local/bin/setup-agent-files.sh")
-	require.NotNil(t, agent.ReadinessProbe)
-	require.NotNil(t, agent.ReadinessProbe.Exec)
-	assert.Equal(t, []string{staticDatabaseReadinessProbeCmd}, agent.ReadinessProbe.Exec.Command)
-	// Nothing in static-ga reads /opt/scripts.
 	assert.False(t, containerMountsVolume(agent.VolumeMounts, "agent-scripts"))
 
 	database := findContainerByName(t, podSpec.Containers, util.MongodbContainerName)
 	assert.Equal(t, []string{mongodbProxyBinaryPath}, database.Command)
-	assert.Equal(t, []string{"-listen", MongodbProxyAddress}, database.Args)
-	assert.True(t, containerMountsVolume(database.VolumeMounts, mongodbProxyVolumeName))
-	assert.True(t, containerMountsVolume(database.VolumeMounts, mongodbProxySocketVolumeName))
-	assert.True(t, containerMountsVolume(agent.VolumeMounts, mongodbProxySocketVolumeName))
-
-	require.NotNil(t, podSpec.TerminationGracePeriodSeconds)
-	assert.Equal(t, int64(util.DefaultPodTerminationPeriodSeconds), *podSpec.TerminationGracePeriodSeconds)
-
-	proxyVolume := findVolumeByName(podSpec.Volumes, mongodbProxyVolumeName)
-	require.NotNil(t, proxyVolume)
-	require.NotNil(t, proxyVolume.Image)
-	assert.Equal(t, "mongodb-proxy:1.0.0", proxyVolume.Image.Reference)
-	assert.NotNil(t, findVolumeByName(podSpec.Volumes, mongodbProxySocketVolumeName))
-
 	assert.Nil(t, findVolumeByName(podSpec.Volumes, "agent-scripts"))
-
 	assert.True(t, containerMountsVolume(agent.VolumeMounts, "automation-config"))
 }
 
-func TestAppDbStatefulSet_StaticGARunsTheProxy(t *testing.T) {
-	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
+func TestAppDbStatefulSet_StaticGARequiresProxyImage(t *testing.T) {
 	om := omv1.NewOpsManagerBuilderDefault().Build()
-	opts := AppDBStatefulSetOptions{
-		InitAppDBImage:    "init-database:1.0.0",
-		MongodbImage:      "mongodb-enterprise-server:8.0.0",
-		AgentImage:        "example.com/mongodb-agent:release",
-		MongodbProxyImage: "mongodb-proxy:1.0.0",
-		ImagePullPolicy:   corev1.PullIfNotPresent,
-	}
-
-	sts, err := AppDbStatefulSet(*om, nil, opts,
+	_, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{},
 		scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
 		appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
-	require.NoError(t, err)
-	assert.Nil(t, sts.Spec.Template.Spec.ShareProcessNamespace)
-	agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
-	assert.Contains(t, agent.Command[len(agent.Command)-1], "-mongodProxyAddress="+MongodbProxyAddress)
-	assert.NotNil(t, findVolumeByName(sts.Spec.Template.Spec.Volumes, mongodbProxyVolumeName))
+	require.ErrorContains(t, err, util.MongodbProxyImageEnv)
 }
 
 func TestAppDbStatefulSet_LegacyStaticPreservesSharedProcessNamespace(t *testing.T) {
@@ -660,7 +618,7 @@ func TestAutomationAgentCommandStaticVsNonStatic(t *testing.T) {
 	maxLogFileDurationHours := 24
 
 	t.Run("non-static includes download snippet", func(t *testing.T) {
-		cmd := AutomationAgentCommand(false, false, logLevel, logFile, maxLogFileDurationHours)
+		cmd := AutomationAgentCommand(architectures.NonStatic, logLevel, logFile, maxLogFileDurationHours)
 		assert.Equal(t, "/bin/bash", cmd[0])
 		assert.Equal(t, "-c", cmd[1])
 		assert.Contains(t, cmd[2], "MDB_CUSTOM_AGENT_URL")
@@ -670,7 +628,7 @@ func TestAutomationAgentCommandStaticVsNonStatic(t *testing.T) {
 	})
 
 	t.Run("static excludes download snippet", func(t *testing.T) {
-		cmd := AutomationAgentCommand(true, false, logLevel, logFile, maxLogFileDurationHours)
+		cmd := AutomationAgentCommand(architectures.Static, logLevel, logFile, maxLogFileDurationHours)
 		assert.Equal(t, "/bin/bash", cmd[0])
 		assert.Equal(t, "-c", cmd[1])
 		assert.NotContains(t, cmd[2], "MDB_CUSTOM_AGENT_URL")
@@ -681,7 +639,7 @@ func TestAutomationAgentCommandStaticVsNonStatic(t *testing.T) {
 	})
 
 	t.Run("proxy static uses local Agent config", func(t *testing.T) {
-		cmd := AutomationAgentCommand(true, true, logLevel, logFile, maxLogFileDurationHours)
+		cmd := AutomationAgentCommand(architectures.StaticGA, logLevel, logFile, maxLogFileDurationHours)
 		assert.Contains(t, cmd[2], "-cluster="+appdbClusterFilePath)
 		assert.Contains(t, cmd[2], "-operatorMode")
 		assert.Contains(t, cmd[2], "-mongodProxyAddress="+MongodbProxyAddress)

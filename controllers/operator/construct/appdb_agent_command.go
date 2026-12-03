@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 )
 
 const (
@@ -55,7 +56,7 @@ fi
 }
 
 // AutomationAgentCommand returns the full command array for the automation agent container.
-func AutomationAgentCommand(withStatic bool, withProxy bool, logLevel v1.LogLevel, logFile string, maxLogFileDurationHours int) []string {
+func AutomationAgentCommand(architecture architectures.DefaultArchitecture, logLevel v1.LogLevel, logFile string, maxLogFileDurationHours int) []string {
 	// This is somewhat undocumented at https://www.mongodb.com/docs/ops-manager/current/reference/mongodb-agent-settings/
 	// Not setting the -logFile option make the mongodb-agent log to stdout. Setting -logFile /dev/stdout will result in
 	// an error by the agent trying to open /dev/stdout-verbose and still trying to do log rotation.
@@ -73,7 +74,7 @@ func AutomationAgentCommand(withStatic bool, withProxy bool, logLevel v1.LogLeve
 	downloadSnippet := ""
 	// Without image volume support the readiness probe is missing and Pods never become Ready, so fail with the cause.
 	imageVolumeCheck := ""
-	if !withStatic {
+	if architecture == architectures.NonStatic {
 		downloadSnippet = downloadCustomAgentIfSet()
 	} else {
 		imageVolumeCheck = initDatabaseImageVolumeCheck(staticDatabaseReadinessProbeCmd) + "\n"
@@ -81,7 +82,7 @@ func AutomationAgentCommand(withStatic bool, withProxy bool, logLevel v1.LogLeve
 
 	agentOptions := appdbAutomationAgentOptions
 	shellOptions := ""
-	if withProxy {
+	if architecture == architectures.StaticGA {
 		shellOptions = "set -e\n"
 		agentOptions = appdbAutomationAgentProxyOptions
 	}

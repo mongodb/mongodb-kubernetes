@@ -870,54 +870,56 @@ func getVolumesAndVolumeMounts(mdb databaseStatefulSetSource, databaseOpts Datab
 	return volumesToAdd, volumeMounts
 }
 
-// ValidateStaticGADatabaseKeyfileSameUser rejects a static-ga database pod whose Agent and database containers are
-// explicitly set to different users. The launcher creates the keyfile with mode 0600, and mongod reads it.
-func ValidateStaticGADatabaseKeyfileSameUser(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, podSpec *mdbv1.PodSpecWrapper) error {
-	var template *corev1.PodTemplateSpec
-	if podSpec != nil {
-		template = podSpec.PodTemplateWrapper.PodTemplate
+// ValidateStaticGADatabaseOptions validates the final static-ga database Pod.
+func ValidateStaticGADatabaseOptions(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, podSpec corev1.PodSpec, proxyImage string, usesKeyfile bool) error {
+	if err := validateStaticGAProxyImage(annotations, defaultArchitecture, proxyImage); err != nil {
+		return err
 	}
-	return validateStaticGAKeyfileSameUser(annotations, defaultArchitecture, template, util.DatabaseContainerName)
+	return validateStaticGAKeyfileSameUser(annotations, defaultArchitecture, podSpec, util.DatabaseContainerName, usesKeyfile)
 }
 
-// ValidateStaticGAAppDBKeyfileSameUser is the AppDB counterpart of ValidateStaticGADatabaseKeyfileSameUser.
-func ValidateStaticGAAppDBKeyfileSameUser(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, podSpec *mdbv1.MongoDbPodSpec) error {
-	var template *corev1.PodTemplateSpec
-	if podSpec != nil {
-		template = podSpec.PodTemplateWrapper.PodTemplate
+// ValidateStaticGAAppDBOptions validates the final static-ga AppDB Pod.
+func ValidateStaticGAAppDBOptions(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, podSpec corev1.PodSpec, proxyImage string, usesKeyfile bool) error {
+	if err := validateStaticGAProxyImage(annotations, defaultArchitecture, proxyImage); err != nil {
+		return err
 	}
-	return validateStaticGAKeyfileSameUser(annotations, defaultArchitecture, template, util.MongodbContainerName)
+	return validateStaticGAKeyfileSameUser(annotations, defaultArchitecture, podSpec, util.MongodbContainerName, usesKeyfile)
+}
+
+func validateStaticGAProxyImage(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, image string) error {
+	if architectures.GetArchitecture(annotations, defaultArchitecture) == architectures.StaticGA && image == "" {
+		return fmt.Errorf("static-ga requires %s to contain the mongodb-proxy image reference", util.MongodbProxyImageEnv)
+	}
+	return nil
 }
 
 // validateStaticGAKeyfileSameUser rejects a static-ga pod whose Agent and database containers are explicitly set to
 // different users. The launcher creates the keyfile with mode 0600, and the Agent rewrites it atomically with the same
 // mode. mongod in the database container reads it, so both containers must run as the same user when internal
 // authentication uses a keyfile.
-func validateStaticGAKeyfileSameUser(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, template *corev1.PodTemplateSpec, databaseContainer string) error {
-	if architectures.GetArchitecture(annotations, defaultArchitecture) != architectures.StaticGA || template == nil {
+func validateStaticGAKeyfileSameUser(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, spec corev1.PodSpec, databaseContainer string, usesKeyfile bool) error {
+	if architectures.GetArchitecture(annotations, defaultArchitecture) != architectures.StaticGA || !usesKeyfile {
 		return nil
 	}
-	agentUID, agentSet := effectiveRunAsUser(template.Spec, util.AgentContainerName)
-	databaseUID, databaseSet := effectiveRunAsUser(template.Spec, databaseContainer)
-	if agentSet && databaseSet && agentUID != databaseUID {
+	agentUID := effectiveRunAsUser(spec, util.AgentContainerName)
+	databaseUID := effectiveRunAsUser(spec, databaseContainer)
+	if agentUID != databaseUID {
 		return fmt.Errorf("static-ga requires the %s and %s containers to run as the same user, because the keyfile is mode 0600 and mongod reads it; they are set to %d and %d. Set the same securityContext.runAsUser on both containers, or remove the per-container override", util.AgentContainerName, databaseContainer, agentUID, databaseUID)
 	}
 	return nil
 }
 
-// effectiveRunAsUser returns the user a container runs as when the pod template sets it explicitly. A container
-// value wins over the pod-level value. The image default is unknown, so the second result is false when neither
-// the container nor the pod sets one.
-func effectiveRunAsUser(spec corev1.PodSpec, containerName string) (int64, bool) {
+// effectiveRunAsUser returns the configured user, including the UID used by the operator images.
+func effectiveRunAsUser(spec corev1.PodSpec, containerName string) int64 {
 	for _, c := range spec.Containers {
 		if c.Name == containerName && c.SecurityContext != nil && c.SecurityContext.RunAsUser != nil {
-			return *c.SecurityContext.RunAsUser, true
+			return *c.SecurityContext.RunAsUser
 		}
 	}
 	if spec.SecurityContext != nil && spec.SecurityContext.RunAsUser != nil {
-		return *spec.SecurityContext.RunAsUser, true
+		return *spec.SecurityContext.RunAsUser
 	}
-	return 0, false
+	return util.RunAsUser
 }
 
 // buildMongoDBPodTemplateSpec constructs the podTemplateSpec for the MongoDB resource
@@ -939,7 +941,7 @@ func buildMongoDBPodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseSt
 // buildStaticArchitecturePodTemplateSpec constructs the podTemplateSpec for a static architecture.
 func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseStatefulSetSource, usesProxy bool) podtemplatespec.Modification {
 	// /opt/scripts stays as the parent of the hostname override mount in /opt/scripts/config.
-	// Static-ga mounts its own init-database image below and runs the launcher from it.
+	// Both static modes run the launcher from the init-database image below.
 	var volumes []corev1.Volume
 	var volumeMounts []corev1.VolumeMount
 	// Both static modes run the launcher and the probes from the init-database image.
@@ -964,7 +966,7 @@ func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb
 		container.WithEnvs(staticContainersEnvVars(usesProxy)...),
 		container.WithEnvs(readinessEnvironmentVariablesToEnvVars(opts.AgentConfig.ReadinessProbe.EnvironmentVariables)...),
 		// Skip the agent image's shim, which waits for the holder container that no longer exists.
-		container.WithCommand(staticAgentLauncherCommand(usesProxy)),
+		container.WithCommand(staticAgentLauncherCommand()),
 		container.WithVolumeMounts(volumeMounts),
 		configureContainerSecurityContext,
 	)}
