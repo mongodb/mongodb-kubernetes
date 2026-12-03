@@ -1112,10 +1112,12 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 		}
 
 		stsOptions := opts(*mrs)
-		if err := construct.ValidateStaticGADatabaseKeyfileSameUser(mrs.GetAnnotations(), r.defaultArchitecture, stsOptions.PodSpec); err != nil {
+		sts := mconstruct.MultiClusterStatefulSetFromOptions(*mrs, stsOptions, log)
+		// X.509 uses clusterFile instead of the Agent-created keyfile, so container UIDs may differ.
+		usesX509InternalClusterAuth := mrs.GetSecurity().GetInternalClusterAuthenticationMode() == util.X509
+		if err := construct.ValidateStaticGADatabaseOptions(mrs.GetAnnotations(), r.defaultArchitecture, sts.Spec.Template.Spec, stsOptions.MongodbProxyImage, !usesX509InternalClusterAuth); err != nil {
 			return workflow.Failed(err)
 		}
-		sts := mconstruct.MultiClusterStatefulSetFromOptions(*mrs, stsOptions, log)
 		if err := create.ReconcileDatabaseAgentSettings(ctx, memberClient, secretMemberClient, sts, stsOptions); err != nil {
 			return workflow.Failed(xerrors.Errorf("cannot render agent settings for cluster %s: %w", item.ClusterName, err))
 		}

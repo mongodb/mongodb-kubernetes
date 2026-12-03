@@ -12,7 +12,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
-	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
@@ -245,8 +244,16 @@ func TestValidateStaticGADatabaseKeyfileSameUser(t *testing.T) {
 		template     *corev1.PodTemplateSpec
 		wantError    bool
 	}{
-		"same container user":                {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &agent, &same)},
-		"different container users":          {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &agent, &database), wantError: true},
+		"same container user":                 {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &agent, &same)},
+		"different container users":           {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &agent, &database), wantError: true},
+		"agent override differs from default": {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &database, nil), wantError: true},
+		"database override differs from default": {
+			architecture: architectures.StaticGA,
+			template:     podTemplateWithUsers(nil, nil, &database),
+			wantError:    true,
+		},
+		"agent matches default":              {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &same, nil)},
+		"database matches default":           {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, nil, &same)},
 		"pod user with a different override": {architecture: architectures.StaticGA, template: podTemplateWithUsers(&pod, &agent, &database), wantError: true},
 		"only a pod user":                    {architecture: architectures.StaticGA, template: podTemplateWithUsers(&pod, nil, nil)},
 		"legacy static keeps its own users":  {architecture: architectures.Static, template: podTemplateWithUsers(nil, &agent, &database)},
@@ -254,11 +261,11 @@ func TestValidateStaticGADatabaseKeyfileSameUser(t *testing.T) {
 		"nil pod spec":                       {architecture: architectures.StaticGA},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var spec *mdbv1.PodSpecWrapper
+			spec := corev1.PodSpec{}
 			if tc.template != nil {
-				spec = podSpecWrapper(tc.template)
+				spec = tc.template.Spec
 			}
-			err := ValidateStaticGADatabaseKeyfileSameUser(nil, tc.architecture, spec)
+			err := ValidateStaticGADatabaseOptions(nil, tc.architecture, spec, testProxyImage, true)
 			if tc.wantError {
 				require.ErrorContains(t, err, "same user")
 				return
@@ -278,15 +285,15 @@ func TestValidateStaticGAAppDBKeyfileSameUser(t *testing.T) {
 		template  *corev1.PodTemplateSpec
 		wantError bool
 	}{
-		"same users":                         {template: podTemplateWithUsers(nil, &agent, &same)},
-		"different container users":          {template: podTemplateWithUsers(nil, &agent, &mongod), wantError: true},
-		"pod user with a different override": {template: podTemplateWithUsers(&pod, &agent, &mongod), wantError: true},
+		"same users":                           {template: podTemplateWithUsers(nil, &agent, &same)},
+		"different container users":            {template: podTemplateWithUsers(nil, &agent, &mongod), wantError: true},
+		"agent override differs from default":  {template: podTemplateWithUsers(nil, &mongod, nil), wantError: true},
+		"mongod override differs from default": {template: podTemplateWithUsers(nil, nil, &mongod), wantError: true},
+		"pod user with a different override":   {template: podTemplateWithUsers(&pod, &agent, &mongod), wantError: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.template.Spec.Containers[1].Name = util.MongodbContainerName
-			spec := &mdbv1.MongoDbPodSpec{PodTemplateWrapper: v1.PodTemplateSpecWrapper{PodTemplate: tc.template}}
-
-			err := ValidateStaticGAAppDBKeyfileSameUser(nil, architectures.StaticGA, spec)
+			err := ValidateStaticGAAppDBOptions(nil, architectures.StaticGA, tc.template.Spec, testProxyImage, true)
 			if tc.wantError {
 				require.ErrorContains(t, err, "same user")
 				return
@@ -294,6 +301,20 @@ func TestValidateStaticGAAppDBKeyfileSameUser(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestValidateStaticGADatabaseOptionsRequiresProxyImage(t *testing.T) {
+	err := ValidateStaticGADatabaseOptions(nil, architectures.StaticGA, corev1.PodSpec{}, "", true)
+	require.ErrorContains(t, err, util.MongodbProxyImageEnv)
+}
+
+func TestValidateStaticGAKeyfileSameUserAllowsX509(t *testing.T) {
+	agent := int64(1001)
+	database := int64(1002)
+	template := podTemplateWithUsers(nil, &agent, &database)
+	require.NoError(t, ValidateStaticGADatabaseOptions(nil, architectures.StaticGA, template.Spec, testProxyImage, false))
+	template.Spec.Containers[1].Name = util.MongodbContainerName
+	require.NoError(t, ValidateStaticGAAppDBOptions(nil, architectures.StaticGA, template.Spec, testProxyImage, false))
 }
 
 func podTemplateWithUsers(podUID, agentUID, databaseUID *int64) *corev1.PodTemplateSpec {
@@ -313,14 +334,6 @@ func containerUser(uid *int64) *corev1.SecurityContext {
 		return nil
 	}
 	return &corev1.SecurityContext{RunAsUser: uid}
-}
-
-func podSpecWrapper(template *corev1.PodTemplateSpec) *mdbv1.PodSpecWrapper {
-	return &mdbv1.PodSpecWrapper{
-		MongoDbPodSpec: mdbv1.MongoDbPodSpec{
-			PodTemplateWrapper: v1.PodTemplateSpecWrapper{PodTemplate: template},
-		},
-	}
 }
 
 func TestMongodbProxyRunsAgentDebugForStaticGA(t *testing.T) {

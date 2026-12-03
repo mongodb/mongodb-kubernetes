@@ -190,9 +190,8 @@ script_log "Launched automation agent, pid=${agentPid}"
 
 trap cleanup SIGTERM
 
-# Wait for the agent alone. A bare `wait` also waits for the log tails, which run until the container stops, so
-# the launcher would stay alive after the agent exits. The status of the agent becomes the status of PID 1.
-# Static and non-static keep the existing wait, so this change is limited to static-ga.
+# Static-ga must follow the Agent exit without waiting for the log tails. Other architectures retain their
+# existing lifecycle because they may still manage processes in the shared process namespace.
 if [ "${MDB_STATIC_CONTAINERS_ARCHITECTURE}" = "static-ga" ]; then
   wait "${agentPid}"
 else
