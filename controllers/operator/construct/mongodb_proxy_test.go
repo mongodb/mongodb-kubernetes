@@ -2,6 +2,7 @@ package construct
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -236,6 +237,7 @@ func TestStaticArchitectureWithoutTheProxyKeepsTheSharedProcessNamespace(t *test
 
 func TestValidateStaticGADatabaseKeyfileSameUser(t *testing.T) {
 	agent := int64(2000)
+	otherAgent := int64(999)
 	same := int64(2000)
 	database := int64(999)
 	pod := int64(2000)
@@ -244,11 +246,15 @@ func TestValidateStaticGADatabaseKeyfileSameUser(t *testing.T) {
 		architecture architectures.DefaultArchitecture
 		template     *corev1.PodTemplateSpec
 		wantError    bool
+		managed      bool
 	}{
 		"same container user":                {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &agent, &same)},
 		"different container users":          {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &agent, &database), wantError: true},
+		"only agent user differs":            {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &otherAgent, nil), wantError: true},
+		"only database user differs":         {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, nil, &database), wantError: true},
 		"pod user with a different override": {architecture: architectures.StaticGA, template: podTemplateWithUsers(&pod, &agent, &database), wantError: true},
 		"only a pod user":                    {architecture: architectures.StaticGA, template: podTemplateWithUsers(&pod, nil, nil)},
+		"managed context leaves unset UID":   {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, nil, &database), managed: true},
 		"legacy static keeps its own users":  {architecture: architectures.Static, template: podTemplateWithUsers(nil, &agent, &database)},
 		"non-static keeps its own users":     {architecture: architectures.NonStatic, template: podTemplateWithUsers(nil, &agent, &database)},
 		"nil pod spec":                       {architecture: architectures.StaticGA},
@@ -258,6 +264,7 @@ func TestValidateStaticGADatabaseKeyfileSameUser(t *testing.T) {
 			if tc.template != nil {
 				spec = podSpecWrapper(tc.template)
 			}
+			t.Setenv(util.ManagedSecurityContextEnv, strconv.FormatBool(tc.managed))
 			err := ValidateStaticGADatabaseKeyfileSameUser(nil, tc.architecture, spec)
 			if tc.wantError {
 				require.ErrorContains(t, err, "same user")

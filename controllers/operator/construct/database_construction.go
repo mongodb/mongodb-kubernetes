@@ -899,6 +899,16 @@ func validateStaticGAKeyfileSameUser(annotations map[string]string, defaultArchi
 	}
 	agentUID, agentSet := effectiveRunAsUser(template.Spec, util.AgentContainerName)
 	databaseUID, databaseSet := effectiveRunAsUser(template.Spec, databaseContainer)
+	if !env.ReadBoolOrDefault(util.ManagedSecurityContextEnv, false) { // nolint:forbidigo
+		if !agentSet {
+			agentUID = util.RunAsUser
+			agentSet = true
+		}
+		if !databaseSet {
+			databaseUID = util.RunAsUser
+			databaseSet = true
+		}
+	}
 	if agentSet && databaseSet && agentUID != databaseUID {
 		return fmt.Errorf("static-ga requires the %s and %s containers to run as the same user, because the keyfile is mode 0600 and mongod reads it; they are set to %d and %d. Set the same securityContext.runAsUser on both containers, or remove the per-container override", util.AgentContainerName, databaseContainer, agentUID, databaseUID)
 	}
@@ -906,8 +916,7 @@ func validateStaticGAKeyfileSameUser(annotations map[string]string, defaultArchi
 }
 
 // effectiveRunAsUser returns the user a container runs as when the pod template sets it explicitly. A container
-// value wins over the pod-level value. The image default is unknown, so the second result is false when neither
-// the container nor the pod sets one.
+// value wins over the pod-level value.
 func effectiveRunAsUser(spec corev1.PodSpec, containerName string) (int64, bool) {
 	for _, c := range spec.Containers {
 		if c.Name == containerName && c.SecurityContext != nil && c.SecurityContext.RunAsUser != nil {
