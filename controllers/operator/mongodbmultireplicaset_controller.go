@@ -105,7 +105,7 @@ type ReconcileMongoDbMultiReplicaSet struct {
 var _ reconcile.Reconciler = &ReconcileMongoDbMultiReplicaSet{}
 
 func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise bool, clusterMongoDBRolesGate *featuregate.ClusterMongoDBRolesGate, clusterIdentity string, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, omFunc om.ConnectionFactory, memberClustersProvider *multicluster.Provider, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbMultiReplicaSet {
-	reconciler := &ReconcileMongoDbMultiReplicaSet{
+	return &ReconcileMongoDbMultiReplicaSet{
 		ReconcileCommonController:         NewReconcileCommonController(ctx, kubeClient, omMetrics, WithMemberClusters(memberClustersProvider, clusterIdentity), WithClusterMongoDBRolesGate(clusterMongoDBRolesGate)),
 		omConnectionFactory:               omFunc,
 		forceEnterprise:                   forceEnterprise,
@@ -121,7 +121,6 @@ func newMultiClusterReplicaSetReconciler(ctx context.Context, kubeClient client.
 		defaultImageType:                  defaultImageType,
 		certManagerReadiness:              certManagerReadiness,
 	}
-	return reconciler
 }
 
 // memberClusterAndSecretClients derives the per-cluster clients from a snapshot of the provider's entries.

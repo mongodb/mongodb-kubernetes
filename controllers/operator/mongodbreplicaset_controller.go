@@ -575,7 +575,7 @@ func newReplicaSetReconciler(
 	omMetrics OMMetricsMultiplexer,
 	certManagerReadiness certs.CertManagerReadiness,
 ) *ReconcileMongoDbReplicaSet {
-	reconciler := &ReconcileMongoDbReplicaSet{
+	return &ReconcileMongoDbReplicaSet{
 		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, omMetrics, WithMemberClusters(memberClustersProvider, clusterIdentity), WithClusterMongoDBRolesGate(clusterMongoDBRolesGate)),
 		omConnectionFactory:       omFunc,
 		imageUrls:                 imageUrls,
@@ -594,7 +594,6 @@ func newReplicaSetReconciler(
 		automaticRecoveryEnabled:        automaticRecoveryEnabled,
 		automaticRecoveryBackoffSeconds: automaticRecoveryBackoffSeconds,
 	}
-	return reconciler
 }
 
 type deploymentOptionsRS struct {

@@ -110,7 +110,7 @@ func AddStandaloneController(ctx context.Context, mgr manager.Manager, imageUrls
 }
 
 func newStandaloneReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise bool, clusterMongoDBRolesGate *featuregate.ClusterMongoDBRolesGate, memberClustersProvider *multicluster.Provider, clusterIdentity string, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, omFunc om.ConnectionFactory, omMetrics OMMetricsMultiplexer) *ReconcileMongoDbStandalone {
-	reconciler := &ReconcileMongoDbStandalone{
+	return &ReconcileMongoDbStandalone{
 		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, omMetrics, WithMemberClusters(memberClustersProvider, clusterIdentity), WithClusterMongoDBRolesGate(clusterMongoDBRolesGate)),
 		omConnectionFactory:       omFunc,
 		imageUrls:                 imageUrls,
@@ -125,7 +125,6 @@ func newStandaloneReconciler(ctx context.Context, kubeClient client.Client, imag
 		defaultImageType:    defaultImageType,
 		propagateProxyEnv:   propagateProxyEnv,
 	}
-	return reconciler
 }
 
 // ReconcileMongoDbStandalone reconciles a MongoDbStandalone object
