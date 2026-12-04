@@ -77,9 +77,9 @@ func databaseAgentBaseSettings(opts DatabaseStatefulSetOptions, runtime agentRun
 		settings["serveStatusPort"] = "5000"
 	}
 	if runtime.architecture != "" {
-		settings["operatorMode"] = "true"
+		settings["operatorMode"] = strconv.FormatBool(true)
 	} else {
-		settings["useLocalMongoDbTools"] = "true"
+		settings["useLocalMongoDbTools"] = strconv.FormatBool(true)
 	}
 	if runtime.architecture != "" && runtime.architecture != string(architectures.StaticGA) {
 		settings["binariesFixedPath"] = path.Join(cmp.Or(runtime.downloadBase, opts.GetDownloadBase()), "mongod/bin")
