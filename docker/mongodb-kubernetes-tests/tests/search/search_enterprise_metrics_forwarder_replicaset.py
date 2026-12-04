@@ -1,5 +1,3 @@
-import time
-
 from kubernetes import client
 from kubernetes.client.exceptions import ApiException
 from kubetester import try_load
@@ -18,6 +16,24 @@ from tests.common.search.connectivity import (
     wait_for_resource_deleted,
     wait_for_search_deleted,
 )
+from tests.common.search.metrics_forwarder_tap.contract import (
+    IDLE_METRICS,
+    INDEX_METRICS,
+    TEXT_QUERY_METRICS,
+    VECTOR_QUERY_METRICS,
+    ExportLog,
+    ForwarderTarget,
+    assert_exports_stop,
+    assert_only_exports_proxied,
+    wait_for_counter_totals,
+    wait_for_metrics,
+    wait_for_reported_hosts,
+    wait_for_restart_count,
+    wait_for_steady_indexes,
+)
+from tests.common.search.metrics_forwarder_tap.tap import MetricsTap, apply_proxy_override, assert_forwarder_uses_proxy
+from tests.common.search.metrics_forwarder_tap.workload import SearchWorkload
+from tests.common.search.replicaset_search_helper import verify_rs_mongod_parameters
 from tests.common.search.search_deployment_helper import SearchDeploymentHelper
 from tests.common.search.search_resource_names import (
     metrics_forwarder_agent_key_secret_name,
@@ -26,6 +42,7 @@ from tests.common.search.search_resource_names import (
     metrics_forwarder_deployment_name,
     metrics_forwarder_state_configmap_name,
 )
+from tests.common.search.search_tester import SearchTester
 from tests.conftest import get_default_operator
 from tests.constants import METRICS_FORWARDER_SA_NAME
 from tests.search.om_deployment import get_ops_manager
@@ -111,6 +128,16 @@ def mongot_user(helper: SearchDeploymentHelper, mdbs: MongoDBSearch) -> MongoDBU
     return helper.mongot_user_resource(mdbs.name, MONGOT_USER_NAME)
 
 
+@fixture(scope="function")
+def metrics_tap(namespace: str, om: MongoDBOpsManager) -> MetricsTap:
+    return MetricsTap(namespace, om.om_status().get_url())
+
+
+def forwarder_target(om: MongoDBOpsManager, mdbs: MongoDBSearch) -> ForwarderTarget:
+    project_id = om.get_om_tester(project_name=MDB_RESOURCE_NAME).context.project_id
+    return ForwarderTarget.of(mdbs, project_id, sharded=False)
+
+
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
 def test_install_operator(namespace: str, operator_installation_config: dict[str, str]):
     operator = get_default_operator(namespace, operator_installation_config=operator_installation_config)
@@ -122,6 +149,11 @@ def test_create_ops_manager(om: MongoDBOpsManager):
     om.update()
     om.om_status().assert_reaches_phase(Phase.Running, timeout=1200)
     om.appdb_status().assert_reaches_phase(Phase.Running, timeout=600)
+
+
+@mark.e2e_search_enterprise_metrics_forwarder_replicaset
+def test_deploy_metrics_tap(metrics_tap: MetricsTap):
+    metrics_tap.deploy()
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
@@ -145,7 +177,8 @@ def test_create_users(
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
-def test_create_search_resource(mdbs: MongoDBSearch):
+def test_create_search_resource(mdbs: MongoDBSearch, metrics_tap: MetricsTap):
+    apply_proxy_override(mdbs, metrics_tap.proxy_url)
     mdbs.update()
     mdbs.assert_reaches_phase(Phase.Running, timeout=300)
 
@@ -163,22 +196,60 @@ def test_metrics_forwarder_status(om: MongoDBOpsManager, mdbs: MongoDBSearch):
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
-def test_scaling_updates_hosts(om: MongoDBOpsManager, mdbs: MongoDBSearch):
+def test_forwarder_exports_through_tap(om: MongoDBOpsManager, mdbs: MongoDBSearch, metrics_tap: MetricsTap):
+    assert_forwarder_uses_proxy(
+        mdbs.namespace, metrics_forwarder_deployment_name(MDB_RESOURCE_NAME), metrics_tap.proxy_url
+    )
+    log = ExportLog(metrics_tap, from_start=True)
+    wait_for_metrics(log, forwarder_target(om, mdbs), mdbs.mongot_pod_hostnames(), IDLE_METRICS)
+    assert_only_exports_proxied(metrics_tap)
+
+
+@mark.e2e_search_enterprise_metrics_forwarder_replicaset
+def test_search_workload_metrics(om: MongoDBOpsManager, mdb: MongoDB, mdbs: MongoDBSearch, metrics_tap: MetricsTap):
+    # Idle metrics can arrive before the automation agents have configured mongod for Search.
+    verify_rs_mongod_parameters(mdb.namespace, mdb.name, mdb.get_members(), expected_host=None)
+    workload = SearchWorkload(SearchTester.for_replicaset(mdb, ADMIN_USER_NAME, ADMIN_USER_PASSWORD))
+    workload.prepare()
+
+    target = forwarder_target(om, mdbs)
+    hostnames = mdbs.mongot_pod_hostnames()
+    log = ExportLog(metrics_tap)
+    # latency.avg is only exported for scrape intervals in which mongot answered queries, so
+    # the workload keeps querying until every metric has shown up.
+    wait_for_metrics(
+        log,
+        target,
+        hostnames,
+        INDEX_METRICS | TEXT_QUERY_METRICS | VECTOR_QUERY_METRICS,
+        timeout=900,
+        on_tick=workload.run_queries,
+    )
+    wait_for_steady_indexes(log, target, hostnames)
+    wait_for_counter_totals(log, target, hostnames, workload.minimum_counter_totals(include_rejected=True))
+
+
+@mark.e2e_search_enterprise_metrics_forwarder_replicaset
+def test_scaling_updates_hosts(om: MongoDBOpsManager, mdbs: MongoDBSearch, metrics_tap: MetricsTap):
     tester = om.get_om_tester(project_name=MDB_RESOURCE_NAME)
 
     mdbs["spec"]["clusters"][0]["replicas"] = 3
     mdbs.update()
     mdbs.assert_reaches_phase(Phase.Running, timeout=300)
     tester.assert_mongot_hosts_converged(mdbs.mongot_pod_hostnames())
+    wait_for_reported_hosts(metrics_tap, forwarder_target(om, mdbs), mdbs.mongot_pod_hostnames())
 
     mdbs["spec"]["clusters"][0]["replicas"] = 2
     mdbs.update()
     mdbs.assert_reaches_phase(Phase.Running, timeout=300)
     tester.assert_mongot_hosts_converged(mdbs.mongot_pod_hostnames())
+    wait_for_reported_hosts(metrics_tap, forwarder_target(om, mdbs), mdbs.mongot_pod_hostnames())
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
-def test_mongot_restart_is_observed_by_forwarder(om: MongoDBOpsManager, mdbs: MongoDBSearch, namespace: str):
+def test_mongot_restart_is_observed_by_forwarder(
+    om: MongoDBOpsManager, mdbs: MongoDBSearch, namespace: str, metrics_tap: MetricsTap
+):
     core_v1 = client.CoreV1Api()
     deployment = client.AppsV1Api().read_namespaced_deployment(
         metrics_forwarder_deployment_name(MDB_RESOURCE_NAME), namespace
@@ -201,8 +272,11 @@ def test_mongot_restart_is_observed_by_forwarder(om: MongoDBOpsManager, mdbs: Mo
     )
     mdbs.assert_reaches_phase(Phase.Running, timeout=300)
 
-    # the k8sobjects receiver lists pods once per scrape interval; let two intervals pass before inspecting logs.
-    time.sleep(130)
+    # The k8sobjects receiver lists pods once per scrape interval, so the new restart count
+    # reaching the tap proves it listed them after the restart, which is when a missing RBAC
+    # permission would be logged.
+    hostname = next(h for h in mdbs.mongot_pod_hostnames() if h.startswith(f"{pod_name}."))
+    wait_for_restart_count(metrics_tap, forwarder_target(om, mdbs), hostname, mongot_restart_count())
     forwarder_pods = core_v1.list_namespaced_pod(
         namespace, label_selector=f"app={metrics_forwarder_deployment_name(MDB_RESOURCE_NAME)}"
     ).items
@@ -216,7 +290,7 @@ def test_mongot_restart_is_observed_by_forwarder(om: MongoDBOpsManager, mdbs: Mo
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
-def test_disable_metrics_forwarder(om: MongoDBOpsManager, mdbs: MongoDBSearch):
+def test_disable_metrics_forwarder(om: MongoDBOpsManager, mdbs: MongoDBSearch, metrics_tap: MetricsTap):
     """Disable the metrics forwarder and verify cleanup."""
     ensure_nested_objects(mdbs, ["spec", "observability", "metricsForwarder"])
     mdbs["spec"]["observability"]["metricsForwarder"]["mode"] = "disabled"
@@ -240,6 +314,7 @@ def test_disable_metrics_forwarder(om: MongoDBOpsManager, mdbs: MongoDBSearch):
         sleep_time=5,
         msg="metrics forwarder Deployment cleanup",
     )
+    assert_exports_stop(metrics_tap, mdbs.namespace, metrics_forwarder_deployment_name(MDB_RESOURCE_NAME))
 
     def check_configmap_deleted():
         try:
@@ -301,14 +376,32 @@ def test_disable_metrics_forwarder(om: MongoDBOpsManager, mdbs: MongoDBSearch):
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
-def test_deleting_search_resource_deletes_hosts(om: MongoDBOpsManager, mdbs: MongoDBSearch):
-    ensure_nested_objects(mdbs, ["spec", "observability", "metricsForwarder"])
-    mdbs["spec"]["observability"]["metricsForwarder"]["mode"] = "enabled"
+def test_reenabled_forwarder_omits_restart_hostname_on_ambiguous_dns(
+    om: MongoDBOpsManager, mdbs: MongoDBSearch, metrics_tap: MetricsTap
+):
+    forwarder = mdbs["spec"]["observability"]["metricsForwarder"]
+    forwarder["mode"] = "enabled"
+    # Keep normal ClusterFirst lookups working, but make the cluster suffix ambiguous for restart counts.
+    forwarder["deployment"]["spec"]["template"]["spec"]["dnsConfig"] = {"searches": ["svc.other.invalid"]}
     mdbs.update()
     mdbs.assert_reaches_phase(Phase.Running, timeout=300)
 
     wait_for_metrics_forwarder_phase(mdbs, Phase.Running)
 
+    deployment_name = metrics_forwarder_deployment_name(MDB_RESOURCE_NAME)
+    # The re-enabled forwarder exports again, through the same Deployment override.
+    assert_forwarder_uses_proxy(mdbs.namespace, deployment_name, metrics_tap.proxy_url)
+    wait_for_metrics(
+        ExportLog(metrics_tap),
+        forwarder_target(om, mdbs),
+        mdbs.mongot_pod_hostnames(),
+        IDLE_METRICS,
+        ambiguous_dns=True,
+    )
+
+
+@mark.e2e_search_enterprise_metrics_forwarder_replicaset
+def test_deleting_search_resource_deletes_hosts(om: MongoDBOpsManager, mdbs: MongoDBSearch, metrics_tap: MetricsTap):
     deployment_name = metrics_forwarder_deployment_name(MDB_RESOURCE_NAME)
     configmap_name = metrics_forwarder_configmap_name(MDB_RESOURCE_NAME)
     agent_key_secret = metrics_forwarder_agent_key_secret_name(MDB_RESOURCE_NAME)
@@ -327,6 +420,7 @@ def test_deleting_search_resource_deletes_hosts(om: MongoDBOpsManager, mdbs: Mon
         lambda: apps.read_namespaced_deployment(deployment_name, mdbs.namespace),
         f"metrics-forwarder Deployment {mdbs.namespace}/{deployment_name}",
     )
+    assert_exports_stop(metrics_tap, mdbs.namespace, deployment_name)
     wait_for_resource_deleted(
         lambda: core.read_namespaced_config_map(configmap_name, mdbs.namespace),
         f"metrics-forwarder ConfigMap {mdbs.namespace}/{configmap_name}",
