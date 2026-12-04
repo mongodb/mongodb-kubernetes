@@ -54,6 +54,11 @@ redhat-prs)
     else
         echo "👉 **[Helm chart PR (search)](${HELM_CHART_PR_URL})**"
     fi
+    echo "### Verify released images"
+    echo '```sh'
+    echo "docker pull quay.io/mongodb/mongodb-kubernetes-database:${VERSION}"
+    echo "helm pull oci://quay.io/mongodb/helm-charts/mongodb-kubernetes --version ${VERSION}"
+    echo '```'
     echo "Docs snippets PR may appear after release at [this search link](${SNIPPETS_PR_URL})."
     ;;
 *)
