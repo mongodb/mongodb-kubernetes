@@ -26,4 +26,6 @@ rm golang-unit-result.xml cover.out 2>/dev/null || true
 
 # gotestsum is just a wrapper on go test -json adding output formatting and xml file
 # shellcheck disable=SC2086
-go tool gotestsum --junitfile golang-unit-result.xml --format-icons hivis -- -v ${USE_RACE_SWITCH} ${USE_COVERAGE_SWITCH} ./...
+# The envtest tag enables the controller tests that need a real API server. The
+# task provisions the binaries above, so they can run here.
+go tool gotestsum --junitfile golang-unit-result.xml --format-icons hivis -- -v -tags envtest ${USE_RACE_SWITCH} ${USE_COVERAGE_SWITCH} ./...
