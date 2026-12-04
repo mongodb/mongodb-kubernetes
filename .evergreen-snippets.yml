@@ -398,7 +398,7 @@ buildvariants:
   - name: private_gke_code_snippets
     display_name: private_gke_code_snippets
     tags: [ "manual_patch", "test_all", "e2e_test_suite" ]
-    allowed_requesters: [ "patch" ]
+    allowed_requesters: [ "patch", "ad_hoc" ]
     run_on:
       - ubuntu2404-small
     <<: *base_om8_dependency
@@ -408,7 +408,7 @@ buildvariants:
   - name: private_kind_code_snippets
     display_name: private_kind_code_snippets
     tags: [ "test_all", "e2e_test_suite", "pr_patch" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "patch", "github_pr", "ad_hoc" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om8_dependency
@@ -418,7 +418,7 @@ buildvariants:
   - name: private_kind_multi_cluster_code_snippets
     display_name: private_kind_multi_cluster_code_snippets
     tags: [ "test_all", "e2e_test_suite", "pr_patch" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "patch", "github_pr", "ad_hoc" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om9_dependency
