@@ -19,7 +19,7 @@ EOF
 if [[ "${MOCK_CURL_EXIT:-0}" != 0 ]]; then
   exit "$MOCK_CURL_EXIT"
 fi
-printf '%s' "${MOCK_HTTP_STATUS:-000}"
+printf '%s' "${MOCK_HTTP_STATUS:-200}"
 EOF
   cat >"$BIN_DIR/aws" <<'EOF'
 #!/usr/bin/env bash
@@ -41,7 +41,7 @@ EOF
   cd "$TEST_WORKDIR" || exit
 }
 
-@test "existing bundle skips preparation and upload" {
+@test "public bundle skips preparation and upload" {
   run env MOCK_HTTP_STATUS=200 "$HELPER"
 
   [ "$status" -eq 0 ]
@@ -50,12 +50,20 @@ EOF
   [ ! -e "$AWS_MARKER" ]
 }
 
-@test "missing bundle prepares and uploads" {
+@test "404 prepares and uploads to the existing destination" {
   run env MOCK_HTTP_STATUS=404 "$HELPER"
 
   [ "$status" -eq 0 ]
   [ -e "$PREPARE_MARKER" ]
   [ -e "$AWS_MARKER" ]
+  [[ "$(cat "$AWS_MARKER")" == *"s3://operator-e2e-bundles/bundles/mck-operator-certified-1.2.3.tgz"* ]]
+}
+
+@test "403 prepares and uploads because a missing key may be private" {
+  run env MOCK_HTTP_STATUS=403 "$HELPER"
+
+  [ "$status" -eq 0 ]
+  [ -e "$PREPARE_MARKER" ]
   [[ "$(cat "$AWS_MARKER")" == *"s3://operator-e2e-bundles/bundles/mck-operator-certified-1.2.3.tgz"* ]]
 }
 
@@ -68,8 +76,8 @@ EOF
   [ ! -e "$AWS_MARKER" ]
 }
 
-@test "unexpected HTTP status does not trigger upload" {
-  run env MOCK_HTTP_STATUS=403 "$HELPER"
+@test "unexpected 5xx fails without preparation or upload" {
+  run env MOCK_HTTP_STATUS=503 "$HELPER"
 
   [ "$status" -eq 1 ]
   [[ "$output" == *"Unexpected HTTP status"* ]]

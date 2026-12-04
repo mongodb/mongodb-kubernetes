@@ -20,8 +20,9 @@ case "${http_status}" in
     echo "Certified bundle already exists; skipping preparation and upload."
     exit 0
     ;;
-  404)
-    echo "Certified bundle is missing; preparing and uploading it."
+  403|404)
+    # Anonymous S3 HEAD may return 403 for a missing key when the caller lacks ListBucket.
+    echo "Certified bundle is not publicly ready (HTTP ${http_status}); preparing and uploading it."
     ;;
   *)
     echo "Unexpected HTTP status while checking certified bundle: ${http_status}" >&2
