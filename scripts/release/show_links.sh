@@ -38,6 +38,7 @@ redhat-prs)
     CERTIFIED_REPO="certified-operators"
     RH_BRANCH="mongodb-kubernetes-${VERSION}"
     HELM_CHART_PR_URL="https://github.com/mongodb/helm-charts/pulls?q=is%3Apr+head%3Amck-release-${VERSION}"
+    SNIPPETS_PR_URL="https://github.com/10gen/docs-mongodb-internal/pulls?q=is%3Apr+MCK-snippets-update-mongodb_kubernetes_${VERSION}"
     COMMUNITY_PR_CREATION_URL="https://github.com/k8s-operatorhub/community-operators/compare/main...${RH_FORK_ORG}:${COMMUNITY_REPO}:${RH_BRANCH}?quick_pull=1"
     CERTIFIED_PR_CREATION_URL="https://github.com/redhat-openshift-ecosystem/certified-operators/compare/main...${RH_FORK_ORG}:${CERTIFIED_REPO}:${RH_BRANCH}?quick_pull=1"
     if [[ "${DRY_RUN}" == "true" ]]; then
@@ -53,6 +54,7 @@ redhat-prs)
     else
         echo "👉 **[Helm chart PR (search)](${HELM_CHART_PR_URL})**"
     fi
+    echo "Docs snippets PR may appear after release at [this search link](${SNIPPETS_PR_URL})."
     ;;
 *)
     echo "Usage: show_links.sh {evergreen|redhat-prs}" >&2
