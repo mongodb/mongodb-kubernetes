@@ -55,11 +55,14 @@ def helm_template(
         command_args.append("--show-only")
         command_args.append(templates)
 
+    helm_chart_path = helm_chart_path or "helm_chart"
+    if helm_chart_path.startswith("oci://"):
+        version = version or os.environ.get(OCI_HELM_VERSION_ENV_VAR_NAME, "")
+        if not version:
+            raise ValueError("OCI Helm templates require an exact chart version")
     # Without --version, helm resolves repo/OCI charts to the latest released version, not the one under test
     if version:
         command_args.append(f"--version={version}")
-
-    helm_chart_path = helm_chart_path or "helm_chart"
     args = ("helm", "template", *command_args, helm_chart_path)
     logger.info(" ".join(args))
 
