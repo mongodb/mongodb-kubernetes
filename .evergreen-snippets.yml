@@ -394,11 +394,11 @@ buildvariants:
     tasks:
       - name: update_docs_snippets
 
-    #TODO: re-enabled for staging (master merge) to gate promote; was disabled due to GKE resource issues https://jira.mongodb.org/browse/CLOUDP-345083
+    # Included in test_all runs to gate promotion; previously disabled due to GKE resource issues https://jira.mongodb.org/browse/CLOUDP-345083
   - name: private_gke_code_snippets
     display_name: private_gke_code_snippets
-    tags: [ "manual_patch", "staging", "e2e_test_suite" ]
-    allowed_requesters: [ "patch", "commit" ]
+    tags: [ "manual_patch", "test_all", "e2e_test_suite" ]
+    allowed_requesters: [ "patch" ]
     run_on:
       - ubuntu2404-small
     <<: *base_om8_dependency
@@ -407,7 +407,8 @@ buildvariants:
 
   - name: private_kind_code_snippets
     display_name: private_kind_code_snippets
-    tags: [ "staging", "e2e_test_suite", "pr_patch" ]
+    tags: [ "test_all", "e2e_test_suite", "pr_patch" ]
+    allowed_requesters: [ "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om8_dependency
@@ -416,7 +417,8 @@ buildvariants:
 
   - name: private_kind_multi_cluster_code_snippets
     display_name: private_kind_multi_cluster_code_snippets
-    tags: [ "staging", "e2e_test_suite", "pr_patch" ]
+    tags: [ "test_all", "e2e_test_suite", "pr_patch" ]
+    allowed_requesters: [ "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om9_dependency
