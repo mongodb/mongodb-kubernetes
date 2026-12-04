@@ -142,10 +142,13 @@ To test a different build, point `OPS_MANAGER_DEV_TARBALL_KEY` at the commit key
 Automatic PR checks are gated by GitHub PR labels via `required_labels` on the `github_pr_aliases` entries
 in
 `.evergreen.yml` ([Evergreen docs](https://docs.devprod.prod.corp.mongodb.com/evergreen/Project-Configuration/Project-and-Distro-Settings#label-based-pr-testing)).
-Without any label only the always-on checks run: unit tests, pre-commit, and the OCP version drift check.
+The always-on checks (unit tests, pre-commit, and the OCP version drift check) run on every PR. A required GitHub
+check fails unless the PR has one of `evergreen:e2e-skip`, `evergreen:e2e-all`, `evergreen:e2e-default`,
+`evergreen:e2e-medium` or `evergreen:e2e-light`.
 
 | Label                      | Variant tag(s)       | What runs                                                                                                      |
 |----------------------------|----------------------|----------------------------------------------------------------------------------------------------------------|
+| `evergreen:e2e-skip`       | none                 | No e2e tasks; It **MUST** only be applied manually by a human engineer (see "Choosing a label") |
 | `evergreen:e2e-all`        | `e2e_test_suite`     | ~1320 tasks, every e2e variant; It **MUST** only be applied manually by a human engineer because it's extremely expensive (see "Choosing a label") |
 | `evergreen:e2e-default`    | `e2e_test_suite`     | ~540 tasks, e2e suite minus static, OM7 and race variants; close to the former default PR set                  |
 | `evergreen:e2e-medium`     | `e2e_test_suite`     | ~320 tasks tagged `e2e_medium` across static/non-static, OM 7/8/9, multi-cluster                               |
@@ -191,6 +194,11 @@ every merge (plus variants `e2e-all` does not select: OpenShift, multi-arch smok
 must never apply it. A human who needs the full result before merge (for example for core reconcile logic or a shared
 library used by every resource type) applies it by hand and removes it once the run has finished, so later pushes do
 not schedule the whole set again.
+
+**`evergreen:e2e-skip`** is for PRs that need no e2e run (docs, CI, tooling, etc.). It has no `.evergreen.yml` alias
+and only satisfies the required e2e label check. It MUST only be applied manually by a human engineer who has decided
+the change needs no e2e coverage. AI agents and automation must never apply it; they should ask a human to add it
+instead.
 
 ## Manual Variant Aliases
 

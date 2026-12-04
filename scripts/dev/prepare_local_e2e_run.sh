@@ -91,7 +91,7 @@ operator_release="mongodb-kubernetes-operator"
 if [[ "${KUBE_ENVIRONMENT_NAME}" == "multi" ]]; then
   operator_release="${operator_release}-multi-cluster"
 fi
-for sa in mongodb-kubernetes-database-pods mongodb-kubernetes-appdb; do
+for sa in mongodb-kubernetes-database-pods mongodb-kubernetes-appdb mongodb-kubernetes-metrics-forwarder; do
   kubectl create serviceaccount "${sa}" -n "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
   kubectl label serviceaccount "${sa}" -n "${NAMESPACE}" "app.kubernetes.io/managed-by=Helm" --overwrite
   kubectl annotate serviceaccount "${sa}" -n "${NAMESPACE}" \
