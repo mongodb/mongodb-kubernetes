@@ -11,9 +11,11 @@ Prerequisites that the default local environment does not provide:
 import json
 import re
 import time
+from contextlib import closing
 from typing import Optional
 
 import requests
+from kubernetes import watch
 from kubernetes.client.rest import ApiException
 from kubetester import try_load
 from kubetester.kubetester import KubernetesTester
@@ -181,12 +183,46 @@ def wait_for_replaced_pod(pod: str, namespace: str, old_uid: str, timeout_second
 
 @mark.e2e_replica_set_mongodb_proxy
 def test_replica_set_is_still_running_after_a_pod_restart(replica_set: MongoDB, namespace: str):
-    """Deleting a pod exercises the stop path: SIGTERM reaches the proxy and the proxy stops mongod."""
+    """Verify that the original mongod exits cleanly when the test deletes its Pod.
+
+    The StatefulSet controller creates a replacement Pod at the same ordinal.
+    Verify that the Agent starts mongod through the replacement proxy.
+    """
     pod = f"{replica_set.name}-2"
     corev1 = KubernetesTester.clients("corev1")
-    old_uid = corev1.read_namespaced_pod(pod, namespace).metadata.uid
+    old_pod = corev1.read_namespaced_pod(pod, namespace)
+    old_uid = old_pod.metadata.uid
+    log_stream = watch.Watch().stream(
+        corev1.read_namespaced_pod_log,
+        pod,
+        namespace,
+        container=DATABASE_CONTAINER,
+        tail_lines=1,
+        _request_timeout=(10, old_pod.spec.termination_grace_period_seconds + 30),
+    )
+    with closing(log_stream) as logs:
+        # Read the last existing line to attach to this container before its pod is deleted.
+        assert next(logs, None) is not None, f"{pod}: no database container logs before deletion"
+        status = query_proxy(pod, namespace)
+        assert status["state"] == "running", status
+        old_pid = status["pid"]
+        corev1.delete_namespaced_pod(pod, namespace, body={"preconditions": {"uid": old_uid}})
+        for line in logs:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if (
+                isinstance(entry, dict)
+                and entry.get("component") == "proxy"
+                and entry.get("msg") == "process exited"
+                and entry.get("pid") == old_pid
+            ):
+                assert entry["exitCode"] == 0 and not entry.get("signal"), entry
+                break
+        else:
+            raise AssertionError(f"{pod} ({old_uid}): the proxy did not report the exit of mongod PID {old_pid}")
 
-    corev1.delete_namespaced_pod(pod, namespace)
     wait_for_replaced_pod(pod, namespace, old_uid)
     replica_set.assert_reaches_phase(Phase.Running, timeout=900)
 
@@ -197,6 +233,10 @@ def test_replica_set_is_still_running_after_a_pod_restart(replica_set: MongoDB, 
         time.sleep(3)
         status = query_proxy(pod, namespace)
     assert status["state"] == "running", status
+    assert any(
+        event.get("role") == "main" and event.get("pid") == status["pid"]
+        for event in proxy_events(pod, namespace, "start requested")
+    ), f"{pod}: no proxy start request for running mongod PID {status['pid']}"
 
 
 def pod_members(replica_set: MongoDB) -> list[str]:
