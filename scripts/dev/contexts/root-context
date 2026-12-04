@@ -120,7 +120,7 @@ fi
 
 # Only Evergreen hosts have Go under /opt/golang.
 if [[ "$(uname)" == "Linux" ]]; then
-  go_root_dir=/opt/golang/go1.26
+  go_root_dir=/opt/golang/go1.27
   if [[ -d ${go_root_dir} ]]; then
     export GOROOT=${go_root_dir}
     if [[ ! ${PATH} =~ .*${GOROOT}/bin.* ]]; then
