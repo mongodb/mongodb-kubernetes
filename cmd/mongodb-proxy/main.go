@@ -20,7 +20,12 @@ import (
 )
 
 func main() {
-	listen := flag.String("listen", "unix:///var/run/mongodb-proxy/proxy.sock", "address of the process API: unix:///absolute/path.sock (mode 0600)")
+	// The process API has no authentication. Access to the Unix socket is the authorization boundary: the socket
+	// lives in a pod-local emptyDir mounted only in the Agent and database containers, and the proxy never listens
+	// on TCP. Mode 0666 is required because no shared group is guaranteed: the pod template can set different
+	// per-container users, and managedSecurityContext=true sets no fsGroup. The socket is created at runtime, so
+	// fsGroup cannot change its mode.
+	listen := flag.String("listen", "unix:///var/run/mongodb-proxy/proxy.sock", "address of the process API: unix:///absolute/path.sock (mode 0666)")
 	debug := flag.Bool("debug", false, "log the status requests too")
 	flag.Parse()
 

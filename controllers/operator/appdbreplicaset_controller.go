@@ -121,9 +121,11 @@ type ReconcileAppDbReplicaSet struct {
 
 	defaultArchitecture architectures.DefaultArchitecture
 	defaultImageType    architectures.ImageType
+	mongodbProxyImage   string
+	imagePullPolicy     corev1.PullPolicy
 }
 
-func NewAppDBReplicaSetReconciler(ctx context.Context, imageUrls images.ImageUrls, initDatabaseVersion string, opsManager *omv1.MongoDBOpsManager, commonController *ReconcileCommonController, omConnectionFactory om.ConnectionFactory, globalMemberClustersMap map[string]client.Client, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, log *zap.SugaredLogger) (*ReconcileAppDbReplicaSet, error) {
+func NewAppDBReplicaSetReconciler(ctx context.Context, imageUrls images.ImageUrls, initDatabaseVersion string, opsManager *omv1.MongoDBOpsManager, commonController *ReconcileCommonController, omConnectionFactory om.ConnectionFactory, globalMemberClustersMap map[string]client.Client, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, mongodbProxyImage string, imagePullPolicy corev1.PullPolicy, log *zap.SugaredLogger) (*ReconcileAppDbReplicaSet, error) {
 	helper, err := NewAppDBReconcilerHelper(ctx, opsManager, commonController, globalMemberClustersMap, log)
 	if err != nil {
 		return nil, err
@@ -137,6 +139,8 @@ func NewAppDBReplicaSetReconciler(ctx context.Context, imageUrls images.ImageUrl
 		initDatabaseVersion:       initDatabaseVersion,
 		defaultArchitecture:       defaultArchitecture,
 		defaultImageType:          defaultImageType,
+		mongodbProxyImage:         mongodbProxyImage,
+		imagePullPolicy:           imagePullPolicy,
 	}, nil
 }
 
@@ -939,9 +943,11 @@ func (r *ReconcileAppDbReplicaSet) ReconcileAppDB(ctx context.Context, opsManage
 	}
 
 	appdbOpts := construct.AppDBStatefulSetOptions{
-		InitAppDBImage: images.ContainerImage(r.imageUrls, util.InitDatabaseImageUrlEnv, r.initDatabaseVersion),
-		MongodbImage:   images.GetOfficialImage(r.imageUrls, opsManager.Spec.AppDB.Version, opsManager.GetAnnotations(), r.defaultArchitecture, r.defaultImageType),
-		CustomAgentURL: r.customAgentURL,
+		InitAppDBImage:    images.ContainerImage(r.imageUrls, util.InitDatabaseImageUrlEnv, r.initDatabaseVersion),
+		MongodbImage:      images.GetOfficialImage(r.imageUrls, opsManager.Spec.AppDB.Version, opsManager.GetAnnotations(), r.defaultArchitecture, r.defaultImageType),
+		CustomAgentURL:    r.customAgentURL,
+		MongodbProxyImage: r.mongodbProxyImage,
+		ImagePullPolicy:   r.imagePullPolicy,
 	}
 	if architectures.IsRunningStaticArchitecture(opsManager.Annotations, r.defaultArchitecture) {
 		if !rs.PodSpec.IsAgentImageOverridden() {

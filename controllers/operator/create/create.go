@@ -38,6 +38,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/placeholders"
 	enterprisests "github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 	"github.com/mongodb/mongodb-kubernetes/pkg/vault"
 )
@@ -50,9 +51,8 @@ var (
 )
 
 // DatabaseInKubernetes creates (updates if it exists) the StatefulSet with its Services.
-// It returns any errors coming from Kubernetes API.
 func DatabaseInKubernetes(ctx context.Context, client kubernetesClient.Client, secretClient secrets.SecretClient, mdb mdbv1.MongoDB, sts appsv1.StatefulSet, opts construct.DatabaseStatefulSetOptions, log *zap.SugaredLogger) (*appsv1.StatefulSet, error) {
-	if err := ReconcileDatabaseAgentSettings(ctx, client, secretClient, sts, opts); err != nil {
+	if err := ReconcileDatabaseAgentSettings(ctx, client, secretClient, sts, opts, mdb.GetAnnotations(), mdb.GetSecurity()); err != nil {
 		return nil, err
 	}
 	set, err := enterprisests.CreateOrUpdateStatefulset(ctx, client, mdb.Namespace, log, &sts)
@@ -137,9 +137,13 @@ func AgentCredentialHash(ctx context.Context, secretClient secrets.SecretClient,
 	return "", nil
 }
 
-// ReconcileDatabaseAgentSettings writes the agent settings ConfigMap, and the key Secret when the
-// customer sets a raw mmsApiKey. The StatefulSet is already final and is not changed here.
-func ReconcileDatabaseAgentSettings(ctx context.Context, client kubernetesClient.Client, secretClient secrets.SecretClient, sts appsv1.StatefulSet, opts construct.DatabaseStatefulSetOptions) error {
+// ReconcileDatabaseAgentSettings validates the final StatefulSet before writing the agent settings
+// ConfigMap and the optional key Secret for a raw mmsApiKey.
+func ReconcileDatabaseAgentSettings(ctx context.Context, client kubernetesClient.Client, secretClient secrets.SecretClient, sts appsv1.StatefulSet, opts construct.DatabaseStatefulSetOptions, annotations map[string]string, security *mdbv1.Security) error {
+	architecture := architectures.GetArchitecture(annotations, opts.DefaultArchitecture)
+	if err := construct.ValidateStaticGAPod(architecture, sts.Spec.Template.Spec, opts.MongodbProxyImage, util.DatabaseContainerName, security); err != nil {
+		return err
+	}
 	agent := construct.AgentContainer(sts)
 	if agent == nil {
 		return fmt.Errorf("agent container not found in StatefulSet %s", sts.Name)

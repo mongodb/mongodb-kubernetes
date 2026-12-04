@@ -141,7 +141,7 @@ func TestDatabaseStatefulSetManagedCertificateTargetTLSMounts(t *testing.T) {
 }
 
 func Test_buildDatabaseInitContainer(t *testing.T) {
-	modification := buildDatabaseInitContainer("quay.io/mongodb/mongodb-kubernetes-init-database:latest")
+	modification := buildDatabaseInitContainer("quay.io/mongodb/mongodb-kubernetes-init-database:latest", []corev1.VolumeMount{databaseScriptsVolumeMount(false)})
 	container := &corev1.Container{}
 	modification(container)
 	expectedVolumeMounts := []corev1.VolumeMount{{
@@ -312,6 +312,13 @@ func TestDatabaseAgentSettings(t *testing.T) {
 			variables: map[string]string{"MDB_STATIC_CONTAINERS_ARCHITECTURE": "true", DownloadBaseEnv: "/custom/download"},
 			want:      mdbv1.StartupParameters{"operatorMode": "true", "binariesFixedPath": "/custom/download/mongod/bin"},
 			absent:    []string{"useLocalMongoDbTools"},
+		},
+		{
+			name:       "static-ga uses agent image tools",
+			variables:  map[string]string{StaticContainersArchitectureEnv: "static-ga"},
+			parameters: mdbv1.StartupParameters{"mongodbToolsPath": "/other/tools"},
+			want:       mdbv1.StartupParameters{"operatorMode": "true", "mongodbToolsPath": "/tools", "mongodProxyAddress": MongodbProxyAddress},
+			absent:     []string{"binariesFixedPath", "useLocalMongoDbTools"},
 		},
 		{
 			name:       "customer settings win including unknown keys",
@@ -1002,14 +1009,24 @@ func TestStandaloneOptionsWithoutExternalAccess(t *testing.T) {
 	assert.Nil(t, opts.ExternalAccessConfiguration)
 }
 
-func TestStaticAgentContainerRunsLauncherFromInitImage(t *testing.T) {
-	mdb := mdbv1.NewReplicaSetBuilder().Build()
-	sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.Static)), zap.S())
-
-	agent := AgentContainer(sts)
-	require.NotNil(t, agent)
-	assert.Equal(t, staticAgentLauncherCommand, agent.Command)
-	assert.Empty(t, agent.Args)
+func TestStaticAgentLauncherLinksLibOnlyForLegacyStatic(t *testing.T) {
+	for _, arch := range []architectures.DefaultArchitecture{architectures.Static, architectures.StaticGA} {
+		t.Run(string(arch), func(t *testing.T) {
+			sts := proxyTestStatefulSet(nil, arch)
+			agent := AgentContainer(sts)
+			require.NotNil(t, agent)
+			require.Len(t, agent.Command, 3)
+			assert.Equal(t, []string{"/bin/bash", "-c"}, agent.Command[:2])
+			assert.Empty(t, agent.Args)
+			link := "ln -sf /mnt/init-database/scripts/agent-launcher-lib.sh /opt/scripts/agent-launcher-lib.sh && "
+			assert.Contains(t, agent.Command[2], "exec /mnt/init-database/scripts/agent-launcher.sh")
+			if arch == architectures.Static {
+				assert.Contains(t, agent.Command[2], link+"exec ")
+			} else {
+				assert.NotContains(t, agent.Command[2], "ln -sf ")
+			}
+		})
+	}
 }
 
 func TestDatabaseLauncherSettingsPath(t *testing.T) {
