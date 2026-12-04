@@ -3083,13 +3083,7 @@ func (r *OpsManagerReconciler) OnDelete(ctx context.Context, obj any, log *zap.S
 }
 
 func (r *OpsManagerReconciler) createNewAppDBReconciler(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger) (AppDBReconciler, error) {
-	reconciler, err := NewAppDBReplicaSetReconciler(ctx, r.imageUrls, r.initDatabaseVersion, opsManager, r.ReconcileCommonController, r.omConnectionFactory, r.memberClustersMap, r.defaultArchitecture, r.defaultImageType, log)
-	if err != nil {
-		return nil, err
-	}
-	reconciler.mongodbProxyImage = r.mongodbProxyImage
-	reconciler.imagePullPolicy = r.imagePullPolicy
-	return reconciler, nil
+	return NewAppDBReplicaSetReconciler(ctx, r.imageUrls, r.initDatabaseVersion, opsManager, r.ReconcileCommonController, r.omConnectionFactory, r.memberClustersMap, r.defaultArchitecture, r.defaultImageType, r.mongodbProxyImage, r.imagePullPolicy, log)
 }
 
 // getAnnotationsForOpsManagerResource returns all the annotations that should be applied to the resource

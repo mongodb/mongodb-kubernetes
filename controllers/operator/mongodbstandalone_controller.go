@@ -320,7 +320,10 @@ func (r *ReconcileMongoDbStandalone) Reconcile(ctx context.Context, request reco
 	)
 
 	standaloneOpts := standaloneOptsFunc(*s)
-	sts := construct.DatabaseStatefulSetFromOptions(*s, standaloneOpts, log)
+	sts, err := construct.DatabaseStatefulSetFromOptions(*s, standaloneOpts, log)
+	if err != nil {
+		return r.updateStatus(ctx, s, workflow.Failed(err), log)
+	}
 
 	workflowStatus := create.HandlePVCResize(ctx, r.client, &sts, log)
 	if !workflowStatus.IsOK() {

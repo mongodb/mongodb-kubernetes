@@ -102,14 +102,16 @@ func TestMultiClusterStatefulSet(t *testing.T) {
 			WithMemberCount(3),
 			construct.GetPodEnvOptions(),
 		)
-		sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		sts, buildErr := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		require.NoError(t, buildErr)
 
 		expectedReplicas := mdbm.Spec.ClusterSpecList[0].Members
 		assert.Equal(t, expectedReplicas, int(*sts.Spec.Replicas))
 	})
 	t.Run("agent settings are applied after the override merge", func(t *testing.T) {
 		mdbm := getMultiClusterMongoDB()
-		sts := MultiClusterStatefulSet(mdbm, MultiClusterReplicaSetOptions(WithClusterNum(0), WithMemberCount(3), construct.GetPodEnvOptions()), zap.NewNop().Sugar())
+		sts, buildErr := MultiClusterStatefulSet(mdbm, MultiClusterReplicaSetOptions(WithClusterNum(0), WithMemberCount(3), construct.GetPodEnvOptions()), zap.NewNop().Sugar())
+		require.NoError(t, buildErr)
 		agent := construct.AgentContainer(sts)
 		require.NotNil(t, agent)
 		assert.Contains(t, agent.VolumeMounts, corev1.VolumeMount{Name: util.AgentSettingsVolume, MountPath: util.AgentSettingsPath, ReadOnly: true})
@@ -136,7 +138,8 @@ func TestMultiClusterStatefulSet(t *testing.T) {
 			WithStsOverride(&singleClusterOverride.SpecWrapper.Spec),
 		)
 
-		sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		sts, buildErr := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		require.NoError(t, buildErr)
 
 		expectedMatchLabels := singleClusterOverride.SpecWrapper.Spec.Selector.MatchLabels
 		expectedMatchLabels["app"] = ""
@@ -156,7 +159,8 @@ func TestMultiClusterStatefulSet(t *testing.T) {
 			construct.GetPodEnvOptions(),
 		)
 
-		sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		sts, buildErr := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		require.NoError(t, buildErr)
 
 		assert.Equal(t, mdbm.Name+"-0", sts.Spec.Selector.MatchLabels["pod-anti-affinity"])
 		assert.Equal(t, mdbm.Name+"-0", sts.Spec.Template.Labels["pod-anti-affinity"])
@@ -182,7 +186,8 @@ func TestMultiClusterStatefulSet(t *testing.T) {
 			construct.GetPodEnvOptions(),
 		)
 
-		sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		sts, buildErr := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		require.NoError(t, buildErr)
 
 		expectedReplicas := mdbm.Spec.ClusterSpecList[0].Members
 		assert.Equal(t, expectedReplicas, int(*sts.Spec.Replicas))
@@ -221,7 +226,8 @@ func TestMultiClusterStatefulSet(t *testing.T) {
 			WithStsOverride(&singleClusterOverride.SpecWrapper.Spec),
 		)
 
-		sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		sts, buildErr := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		require.NoError(t, buildErr)
 
 		assert.Equal(t, singleClusterOverride.SpecWrapper.Spec.ServiceName, sts.Spec.ServiceName)
 		assert.Equal(t, singleClusterOverride.SpecWrapper.Spec.Replicas, sts.Spec.Replicas)
@@ -240,7 +246,8 @@ func TestMultiClusterStatefulSet_Labels(t *testing.T) {
 		WithMemberCount(3),
 		construct.GetPodEnvOptions(),
 	)
-	sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+	sts, buildErr := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+	require.NoError(t, buildErr)
 
 	assert.Equal(t, "user-value", sts.Labels[userLabelKey])
 	require.NotEmpty(t, sts.Spec.VolumeClaimTemplates)
@@ -267,7 +274,8 @@ func TestMultiClusterStatefulSet_StripsOwnerLabels(t *testing.T) {
 		WithMemberCount(3),
 		construct.GetPodEnvOptions(),
 	)
-	sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+	sts, buildErr := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+	require.NoError(t, buildErr)
 
 	assert.Equal(t, "demo", sts.Labels["app"], "non-reserved user label must survive")
 	assert.NotContains(t, sts.Labels, util.MongoDBOpsManagerResourceOwnerLabel, "spoofed participant key must be stripped")
@@ -349,7 +357,8 @@ func TestPVCOverride(t *testing.T) {
 			construct.GetPodEnvOptions(),
 			WithStsOverride(&stsOverrideConfiguration.SpecWrapper.Spec),
 		)
-		sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		sts, buildErr := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+		require.NoError(t, buildErr)
 		assert.Equal(t, tt.out.AccessMode, sts.Spec.VolumeClaimTemplates[0].Spec.AccessModes)
 		storage, _ := sts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().AsInt64()
 		assert.Equal(t, tt.out.Storage, storage)
@@ -405,7 +414,8 @@ func TestMultiClusterStatefulSet_StaticContainersEnvVars(t *testing.T) {
 				construct.WithDefaultArchitecture(architectures.DefaultArchitecture(tt.defaultArchitecture)),
 			)
 
-			sts := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+			sts, buildErr := MultiClusterStatefulSet(mdbm, opts, zap.NewNop().Sugar())
+			require.NoError(t, buildErr)
 
 			agentContainerIdx := slices.IndexFunc(sts.Spec.Template.Spec.Containers, func(container corev1.Container) bool {
 				return container.Name == util.AgentContainerName

@@ -20,9 +20,13 @@ const (
 	staticDatabaseReadinessProbeCmd = initDatabaseMountPath + "/probes/readinessprobe"
 )
 
-// staticAgentLauncherCommand runs the launcher from the init-database image.
-func staticAgentLauncherCommand() []string {
-	return []string{"/bin/bash", "-c", initDatabaseImageVolumeCheck(staticAgentLauncherPath) + "exec " + staticAgentLauncherPath}
+func staticAgentLauncherCommand(usesProxy bool) []string {
+	command := initDatabaseImageVolumeCheck(staticAgentLauncherPath)
+	if !usesProxy {
+		// Legacy static can pin an init-database image whose launcher sources the library from /opt/scripts.
+		command += "ln -sf " + initDatabaseMountPath + "/scripts/agent-launcher-lib.sh " + PvcMountPathScripts + "/agent-launcher-lib.sh && "
+	}
+	return []string{"/bin/bash", "-c", command + "exec " + staticAgentLauncherPath}
 }
 
 func initDatabaseImageVolumeCheck(requiredFile string) string {

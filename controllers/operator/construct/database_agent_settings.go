@@ -51,7 +51,7 @@ func newAgentRuntime(variables map[string]string) agentRuntime {
 func databaseAgentSettings(opts DatabaseStatefulSetOptions, runtime agentRuntime) mdbv1.StartupParameters {
 	settings := resolveAgentSettings(databaseAgentBaseSettings(opts, runtime), opts.AgentSettingsSource())
 	if runtime.architecture == string(architectures.StaticGA) {
-		settings[mongodbToolsPathFlag] = staticGAAgentToolsPath
+		settings[mongodbToolsPathFlag] = agentToolsPath
 		settings[mongodProxyAddressFlag] = MongodbProxyAddress
 	}
 	return settings
@@ -76,13 +76,13 @@ func databaseAgentBaseSettings(opts DatabaseStatefulSetOptions, runtime agentRun
 		settings["cluster"] = "/var/lib/mongodb-automation/cluster-config.json"
 		settings["serveStatusPort"] = "5000"
 	}
-	if runtime.architecture == string(architectures.StaticGA) {
-		settings["operatorMode"] = strconv.FormatBool(true)
-	} else if runtime.architecture != "" {
-		settings["operatorMode"] = strconv.FormatBool(true)
-		settings["binariesFixedPath"] = path.Join(cmp.Or(runtime.downloadBase, opts.GetDownloadBase()), "mongod/bin")
+	if runtime.architecture != "" {
+		settings["operatorMode"] = "true"
 	} else {
-		settings["useLocalMongoDbTools"] = strconv.FormatBool(true)
+		settings["useLocalMongoDbTools"] = "true"
+	}
+	if runtime.architecture != "" && runtime.architecture != string(architectures.StaticGA) {
+		settings["binariesFixedPath"] = path.Join(cmp.Or(runtime.downloadBase, opts.GetDownloadBase()), "mongod/bin")
 	}
 	if opts.PodVars != nil && opts.PodVars.SSLMMSCAConfigMap != "" {
 		settings["httpsCAFile"] = path.Join(caCertMountPath, util.CaCertMMS)

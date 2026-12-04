@@ -871,7 +871,8 @@ func TestConstructConfigSrv(t *testing.T) {
 	sc := test.DefaultClusterBuilder().Build()
 	configSrvSpec := createConfigSrvSpec(sc)
 	assert.NotPanics(t, func() {
-		construct.DatabaseStatefulSet(*sc, construct.ConfigServerOptions(configSrvSpec, multicluster.LegacyCentralClusterName, construct.GetPodEnvOptions()), zap.S())
+		_, buildErr := construct.DatabaseStatefulSet(*sc, construct.ConfigServerOptions(configSrvSpec, multicluster.LegacyCentralClusterName, construct.GetPodEnvOptions()), zap.S())
+		require.NoError(t, buildErr)
 	})
 }
 
@@ -1008,8 +1009,10 @@ func TestPodAntiaffinity_MongodsInsideShardAreSpread(t *testing.T) {
 
 	kubeClient, _ := mock.NewDefaultFakeClient(sc)
 	shardSpec, memberCluster := createShardSpecAndDefaultCluster(kubeClient, sc)
-	firstShardSet := construct.DatabaseStatefulSet(*sc, construct.ShardOptions(0, shardSpec, memberCluster.Name, construct.GetPodEnvOptions()), zap.S())
-	secondShardSet := construct.DatabaseStatefulSet(*sc, construct.ShardOptions(1, shardSpec, memberCluster.Name, construct.GetPodEnvOptions()), zap.S())
+	firstShardSet, buildErr := construct.DatabaseStatefulSet(*sc, construct.ShardOptions(0, shardSpec, memberCluster.Name, construct.GetPodEnvOptions()), zap.S())
+	require.NoError(t, buildErr)
+	secondShardSet, buildErr := construct.DatabaseStatefulSet(*sc, construct.ShardOptions(1, shardSpec, memberCluster.Name, construct.GetPodEnvOptions()), zap.S())
+	require.NoError(t, buildErr)
 
 	assert.Equal(t, sc.ShardName(0), firstShardSet.Spec.Selector.MatchLabels[construct.PodAntiAffinityLabelKey])
 	assert.Equal(t, sc.ShardName(1), secondShardSet.Spec.Selector.MatchLabels[construct.PodAntiAffinityLabelKey])
@@ -2083,7 +2086,8 @@ func createLegacyDeploymentFromShardedCluster(t *testing.T, updatable v1.CustomR
 			Replicas(sh.Spec.MongodsPerShardCount),
 			construct.GetPodEnvOptions(),
 		)
-		shardSts := construct.DatabaseStatefulSet(*sh, shardOptions, zap.S())
+		shardSts, buildErr := construct.DatabaseStatefulSet(*sh, shardOptions, zap.S())
+		require.NoError(t, buildErr)
 		hostnames, names := dns.GetDnsForStatefulSet(shardSts, sh.Spec.GetClusterDomain(), nil)
 		processes := make([]om.Process, len(hostnames))
 		for idx, hostname := range hostnames {
@@ -2094,7 +2098,8 @@ func createLegacyDeploymentFromShardedCluster(t *testing.T, updatable v1.CustomR
 
 	desiredMongosConfig := createMongosSpec(sh)
 	mongosOptions := construct.MongosOptions(desiredMongosConfig, memberCluster.Name, Replicas(sh.Spec.MongosCount), construct.GetPodEnvOptions())
-	mongosSts := construct.DatabaseStatefulSet(*sh, mongosOptions, zap.S())
+	mongosSts, buildErr := construct.DatabaseStatefulSet(*sh, mongosOptions, zap.S())
+	require.NoError(t, buildErr)
 	hostnames, names := dns.GetDnsForStatefulSet(mongosSts, sh.Spec.GetClusterDomain(), nil)
 	mongosProcesses := make([]om.Process, len(hostnames))
 	for idx, hostname := range hostnames {
@@ -2103,7 +2108,8 @@ func createLegacyDeploymentFromShardedCluster(t *testing.T, updatable v1.CustomR
 
 	desiredConfigSrvConfig := createConfigSrvSpec(sh)
 	configServerOptions := construct.ConfigServerOptions(desiredConfigSrvConfig, memberCluster.Name, Replicas(sh.Spec.ConfigServerCount), construct.GetPodEnvOptions())
-	configSvrSts := construct.DatabaseStatefulSet(*sh, configServerOptions, zap.S())
+	configSvrSts, buildErr := construct.DatabaseStatefulSet(*sh, configServerOptions, zap.S())
+	require.NoError(t, buildErr)
 	hostnames, names = dns.GetDnsForStatefulSet(configSvrSts, sh.Spec.GetClusterDomain(), nil)
 	configProcesses := make([]om.Process, len(hostnames))
 	for idx, hostname := range hostnames {
@@ -2147,7 +2153,8 @@ func createDeploymentFromShardedCluster(t *testing.T, updatable v1.CustomResourc
 			Replicas(sh.Spec.MongodsPerShardCount),
 			construct.GetPodEnvOptions(),
 		)
-		shardSts := construct.DatabaseStatefulSet(*sh, shardOptions, zap.S())
+		shardSts, buildErr := construct.DatabaseStatefulSet(*sh, shardOptions, zap.S())
+		require.NoError(t, buildErr)
 		shards[i], _ = buildReplicaSetFromProcesses(shardSts.Name, createShardProcesses("fake-mongoDBImage", false, shardSts, sh, "", architectures.NonStatic), sh, sh.Spec.GetMemberOptions(), om.NewDeployment())
 	}
 
@@ -2158,7 +2165,8 @@ func createDeploymentFromShardedCluster(t *testing.T, updatable v1.CustomResourc
 		Replicas(sh.Spec.MongosCount),
 		construct.GetPodEnvOptions(),
 	)
-	mongosSts := construct.DatabaseStatefulSet(*sh, mongosOptions, zap.S())
+	mongosSts, buildErr := construct.DatabaseStatefulSet(*sh, mongosOptions, zap.S())
+	require.NoError(t, buildErr)
 	mongosProcesses := createMongosProcesses("fake-mongoDBImage", false, mongosSts, sh, util.PEMKeyFilePathInContainer)
 
 	desiredConfigSrvConfig := createConfigSrvSpec(sh)
@@ -2168,7 +2176,8 @@ func createDeploymentFromShardedCluster(t *testing.T, updatable v1.CustomResourc
 		Replicas(sh.Spec.ConfigServerCount),
 		construct.GetPodEnvOptions(),
 	)
-	configSvrSts := construct.DatabaseStatefulSet(*sh, configServerOptions, zap.S())
+	configSvrSts, buildErr := construct.DatabaseStatefulSet(*sh, configServerOptions, zap.S())
+	require.NoError(t, buildErr)
 	configRs, _ := buildReplicaSetFromProcesses(configSvrSts.Name, createConfigSrvProcesses("fake-mongoDBImage", false, configSvrSts, sh, "", architectures.NonStatic), sh, sh.Spec.GetMemberOptions(), om.NewDeployment())
 
 	d := om.NewDeployment()
@@ -2257,7 +2266,8 @@ func vmShardProcessWithSearchSetParameters(t *testing.T, sc *mdbv1.MongoDB, with
 
 	desiredMongosConfig := createMongosSpec(sc)
 	mongosOptions := construct.MongosOptions(desiredMongosConfig, multicluster.LegacyCentralClusterName, Replicas(sc.Spec.MongosCount), construct.GetPodEnvOptions())
-	mongosSts := construct.DatabaseStatefulSet(*sc, mongosOptions, zap.S())
+	mongosSts, buildErr := construct.DatabaseStatefulSet(*sc, mongosOptions, zap.S())
+	require.NoError(t, buildErr)
 	hostnames, names := dns.GetDnsForStatefulSet(mongosSts, sc.Spec.GetClusterDomain(), nil)
 	mongosProcesses := make([]om.Process, len(hostnames))
 	for idx, hostname := range hostnames {
@@ -2266,7 +2276,8 @@ func vmShardProcessWithSearchSetParameters(t *testing.T, sc *mdbv1.MongoDB, with
 
 	desiredConfigSrvConfig := createConfigSrvSpec(sc)
 	configServerOptions := construct.ConfigServerOptions(desiredConfigSrvConfig, multicluster.LegacyCentralClusterName, Replicas(sc.Spec.ConfigServerCount), construct.GetPodEnvOptions())
-	configSvrSts := construct.DatabaseStatefulSet(*sc, configServerOptions, zap.S())
+	configSvrSts, buildErr := construct.DatabaseStatefulSet(*sc, configServerOptions, zap.S())
+	require.NoError(t, buildErr)
 	hostnames, names = dns.GetDnsForStatefulSet(configSvrSts, sc.Spec.GetClusterDomain(), nil)
 	configProcesses := make([]om.Process, len(hostnames))
 	for idx, hostname := range hostnames {
