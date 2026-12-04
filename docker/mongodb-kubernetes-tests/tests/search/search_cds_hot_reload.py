@@ -1,14 +1,12 @@
 """E2E test: Envoy CDS hot-reload does not break active cursors.
 
-Proves that filesystem xDS CDS reload (triggered by ConfigMap update)
-does not disrupt in-flight gRPC streams. The test opens a paging cursor,
-patches the CDS ConfigMap with a circuit breaker change, waits for
-envoy to reload, then verifies the cursor still works.
+Proves that filesystem xDS CDS reload does not disrupt in-flight gRPC streams.
+The test opens a paging cursor, changes spec.clusters[].loadBalancer.managed.circuitBreaker on the
+MongoDBSearch resource, waits until Envoy has accepted a CDS load newer than the
+mounted cds.json, then verifies the cursor still works.
 """
 
 from __future__ import annotations
-
-import json
 
 import pytest
 from kubetester.kubetester import KubernetesTester, run_periodically
@@ -28,7 +26,7 @@ from tests.common.search.bootstrap_test_mixins import (
     SearchShardedDeploymentTests,
     SearchShardedSampleDataAndIndex,
 )
-from tests.common.search.connectivity import SearchConnectivityTool, set_resource_disabled_annotation
+from tests.common.search.connectivity import SearchConnectivityTool
 from tests.common.search.sharded_search_helper import sharded_search_tester
 from tests.conftest import get_namespace
 
@@ -82,7 +80,7 @@ class TestSampleData(SearchShardedSampleDataAndIndex):
 
 
 class TestSearchCDSHotReload:
-    """Patch the envoy CDS ConfigMap mid-cursor; the reload must not break streams."""
+    """Change the circuit breaker on the CR mid-cursor; the CDS reload must not break streams."""
 
     @fixture(scope="module")
     def search_tools_pod(self, namespace: str, custom_mdb_version: str) -> mongodb_tools_pod.ToolsPod:
@@ -104,31 +102,33 @@ class TestSearchCDSHotReload:
             assert all(p.success for p in pre_pages), f"pre-reload pages should all succeed: {pre_pages}"
             logger.info(f"Pre-reload: {len(pre_pages)} pages read successfully")
 
-            # Disable reconciliation so the operator won't overwrite our ConfigMap patch
-            set_resource_disabled_annotation(mdbs, True)
-
             # Record envoy pod identity before the reload
             envoy_pod = _get_envoy_pod(namespace, mdbs.name)
             pre_pod_name = envoy_pod.metadata.name
             pre_restart_count = _get_envoy_restart_count(envoy_pod)
             envoy_pod_ip = envoy_pod.status.pod_ip
 
-            # Get current CDS reload count from envoy admin stats
-            initial_cds_updates = _get_cds_update_count(search_tools_pod, envoy_pod_ip)
-            logger.info(f"Initial CDS update_success count: {initial_cds_updates}")
+            initial_cds_success = _get_envoy_stat(search_tools_pod, envoy_pod_ip, "cluster_manager.cds.update_success")
+            initial_cds_rejected = _get_envoy_stat(
+                search_tools_pod, envoy_pod_ip, "cluster_manager.cds.update_rejected"
+            )
+            # Differ from the current limit so a rerun against the same CR still changes the CDS.
+            target = max(_get_mounted_max_connections(namespace, pre_pod_name)) + 1
 
             # Start background availability tester — continuously reads pages
             # throughout the disruption window to catch any transient blips.
             with SearchAvailabilityBackgroundTester(tool, mode="paging") as bg:
-                # Patch CDS ConfigMap with modified circuit breaker
-                cm_name = search_resource_names.lb_configmap_name(mdbs.name)
-                cm_data = KubernetesTester.read_configmap(namespace, cm_name)
-                patched_cds = _modify_cds_circuit_breaker(cm_data["cds.json"])
-                logger.info(f"Patching ConfigMap {cm_name} with modified circuit breaker (max_connections doubled)")
-                KubernetesTester.update_configmap(namespace, cm_name, {**cm_data, "cds.json": patched_cds})
+                mdbs.load()
+                mdbs["spec"]["clusters"][0]["loadBalancer"]["managed"]["circuitBreaker"] = {"maxConnections": target}
+                logger.info(f"Setting circuitBreaker.maxConnections={target} on {mdbs.name}")
+                mdbs.update()
 
-                # Wait for Envoy to reload (poll stats until cds.update_success increments)
-                _wait_for_cds_reload(search_tools_pod, envoy_pod_ip, initial_cds_updates)
+                _wait_for_mounted_max_connections(namespace, pre_pod_name, target)
+                # Any CDS load Envoy accepts after the file changed has read the new limit.
+                mounted_at_ms = _get_mounted_cds_mtime_ms(namespace, pre_pod_name)
+                _wait_for_cds_loaded_since(search_tools_pod, envoy_pod_ip, mounted_at_ms, initial_cds_success)
+                cds_rejected = _get_envoy_stat(search_tools_pod, envoy_pod_ip, "cluster_manager.cds.update_rejected")
+                assert cds_rejected == initial_cds_rejected, f"Envoy rejected a CDS update: {cds_rejected}"
 
                 # Verify envoy pod was NOT restarted or replaced
                 post_pod = _get_envoy_pod(namespace, mdbs.name)
@@ -156,7 +156,6 @@ class TestSearchCDSHotReload:
             assert verdict.succeeded > 0, "expected successful pages after reload"
         finally:
             cursor.close()
-            set_resource_disabled_annotation(mdbs, False)
 
 
 def _wait_for_search_serving(tool: SearchConnectivityTool, timeout: float = 300.0) -> None:
@@ -178,58 +177,58 @@ def _get_envoy_restart_count(pod) -> int:
     return sum(cs.restart_count for cs in (pod.status.container_statuses or []))
 
 
-def _get_cds_update_count(tools_pod: mongodb_tools_pod.ToolsPod, envoy_pod_ip: str) -> int:
-    """Query envoy admin stats via the tools pod to get CDS update count."""
-    output = tools_pod.run_command(["wget", "-qO-", f"http://{envoy_pod_ip}:9901/stats"])
+def _get_envoy_stat(tools_pod: mongodb_tools_pod.ToolsPod, envoy_pod_ip: str, name: str) -> int:
+    """Read one counter from the Envoy admin /stats endpoint via the tools pod."""
+    output = tools_pod.run_command(["wget", "-qO-", f"http://{envoy_pod_ip}:9901/stats?filter={name}"])
     for line in output.splitlines():
-        if "cluster_manager.cds.update_success" in line:
+        if line.startswith(f"{name}:"):
             return int(line.split(":")[1].strip())
     return 0
 
 
-def _wait_for_cds_reload(
+def _get_mounted_max_connections(namespace: str, envoy_pod_name: str) -> set[int]:
+    """max_connections values in the cds.json mounted in the Envoy pod."""
+    output = KubernetesTester.run_command_in_pod_container(
+        envoy_pod_name,
+        namespace,
+        ["grep", "-oE", '"max_connections": *[0-9]+', "/etc/envoy/cds.json"],
+        container="envoy",
+    )
+    return {int(line.rsplit(":", 1)[1]) for line in output.splitlines() if line.strip()}
+
+
+def _get_mounted_cds_mtime_ms(namespace: str, envoy_pod_name: str) -> int:
+    """When the kubelet wrote the mounted cds.json, in milliseconds since the epoch."""
+    output = KubernetesTester.run_command_in_pod_container(
+        envoy_pod_name, namespace, ["stat", "-L", "-c", "%.3Y", "/etc/envoy/cds.json"], container="envoy"
+    )
+    return int(float(output.strip()) * 1000)
+
+
+def _wait_for_mounted_max_connections(namespace: str, envoy_pod_name: str, expected: int, timeout: float = 180.0):
+    def check():
+        values = _get_mounted_max_connections(namespace, envoy_pod_name)
+        return values == {expected}, f"mounted cds.json max_connections: {values} (want {expected})"
+
+    run_periodically(check, timeout=timeout, sleep_time=5, msg=f"mounted cds.json max_connections={expected}")
+
+
+def _wait_for_cds_loaded_since(
     tools_pod: mongodb_tools_pod.ToolsPod,
     envoy_pod_ip: str,
-    initial_count: int,
-    timeout: float = 180.0,
+    since_ms: int,
+    initial_success: int,
+    timeout: float = 120.0,
 ) -> None:
-    # Poll envoy's /stats endpoint until cds.update_success exceeds initial_count.
-    # that would mean that new config has been loaded by envoy
+    """Wait until Envoy has accepted a CDS update at or after since_ms (update_time is the last accepted load)."""
 
     def check():
-        current = _get_cds_update_count(tools_pod, envoy_pod_ip)
-        if current > initial_count:
-            return True, f"CDS reloaded: {initial_count} -> {current}"
-        return False, f"CDS update_success still at {current} (waiting for > {initial_count})"
+        update_time = _get_envoy_stat(tools_pod, envoy_pod_ip, "cluster_manager.cds.update_time")
+        success = _get_envoy_stat(tools_pod, envoy_pod_ip, "cluster_manager.cds.update_success")
+        ok = update_time >= since_ms and success > initial_success
+        return (
+            ok,
+            f"CDS update_time={update_time} (want >= {since_ms}), update_success={success} (was {initial_success})",
+        )
 
-    run_periodically(check, timeout=timeout, sleep_time=5, msg="Envoy CDS reload")
-
-
-def _modify_cds_circuit_breaker(cds_json: str) -> str:
-    """Parse CDS JSON and bump max_connections from 1024 to 2048 on all clusters.
-
-    Actual CDS JSON structure (from ConfigMap):
-    {
-      "resources": [{
-        "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-        "circuit_breakers": {
-          "thresholds": [{
-            "max_connections": 1024,
-            "max_pending_requests": 1024,
-            "max_requests": 1024,
-            "max_retries": 3
-          }]
-        }
-      }]
-    }
-    """
-    cds = json.loads(cds_json)
-    modified_count = 0
-    for resource in cds.get("resources", []):
-        thresholds = resource.get("circuit_breakers", {}).get("thresholds", [])
-        for threshold in thresholds:
-            current = threshold.get("max_connections", 1024)
-            threshold["max_connections"] = current * 2
-            modified_count += 1
-    logger.info(f"Modified circuit breaker max_connections on {modified_count} threshold(s)")
-    return json.dumps(cds, indent=2)
+    run_periodically(check, timeout=timeout, sleep_time=5, msg="Envoy loaded the new cds.json")
