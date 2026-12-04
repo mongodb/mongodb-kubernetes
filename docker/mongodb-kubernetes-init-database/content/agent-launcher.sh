@@ -101,13 +101,9 @@ fi
 
 agentOpts=(-f /etc/mongodb-agent/automation-agent.conf)
 
-# The hostname ConfigMap maps each pod name to its advertised service or external hostname.
-override_file="/opt/scripts/config/$(hostname)"
-if [[ ${MDB_AGENT_HOSTNAME_OVERRIDE+x} ]]; then
-  agentOpts+=("-overrideLocalHost=${MDB_AGENT_HOSTNAME_OVERRIDE}")
-elif [[ -f "${override_file}" ]]; then
-  override="$(cat "${override_file}")"
-  agentOpts+=("-overrideLocalHost=${override}")
+# TODO(KUBE-761): drop this flag once every supported agent reads MONGODB_AGENT_OVERRIDE_LOCAL_HOST itself.
+if [[ ${MONGODB_AGENT_OVERRIDE_LOCAL_HOST+x} ]]; then
+  agentOpts+=("-overrideLocalHost=${MONGODB_AGENT_OVERRIDE_LOCAL_HOST}")
 fi
 
 # Remove stale agent health status file if exists.

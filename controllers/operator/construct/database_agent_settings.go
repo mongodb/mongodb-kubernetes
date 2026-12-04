@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
+	"github.com/mongodb/mongodb-kubernetes/pkg/dns"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
@@ -200,7 +201,7 @@ func agentSettingsConfigMap(sts appsv1.StatefulSet, settings mdbv1.StartupParame
 	}, nil
 }
 
-const agentHostnameOverrideEnv = "MDB_AGENT_HOSTNAME_OVERRIDE"
+const agentHostnameOverrideEnv = "MONGODB_AGENT_OVERRIDE_LOCAL_HOST"
 
 // applyAgentSettings finishes the agent part of the pod template: the settings mount, the override
 // key volume, the hostname env and the rollout hash. DatabaseStatefulSetHelper runs it after the
@@ -277,13 +278,29 @@ func (s AgentSettingsSource) ReadsMountedAPIKey(baseURL string) bool {
 	return resolveAgentSettings(base, s)["mmsApiKeyExec"] == agentAPIKeyExecCommand()
 }
 
-// setAgentHostnameEnv passes a customer overrideLocalHost to the launcher. It is appended last
-// because Kubernetes expands references using the entries that precede them.
+// setAgentHostnameEnv passes the advertised hostname to the launcher. A customer overrideLocalHost
+// wins over the hostname the operator generated from the pod name.
 func setAgentHostnameEnv(agent *corev1.Container, opts DatabaseStatefulSetOptions) {
 	agent.Env = slices.DeleteFunc(agent.Env, func(variable corev1.EnvVar) bool { return variable.Name == agentHostnameOverrideEnv })
-	if hostname, ok := opts.AgentSettingsSource().startupParameters()["overrideLocalHost"]; ok {
-		agent.Env = append(agent.Env, corev1.EnvVar{Name: agentHostnameOverrideEnv, Value: hostname})
+	if customer, ok := opts.AgentSettingsSource().startupParameters()["overrideLocalHost"]; ok {
+		appendHostnameEnv(agent, customer)
+	} else if opts.AgentHostnameOverride != "" {
+		ensurePodNameEnv(agent)
+		appendHostnameEnv(agent, opts.AgentHostnameOverride)
 	}
+}
+
+// ensurePodNameEnv replaces any MDB_POD_NAME from the pod template, so a customer value cannot
+// change the generated hostname.
+func ensurePodNameEnv(agent *corev1.Container) {
+	agent.Env = slices.DeleteFunc(agent.Env, func(variable corev1.EnvVar) bool { return variable.Name == PodNameEnv })
+	agent.Env = append(agent.Env, PodNameEnvVar())
+}
+
+// appendHostnameEnv appends last because Kubernetes expands references using the entries that
+// precede them.
+func appendHostnameEnv(agent *corev1.Container, hostname string) {
+	agent.Env = append(agent.Env, corev1.EnvVar{Name: agentHostnameOverrideEnv, Value: hostname})
 }
 
 // upsertAgentAPIKeyVolume replaces the projected API-key volume in place and keeps the existing
@@ -325,4 +342,26 @@ func replaceVolume(template *corev1.PodTemplateSpec, volume corev1.Volume) {
 		}
 	}
 	template.Spec.Volumes = append(template.Spec.Volumes, volume)
+}
+
+// PodNameEnv holds the pod name from the Downward API so AgentHostnameOverride can reference it.
+// The operator always sets it, so a customer POD_NAME or MDB_POD_NAME cannot change the advertised hostname.
+const PodNameEnv = "MDB_POD_NAME"
+
+// AgentHostnameOverride returns the hostname the agent advertises, or "" to keep the pod's own hostname.
+// It must match the hostnames the operator registers in the automation config (see pkg/dns).
+func AgentHostnameOverride(externalDomain *string, multiCluster bool, namespace, clusterDomain string) string {
+	podName := fmt.Sprintf("$(%s)", PodNameEnv)
+	if multiCluster {
+		return dns.GetMultiClusterPodServiceFQDNForPod(podName, namespace, externalDomain, clusterDomain)
+	}
+	if externalDomain != nil && *externalDomain != "" {
+		return dns.GetPodExternalFQDN(podName, *externalDomain)
+	}
+	return ""
+}
+
+// PodNameEnvVar exposes the pod name through the Downward API.
+func PodNameEnvVar() corev1.EnvVar {
+	return corev1.EnvVar{Name: PodNameEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}}
 }
