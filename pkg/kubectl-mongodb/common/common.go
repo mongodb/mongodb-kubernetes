@@ -670,7 +670,7 @@ func buildClusterRoleMongoDBRole(namespace string) rbacv1.ClusterRole {
 		},
 		Rules: []rbacv1.PolicyRule{
 			{
-				Verbs:     []string{"*"},
+				Verbs:     []string{"get", "list", "watch"},
 				Resources: []string{"clustermongodbroles"},
 				APIGroups: []string{"mongodb.com"},
 			},
