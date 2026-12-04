@@ -394,6 +394,20 @@ tasks:
     commands:
       - func: "e2e_test"
 
+  - name: e2e_replica_set_mongodb_proxy
+    depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_om_appdb_mongodb_proxy
+    depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
+    commands:
+      - func: "e2e_test"
+
   - name: e2e_all_mongodb_resources_parallel
     tags: [ "patch-run" ]
     commands:
