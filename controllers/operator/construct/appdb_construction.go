@@ -647,7 +647,7 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 		sts.Annotations = merge.StringToStringMap(sts.Annotations, handler.MultiClusterStatefulSetAnnotations(opsManager.Name))
 	}
 	ApplyManagedCABundleHashAnnotations(&sts, opts.ManagedServerCABundleHash, "")
-	if err := validateStaticGAPod(architecture, sts.Spec.Template.Spec, opts.MongodbProxyImage, util.MongodbContainerName, appDb.GetSecurity()); err != nil {
+	if err := ValidateStaticGAPod(architecture, sts.Spec.Template.Spec, opts.MongodbProxyImage, util.MongodbContainerName, appDb.GetSecurity()); err != nil {
 		return appsv1.StatefulSet{}, err
 	}
 	return sts, nil

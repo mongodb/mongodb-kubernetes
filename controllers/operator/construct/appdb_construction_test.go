@@ -454,12 +454,11 @@ func TestCustomAgentURL(t *testing.T) {
 	t.Run("Database StatefulSet has MDB_CUSTOM_AGENT_URL env var", func(t *testing.T) {
 		rs := mdbv1.NewReplicaSetBuilder().Build()
 		optsFunc := ReplicaSetOptions(GetPodEnvOptions())
-		sts, buildErr := DatabaseStatefulSet(*rs, func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions {
+		sts := DatabaseStatefulSet(*rs, func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions {
 			opts := optsFunc(mdb)
 			opts.CustomAgentURL = customURL
 			return opts
 		}, zap.S())
-		require.NoError(t, buildErr)
 
 		envMap := env.ToMap(sts.Spec.Template.Spec.Containers[0].Env...)
 		assert.Equal(t, customURL, envMap[util.EnvVarCustomAgentURL])
@@ -570,17 +569,14 @@ func TestAppDbStatefulSet_StaticGARequiresProxyImage(t *testing.T) {
 func TestAppDbStatefulSet_ValidatesStaticGAPodOverrides(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		mongod  int64
 		x509    bool
 		wantErr bool
 	}{
-		{name: "matching users", mongod: 2001},
-		{name: "different users with keyfile", mongod: 2002, wantErr: true},
-		{name: "different users with X.509", mongod: 2002, x509: true},
+		{name: "different users with keyfile", wantErr: true},
+		{name: "different users with X.509", x509: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			agent := int64(2001)
-			template := podTemplateWithUsers(nil, &agent, &tc.mongod)
+			template := podTemplateWithUsers(nil, new(int64(2001)), new(int64(2002)))
 			template.Spec.Containers[1].Name = util.MongodbContainerName
 			om := omv1.NewOpsManagerBuilderDefault().Build()
 			om.Spec.AppDB.PodSpec = mdbv1.NewMongoDbPodSpec()

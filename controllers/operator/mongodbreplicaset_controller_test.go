@@ -2770,8 +2770,7 @@ func TestReplicaSetStatefulSetOwnerLabelsNotInSelector(t *testing.T) {
 	mdb := DefaultReplicaSetBuilder().Build()
 
 	// This mirrors the controller's option set: ReplicaSetOptions with owner labels applied via WithStsLabels.
-	sts, buildErr := construct.DatabaseStatefulSet(*mdb, construct.ReplicaSetOptions(construct.GetPodEnvOptions(), WithStsLabels(mdb.GetOwnerLabels())), zap.S())
-	require.NoError(t, buildErr)
+	sts := construct.DatabaseStatefulSet(*mdb, construct.ReplicaSetOptions(construct.GetPodEnvOptions(), WithStsLabels(mdb.GetOwnerLabels())), zap.S())
 
 	ownerLabels := mdb.GetOwnerLabels()
 	require.NotEmpty(t, ownerLabels)

@@ -471,17 +471,17 @@ func ApplyManagedCABundleHashAnnotations(sts *appsv1.StatefulSet, serverHash, cl
 	}
 }
 
-func DatabaseStatefulSet(mdb mdbv1.MongoDB, stsOptFunc func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions, log *zap.SugaredLogger) (appsv1.StatefulSet, error) {
+func DatabaseStatefulSet(mdb mdbv1.MongoDB, stsOptFunc func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
 	return DatabaseStatefulSetFromOptions(mdb, stsOptFunc(mdb), log)
 }
 
 // DatabaseStatefulSetFromOptions builds the StatefulSet from options that are already final. Callers
 // that read a Secret to fill the options in build them once and pass the value here.
-func DatabaseStatefulSetFromOptions(mdb mdbv1.MongoDB, stsOptions DatabaseStatefulSetOptions, log *zap.SugaredLogger) (appsv1.StatefulSet, error) {
+func DatabaseStatefulSetFromOptions(mdb mdbv1.MongoDB, stsOptions DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
 	return DatabaseStatefulSetHelper(&mdb, &stsOptions, log)
 }
 
-func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseStatefulSetOptions, log *zap.SugaredLogger) (appsv1.StatefulSet, error) {
+func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
 	allSources := getAllMongoDBVolumeSources(mdb, *stsOpts, log)
 
 	var extraEnvs []corev1.EnvVar
@@ -494,8 +494,7 @@ func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseS
 	extraEnvs = append(extraEnvs, ReadDatabaseProxyVarsFromEnv()...)
 	stsOpts.ExtraEnvs = extraEnvs
 
-	architecture := architectures.GetArchitecture(mdb.GetAnnotations(), stsOpts.DefaultArchitecture)
-	templateFunc := buildMongoDBPodTemplateSpec(*stsOpts, mdb, architecture)
+	templateFunc := buildMongoDBPodTemplateSpec(*stsOpts, mdb)
 	sts := statefulset.New(buildDatabaseStatefulSetConfigurationFunction(mdb, templateFunc, *stsOpts, log))
 
 	if len(stsOpts.Annotations) > 0 {
@@ -516,10 +515,7 @@ func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseS
 
 	applyAgentSettings(&sts, *stsOpts)
 	ApplyManagedCABundleHashAnnotations(&sts, stsOpts.ManagedServerCABundleHash, stsOpts.ManagedClientCABundleHash)
-	if err := validateStaticGAPod(architecture, sts.Spec.Template.Spec, stsOpts.MongodbProxyImage, util.DatabaseContainerName, mdb.GetSecurity()); err != nil {
-		return appsv1.StatefulSet{}, err
-	}
-	return sts, nil
+	return sts
 }
 
 // buildVaultDatabaseSecretsToInject fully constructs the DatabaseSecretsToInject required to
@@ -874,14 +870,14 @@ func getVolumesAndVolumeMounts(mdb databaseStatefulSetSource, databaseOpts Datab
 	return volumesToAdd, volumeMounts
 }
 
-func validateStaticGAPod(architecture architectures.DefaultArchitecture, spec corev1.PodSpec, proxyImage, databaseContainer string, security *mdbv1.Security) error {
+func ValidateStaticGAPod(architecture architectures.DefaultArchitecture, spec corev1.PodSpec, proxyImage, databaseContainer string, security *mdbv1.Security) error {
 	if architecture != architectures.StaticGA {
 		return nil
 	}
 	if proxyImage == "" {
 		return fmt.Errorf("static-ga requires %s to contain the mongodb-proxy image reference", util.MongodbProxyImageEnv)
 	}
-	// X.509 uses clusterFile rather than the Agent-created keyfile with mode 0600.
+	// X.509 does not use the Agent-created 0600 keyfile, so skip the UID comparison.
 	if security.GetInternalClusterAuthenticationMode() == util.X509 {
 		return nil
 	}
@@ -907,9 +903,9 @@ func effectiveRunAsUser(spec corev1.PodSpec, containerName string) int64 {
 }
 
 // buildMongoDBPodTemplateSpec constructs the podTemplateSpec for the MongoDB resource
-func buildMongoDBPodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseStatefulSetSource, architecture architectures.DefaultArchitecture) podtemplatespec.Modification {
+func buildMongoDBPodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseStatefulSetSource) podtemplatespec.Modification {
 	var modifications podtemplatespec.Modification
-	switch architecture {
+	switch architectures.GetArchitecture(mdb.GetAnnotations(), opts.DefaultArchitecture) {
 	case architectures.NonStatic:
 		modifications = buildNonStaticArchitecturePodTemplateSpec(opts, mdb)
 	case architectures.StaticGA:
@@ -923,12 +919,8 @@ func buildMongoDBPodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseSt
 
 // buildStaticArchitecturePodTemplateSpec constructs the podTemplateSpec for a static architecture.
 func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseStatefulSetSource, usesProxy bool) podtemplatespec.Modification {
-	// /opt/scripts stays as the parent of the hostname override mount in /opt/scripts/config.
-	// Both static modes run the launcher from the init-database image below.
-	var volumes []corev1.Volume
+	volumes := []corev1.Volume{initDatabaseImageVolume(opts.InitDatabaseImage, opts.ImagePullPolicy)}
 	var volumeMounts []corev1.VolumeMount
-	// Both static modes run the launcher and the probes from the init-database image.
-	volumes = append(volumes, initDatabaseImageVolume(opts.InitDatabaseImage, opts.ImagePullPolicy))
 	if !usesProxy {
 		volumes = append(volumes, statefulset.CreateVolumeFromEmptyDir("database-scripts"))
 		volumeMounts = append(volumeMounts, databaseScriptsVolumeMount(false), initDatabaseImageVolumeMount())
@@ -948,7 +940,6 @@ func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb
 		container.WithEnvs(logConfigurationToEnvVars(opts.AgentConfig.StartupParameters, opts.AdditionalMongodConfig)...),
 		container.WithEnvs(staticContainersEnvVars(usesProxy)...),
 		container.WithEnvs(readinessEnvironmentVariablesToEnvVars(opts.AgentConfig.ReadinessProbe.EnvironmentVariables)...),
-		// Skip the agent image's shim, which waits for the holder container that no longer exists.
 		container.WithCommand(staticAgentLauncherCommand(usesProxy)),
 		container.WithVolumeMounts(volumeMounts),
 		configureContainerSecurityContext,

@@ -23,13 +23,10 @@ const (
 	testInitImage    = "quay.io/mongodb/mongodb-kubernetes-init-database:1.0.0"
 )
 
-func proxyTestStatefulSet(t *testing.T, annotations map[string]string, arch architectures.DefaultArchitecture, extra ...func(*DatabaseStatefulSetOptions)) appsv1.StatefulSet {
-	t.Helper()
+func proxyTestStatefulSet(annotations map[string]string, arch architectures.DefaultArchitecture, extra ...func(*DatabaseStatefulSetOptions)) appsv1.StatefulSet {
 	mdb := mdbv1.NewReplicaSetBuilder().Build()
 	mdb.Annotations = annotations
-	sts, err := DatabaseStatefulSet(*mdb, proxyTestOptions(arch, extra...), zap.S())
-	require.NoError(t, err)
-	return sts
+	return DatabaseStatefulSet(*mdb, proxyTestOptions(arch, extra...), zap.S())
 }
 
 func proxyTestOptions(arch architectures.DefaultArchitecture, extra ...func(*DatabaseStatefulSetOptions)) func(mdbv1.MongoDB) DatabaseStatefulSetOptions {
@@ -65,7 +62,7 @@ func volumeByName(sts appsv1.StatefulSet, name string) (corev1.Volume, bool) {
 
 func TestMongodbProxyRunsMongodThroughTheProxy(t *testing.T) {
 	t.Setenv(util.MongodbProxyImageEnv, testProxyImage)
-	sts := proxyTestStatefulSet(t, nil, architectures.StaticGA)
+	sts := proxyTestStatefulSet(nil, architectures.StaticGA)
 
 	t.Run("the pods do not share a process namespace", func(t *testing.T) {
 		assert.Nil(t, sts.Spec.Template.Spec.ShareProcessNamespace)
@@ -190,7 +187,7 @@ func TestMongodbProxyIsAutomaticForStaticGAOnly(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(util.MongodbProxyImageEnv, testProxyImage)
-			sts := proxyTestStatefulSet(t, tc.annotations, tc.arch)
+			sts := proxyTestStatefulSet(tc.annotations, tc.arch)
 
 			_, hasProxyVolume := volumeByName(sts, "mongodb-proxy")
 			assert.Equal(t, tc.wantProxy, hasProxyVolume)
@@ -224,7 +221,7 @@ func TestMongodbProxyIsAutomaticForStaticGAOnly(t *testing.T) {
 
 func TestStaticArchitectureWithoutTheProxyKeepsTheSharedProcessNamespace(t *testing.T) {
 	t.Setenv(util.MongodbProxyImageEnv, testProxyImage)
-	sts := proxyTestStatefulSet(t, nil, architectures.Static)
+	sts := proxyTestStatefulSet(nil, architectures.Static)
 
 	require.NotNil(t, sts.Spec.Template.Spec.ShareProcessNamespace)
 	assert.True(t, *sts.Spec.Template.Spec.ShareProcessNamespace)
@@ -240,7 +237,7 @@ func TestStaticArchitectureWithoutTheProxyKeepsTheSharedProcessNamespace(t *test
 	assert.True(t, found)
 }
 
-func TestDatabaseStatefulSetValidatesFinalStaticGAPod(t *testing.T) {
+func TestValidateStaticGAPod(t *testing.T) {
 	agent := int64(2000)
 	same := int64(2000)
 	database := int64(999)
@@ -278,8 +275,9 @@ func TestDatabaseStatefulSetValidatesFinalStaticGAPod(t *testing.T) {
 				if tc.template != nil {
 					o.StatefulSetSpecOverride = &appsv1.StatefulSetSpec{Template: *tc.template}
 				}
-			})
-			_, err := DatabaseStatefulSet(*mdb, opts, zap.S())
+			})(*mdb)
+			sts := DatabaseStatefulSetFromOptions(*mdb, opts, zap.S())
+			err := ValidateStaticGAPod(tc.architecture, sts.Spec.Template.Spec, opts.MongodbProxyImage, util.DatabaseContainerName, mdb.GetSecurity())
 			if tc.wantError {
 				require.ErrorContains(t, err, "same user")
 				return
@@ -287,13 +285,6 @@ func TestDatabaseStatefulSetValidatesFinalStaticGAPod(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
-}
-
-func TestDatabaseStatefulSetRequiresStaticGAProxyImage(t *testing.T) {
-	mdb := mdbv1.NewReplicaSetBuilder().Build()
-	mdb.Annotations = map[string]string{architectures.ArchitectureAnnotation: string(architectures.StaticGA)}
-	_, err := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.Static)), zap.S())
-	require.ErrorContains(t, err, util.MongodbProxyImageEnv)
 }
 
 func podTemplateWithUsers(podUID, agentUID, databaseUID *int64) *corev1.PodTemplateSpec {
@@ -317,7 +308,7 @@ func containerUser(uid *int64) *corev1.SecurityContext {
 
 func TestMongodbProxyRunsAgentDebugForStaticGA(t *testing.T) {
 	mdb := mdbv1.NewReplicaSetBuilder().Build()
-	sts, err := DatabaseStatefulSet(*mdb, ReplicaSetOptions(
+	sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(
 		GetPodEnvOptions(),
 		WithDefaultArchitecture(architectures.StaticGA),
 		func(o *DatabaseStatefulSetOptions) {
@@ -329,8 +320,6 @@ func TestMongodbProxyRunsAgentDebugForStaticGA(t *testing.T) {
 			o.AgentDebugImage = "example.com/delve:latest"
 		},
 	), zap.S())
-	require.NoError(t, err)
-
 	require.NotNil(t, sts.Spec.Template.Spec.ShareProcessNamespace)
 	assert.True(t, *sts.Spec.Template.Spec.ShareProcessNamespace, "the debug sidecar needs the shared process namespace")
 	names := make([]string, 0, len(sts.Spec.Template.Spec.InitContainers))
@@ -341,7 +330,7 @@ func TestMongodbProxyRunsAgentDebugForStaticGA(t *testing.T) {
 }
 
 func TestMongodbProxyImageVolumesUseTheConfiguredPullPolicy(t *testing.T) {
-	sts := proxyTestStatefulSet(t, nil, architectures.StaticGA, func(o *DatabaseStatefulSetOptions) {
+	sts := proxyTestStatefulSet(nil, architectures.StaticGA, func(o *DatabaseStatefulSetOptions) {
 		o.ImagePullPolicy = corev1.PullNever
 	})
 

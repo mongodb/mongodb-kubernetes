@@ -1859,10 +1859,7 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateMongos(ctx context.Context
 		}
 		opts.agentCredentialHash = credentialHash
 		mongosOpts := r.getMongosOptions(ctx, *s, opts, log, memberCluster)(*s)
-		mongosSts, err := construct.DatabaseStatefulSetFromOptions(*s, mongosOpts, log)
-		if err != nil {
-			return workflow.Failed(fmt.Errorf("failed to build Mongos StatefulSet in cluster %s: %w", memberCluster.Name, err))
-		}
+		mongosSts := construct.DatabaseStatefulSetFromOptions(*s, mongosOpts, log)
 
 		mutatedSts, err := create.DatabaseInKubernetes(ctx, memberCluster.Client, secretClient, *s, mongosSts, mongosOpts, log)
 		if err != nil {
@@ -1910,10 +1907,7 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateShards(ctx context.Context
 			}
 			opts.agentCredentialHash = credentialHash
 			shardOpts := r.getShardOptions(ctx, *s, shardIdx, opts, log, memberCluster)(*s)
-			shardSts, err := construct.DatabaseStatefulSetFromOptions(*s, shardOpts, log)
-			if err != nil {
-				return workflow.Failed(fmt.Errorf("failed to build shard %d StatefulSet in cluster %s: %w", shardIdx, memberCluster.Name, err))
-			}
+			shardSts := construct.DatabaseStatefulSetFromOptions(*s, shardOpts, log)
 
 			if pvcStatus := r.handlePVCResize(ctx, memberCluster, &shardSts, log); !pvcStatus.IsOK() {
 				return pvcStatus
@@ -1967,10 +1961,7 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateConfigServers(ctx context.
 		}
 		opts.agentCredentialHash = credentialHash
 		configSrvOpts := r.getConfigServerOptions(ctx, *s, opts, log, memberCluster)(*s)
-		configSrvSts, err := construct.DatabaseStatefulSetFromOptions(*s, configSrvOpts, log)
-		if err != nil {
-			return workflow.Failed(fmt.Errorf("failed to build Config Server StatefulSet in cluster %s: %w", memberCluster.Name, err))
-		}
+		configSrvSts := construct.DatabaseStatefulSetFromOptions(*s, configSrvOpts, log)
 
 		if pvcStatus := r.handlePVCResize(ctx, memberCluster, &configSrvSts, log); !pvcStatus.IsOK() {
 			return pvcStatus
@@ -3330,10 +3321,7 @@ func (r *ShardedClusterReconcileHelper) runConnectivityValidationDryRun(ctx cont
 	}
 
 	mongosOptsFunc := r.getMongosOptions(ctx, *sc, opts, log, healthyClusters[0])
-	sts, err := construct.DatabaseStatefulSet(*sc, mongosOptsFunc, log)
-	if err != nil {
-		return workflow.Failed(err)
-	}
+	sts := construct.DatabaseStatefulSet(*sc, mongosOptsFunc, log)
 	connectionString := fmt.Sprintf("mongodb://%s/", strings.Join(mongosHostnames, ","))
 
 	allHostnames := make([]string, 0, len(sc.Spec.GetExternalMembers()))

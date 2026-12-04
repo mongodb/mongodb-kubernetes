@@ -1112,11 +1112,8 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 		}
 
 		stsOptions := opts(*mrs)
-		sts, err := mconstruct.MultiClusterStatefulSetFromOptions(*mrs, stsOptions, log)
-		if err != nil {
-			return workflow.Failed(fmt.Errorf("failed to build StatefulSet in cluster %s: %w", item.ClusterName, err))
-		}
-		if err := create.ReconcileDatabaseAgentSettings(ctx, memberClient, secretMemberClient, sts, stsOptions); err != nil {
+		sts := mconstruct.MultiClusterStatefulSetFromOptions(*mrs, stsOptions, log)
+		if err := create.ReconcileDatabaseAgentSettings(ctx, memberClient, secretMemberClient, sts, stsOptions, mrs.GetAnnotations(), mrs.GetSecurity()); err != nil {
 			return workflow.Failed(xerrors.Errorf("cannot render agent settings for cluster %s: %w", item.ClusterName, err))
 		}
 		mcNN := types.NamespacedName{Name: mrs.Name, Namespace: mrs.Namespace}
