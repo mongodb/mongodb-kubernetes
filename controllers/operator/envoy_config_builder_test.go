@@ -130,7 +130,7 @@ func TestBuildCDSJSON_SingleShard_NoTLS(t *testing.T) {
 	assert.Nil(t, thresholds.MaxRetries, "Envoy ignores max_retries when a retry budget is set")
 	require.NotNil(t, thresholds.RetryBudget)
 	assert.Equal(t, float64(20), thresholds.RetryBudget.BudgetPercent.GetValue())
-	assert.Equal(t, uint32(256), thresholds.RetryBudget.MinRetryConcurrency.GetValue(), "25% of maxRequests")
+	assert.Equal(t, uint32(256), thresholds.RetryBudget.MinRetryConcurrency.GetValue(), "maxRequests / 4")
 
 	// TCP keepalive
 	require.NotNil(t, cluster.UpstreamConnectionOptions)
