@@ -108,10 +108,11 @@ func TestDatabaseStatefulSetManagedCertificateTargetTLSMounts(t *testing.T) {
 				SetSecurity(&mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}).
 				Build()
 
-			sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(
+			sts, buildErr := DatabaseStatefulSet(*mdb, ReplicaSetOptions(
 				GetPodEnvOptions(),
 				WithDefaultArchitecture(tt.architecture),
 			), zap.S())
+			require.NoError(t, buildErr)
 
 			launcherIdx := slices.IndexFunc(sts.Spec.Template.Spec.Containers, func(c corev1.Container) bool {
 				return c.Name == tt.launcherContainer
@@ -211,13 +212,16 @@ func TestStatefulsetCreationPanicsIfEnvVariablesAreNotSet(t *testing.T) {
 		mongosSpec := createMongosSpec(sc)
 
 		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ShardOptions(0, shardSpec, memberCluster.Name), zap.S())
+			_, buildErr := DatabaseStatefulSet(*sc, ShardOptions(0, shardSpec, memberCluster.Name), zap.S())
+			require.NoError(t, buildErr)
 		})
 		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ConfigServerOptions(configServerSpec, memberCluster.Name), zap.S())
+			_, buildErr := DatabaseStatefulSet(*sc, ConfigServerOptions(configServerSpec, memberCluster.Name), zap.S())
+			require.NoError(t, buildErr)
 		})
 		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, MongosOptions(mongosSpec, memberCluster.Name), zap.S())
+			_, buildErr := DatabaseStatefulSet(*sc, MongosOptions(mongosSpec, memberCluster.Name), zap.S())
+			require.NoError(t, buildErr)
 		})
 	})
 }
@@ -231,13 +235,16 @@ func TestStatefulsetCreationPanicsIfEnvVariablesAreNotSetStatic(t *testing.T) {
 		configServerSpec := createConfigSrvSpec(sc)
 		mongosSpec := createMongosSpec(sc)
 		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ShardOptions(0, shardSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
+			_, buildErr := DatabaseStatefulSet(*sc, ShardOptions(0, shardSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
+			require.NoError(t, buildErr)
 		})
 		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ConfigServerOptions(configServerSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
+			_, buildErr := DatabaseStatefulSet(*sc, ConfigServerOptions(configServerSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
+			require.NoError(t, buildErr)
 		})
 		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, MongosOptions(mongosSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
+			_, buildErr := DatabaseStatefulSet(*sc, MongosOptions(mongosSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
+			require.NoError(t, buildErr)
 		})
 	})
 }
@@ -246,7 +253,8 @@ func TestStatefulsetCreationSuccessful(t *testing.T) {
 	start := time.Now()
 	rs := mdbv1.NewReplicaSetBuilder().Build()
 
-	_ = DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	_, buildErr := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	require.NoError(t, buildErr)
 	assert.True(t, time.Since(start) < time.Second*4) // we waited only a little (considering 2 seconds of wait as well)
 }
 
@@ -454,7 +462,8 @@ func TestDatabaseAgentSettingsConfigMap(t *testing.T) {
 				StartupParameters: mdbv1.StartupParameters{"logLevel": "DEBUG", "mmsApiKey": "secret-api-key-value", "overrideLocalHost": "customer.example.com"},
 			}).Build()
 			options := ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architecture))
-			sts := DatabaseStatefulSet(*mdb, options, zap.S())
+			sts, buildErr := DatabaseStatefulSet(*mdb, options, zap.S())
+			require.NoError(t, buildErr)
 			cm, err := DatabaseAgentSettingsConfigMap(sts, *AgentContainer(sts), options(*mdb))
 			require.NoError(t, err)
 			assert.Equal(t, "my-rs-agent-settings", cm.Name)
@@ -479,7 +488,8 @@ func TestDatabaseAgentSettingsConfigMap(t *testing.T) {
 			StartupParameters: mdbv1.StartupParameters{"logLevel": "INFO\nmmsApiKey=secret-api-key-value"},
 		}).Build()
 		options := ReplicaSetOptions(GetPodEnvOptions())
-		sts := DatabaseStatefulSet(*mdb, options, zap.S())
+		sts, buildErr := DatabaseStatefulSet(*mdb, options, zap.S())
+		require.NoError(t, buildErr)
 		cm, err := DatabaseAgentSettingsConfigMap(sts, *AgentContainer(sts), options(*mdb))
 		require.Error(t, err)
 		assert.Empty(t, cm.Data)
@@ -488,7 +498,8 @@ func TestDatabaseAgentSettingsConfigMap(t *testing.T) {
 	t.Run("settings path does not generate AGENT_FLAGS", func(t *testing.T) {
 		mdb := mdbv1.NewReplicaSetBuilder().Build()
 		options := ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic))
-		sts := DatabaseStatefulSet(*mdb, options, zap.S())
+		sts, buildErr := DatabaseStatefulSet(*mdb, options, zap.S())
+		require.NoError(t, buildErr)
 		cm, err := DatabaseAgentSettingsConfigMap(sts, *AgentContainer(sts), options(*mdb))
 		require.NoError(t, err)
 		assert.NotEmpty(t, cm.Data)
@@ -504,7 +515,8 @@ func TestDatabaseAgentBootstrapCA(t *testing.T) {
 			options := ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architecture), func(opts *DatabaseStatefulSetOptions) {
 				opts.PodVars.SSLMMSCAConfigMap = "custom-ca"
 			})
-			sts := DatabaseStatefulSet(*mdb, options, zap.S())
+			sts, buildErr := DatabaseStatefulSet(*mdb, options, zap.S())
+			require.NoError(t, buildErr)
 			agent := AgentContainer(sts)
 			require.NotNil(t, agent)
 			caPath := path.Join(caCertMountPath, util.CaCertMMS)
@@ -537,7 +549,8 @@ func TestDatabaseAgentSettingsPreservesLiteralVariables(t *testing.T) {
 					StartupParameters: mdbv1.StartupParameters{"logFile": tc.value},
 				}).Build()
 				options := ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architecture))
-				sts := DatabaseStatefulSet(*mdb, options, zap.S())
+				sts, buildErr := DatabaseStatefulSet(*mdb, options, zap.S())
+				require.NoError(t, buildErr)
 				agent := AgentContainer(sts)
 				require.NotNil(t, agent)
 				container.WithEnvs(tc.env...)(agent)
@@ -569,7 +582,8 @@ func TestDatabaseAgentRejectsRuntimeSettingsEnvironment(t *testing.T) {
 					options := ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architecture), func(opts *DatabaseStatefulSetOptions) {
 						opts.PodVars.BaseURL = "https://ops-manager.example.com"
 					})
-					sts := DatabaseStatefulSet(*mdb, options, zap.S())
+					sts, buildErr := DatabaseStatefulSet(*mdb, options, zap.S())
+					require.NoError(t, buildErr)
 					agent := container.GetByName(util.AgentContainerName, sts.Spec.Template.Spec.Containers)
 					if agent == nil {
 						agent = container.GetByName(util.DatabaseContainerName, sts.Spec.Template.Spec.Containers)
@@ -597,7 +611,8 @@ func TestDatabaseAgentSettingsUseOperatorPodVars(t *testing.T) {
 		func(opts *DatabaseStatefulSetOptions) {
 			opts.PodVars.BaseURL = "https://operator.example.com"
 		})
-	sts := DatabaseStatefulSet(*mdb, options, zap.S())
+	sts, buildErr := DatabaseStatefulSet(*mdb, options, zap.S())
+	require.NoError(t, buildErr)
 	agent := container.GetByName(util.AgentContainerName, sts.Spec.Template.Spec.Containers)
 	if agent == nil {
 		agent = container.GetByName(util.DatabaseContainerName, sts.Spec.Template.Spec.Containers)
@@ -616,7 +631,8 @@ func TestDatabaseAgentCredentialCommandUsesFixedKeyPath(t *testing.T) {
 	options := ReplicaSetOptions(GetPodEnvOptions(),
 		func(opts *DatabaseStatefulSetOptions) { opts.PodVars.BaseURL = "https://ops-manager.example.com" },
 		WithDefaultArchitecture(architectures.NonStatic))
-	sts := DatabaseStatefulSet(*mdb, options, zap.S())
+	sts, buildErr := DatabaseStatefulSet(*mdb, options, zap.S())
+	require.NoError(t, buildErr)
 	agent := container.GetByName(util.DatabaseContainerName, sts.Spec.Template.Spec.Containers)
 	container.WithEnvs(corev1.EnvVar{Name: "MMS_HOME", Value: "/custom/home"})(agent)
 	cm, err := DatabaseAgentSettingsConfigMap(sts, *AgentContainer(sts), options(*mdb))
@@ -640,7 +656,8 @@ func TestLabelsAndAnotations(t *testing.T) {
 	annotations := map[string]string{"a1": "val1", "a2": "val2"}
 
 	mdb := mdbv1.NewReplicaSetBuilder().SetAnnotations(annotations).SetLabels(labels).Build()
-	sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	sts, buildErr := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	require.NoError(t, buildErr)
 
 	labels["app"] = "test-mdb-svc"
 	assert.Equal(t, labels, sts.Labels)
@@ -754,7 +771,8 @@ func TestDatabaseStatefulSet_DownloadBaseEnvVar(t *testing.T) {
 		mdb := mdbv1.NewReplicaSetBuilder().Build()
 		mdb.Spec.DownloadBase = "/custom/download/base"
 
-		sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.Static)), zap.S())
+		sts, buildErr := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.Static)), zap.S())
+		require.NoError(t, buildErr)
 
 		agentIdx := slices.IndexFunc(sts.Spec.Template.Spec.Containers, func(c corev1.Container) bool {
 			return c.Name == util.AgentContainerName
@@ -770,7 +788,8 @@ func TestDatabaseStatefulSet_DownloadBaseEnvVar(t *testing.T) {
 		mdb := mdbv1.NewReplicaSetBuilder().Build()
 		mdb.Spec.DownloadBase = "/custom/download/base"
 
-		sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+		sts, buildErr := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+		require.NoError(t, buildErr)
 
 		agentIdx := slices.IndexFunc(sts.Spec.Template.Spec.Containers, func(c corev1.Container) bool {
 			return c.Name == util.DatabaseContainerName
@@ -786,7 +805,8 @@ func TestDatabaseStatefulSet_DownloadBaseEnvVar(t *testing.T) {
 		// No DownloadBase configured, so GetDownloadBase returns util.DefaultPvcMmsMountPath.
 		mdb := mdbv1.NewReplicaSetBuilder().Build()
 
-		sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+		sts, buildErr := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+		require.NoError(t, buildErr)
 
 		agentIdx := slices.IndexFunc(sts.Spec.Template.Spec.Containers, func(c corev1.Container) bool {
 			return c.Name == util.DatabaseContainerName
@@ -821,7 +841,8 @@ func TestBuildStatefulSet_ShardedCustomDownloadBase(t *testing.T) {
 
 	for name, optFunc := range cases {
 		t.Run(name, func(t *testing.T) {
-			set := DatabaseStatefulSet(*sc, optFunc, zap.S())
+			set, buildErr := DatabaseStatefulSet(*sc, optFunc, zap.S())
+			require.NoError(t, buildErr)
 			assertAgentDownloadMount(t, set, "/custom/download/base")
 		})
 	}
@@ -868,7 +889,8 @@ func TestDatabaseStatefulSet_StaticContainersEnvVars(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mdb := mdbv1.NewReplicaSetBuilder().SetAnnotations(tt.annotations).Build()
-			sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.DefaultArchitecture(tt.defaultArchitecture))), zap.S())
+			sts, buildErr := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.DefaultArchitecture(tt.defaultArchitecture))), zap.S())
+			require.NoError(t, buildErr)
 
 			agentContainerIdx := slices.IndexFunc(sts.Spec.Template.Spec.Containers, func(container corev1.Container) bool {
 				return container.Name == util.AgentContainerName
@@ -976,7 +998,8 @@ func TestReplicaSetStatefulSetStripsOwnerLabels(t *testing.T) {
 
 	opts := ReplicaSetOptions(GetPodEnvOptions())(*rs)
 	opts.StsLabels = rs.GetOwnerLabels()
-	sts := DatabaseStatefulSet(*rs, func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions { return opts }, zap.S())
+	sts, buildErr := DatabaseStatefulSet(*rs, func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions { return opts }, zap.S())
+	require.NoError(t, buildErr)
 
 	assert.Equal(t, "demo", sts.Labels["app"], "non-reserved user label must survive")
 	assert.NotContains(t, sts.Labels, util.MongoDBMultiClusterResourceOwnerLabel, "spoofed participant key must be stripped")
@@ -1009,20 +1032,24 @@ func TestStandaloneOptionsWithoutExternalAccess(t *testing.T) {
 	assert.Nil(t, opts.ExternalAccessConfiguration)
 }
 
-func TestStaticAgentContainerRunsLauncherFromInitImage(t *testing.T) {
-	mdb := mdbv1.NewReplicaSetBuilder().Build()
-	sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.Static)), zap.S())
-
-	agent := AgentContainer(sts)
-	require.NotNil(t, agent)
-	assert.Equal(t, staticAgentLauncherCommand(), agent.Command)
-	assert.Empty(t, agent.Args)
-}
-
-func TestStaticAgentLauncherCommandRunsLauncherFromImage(t *testing.T) {
-	command := staticAgentLauncherCommand()
-	assert.NotContains(t, command[2], "ln -sf ")
-	assert.Contains(t, command[2], "exec "+staticAgentLauncherPath)
+func TestStaticAgentLauncherLinksLibOnlyForLegacyStatic(t *testing.T) {
+	for _, arch := range []architectures.DefaultArchitecture{architectures.Static, architectures.StaticGA} {
+		t.Run(string(arch), func(t *testing.T) {
+			sts := proxyTestStatefulSet(t, nil, arch)
+			agent := AgentContainer(sts)
+			require.NotNil(t, agent)
+			require.Len(t, agent.Command, 3)
+			assert.Equal(t, []string{"/bin/bash", "-c"}, agent.Command[:2])
+			assert.Empty(t, agent.Args)
+			link := "ln -sf /mnt/init-database/scripts/agent-launcher-lib.sh /opt/scripts/agent-launcher-lib.sh && "
+			assert.Contains(t, agent.Command[2], "exec /mnt/init-database/scripts/agent-launcher.sh")
+			if arch == architectures.Static {
+				assert.Contains(t, agent.Command[2], link+"exec ")
+			} else {
+				assert.NotContains(t, agent.Command[2], "ln -sf ")
+			}
+		})
+	}
 }
 
 func TestDatabaseLauncherSettingsPath(t *testing.T) {
@@ -1034,7 +1061,8 @@ func TestDatabaseLauncherSettingsPath(t *testing.T) {
 // The non-static architecture execs the launcher script directly, so its command has no bash wrapper.
 func TestNonStaticAgentContainerRunsLauncherDirectly(t *testing.T) {
 	mdb := mdbv1.NewReplicaSetBuilder().Build()
-	sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)), zap.S())
+	sts, buildErr := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)), zap.S())
+	require.NoError(t, buildErr)
 
 	agent := AgentContainer(sts)
 	require.NotNil(t, agent)
@@ -1044,9 +1072,10 @@ func TestNonStaticAgentContainerRunsLauncherDirectly(t *testing.T) {
 func TestApplyAgentSettingsHashTracksCredential(t *testing.T) {
 	mdb := mdbv1.NewReplicaSetBuilder().Build()
 	build := func(credentialHash string) string {
-		sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), func(opts *DatabaseStatefulSetOptions) {
+		sts, buildErr := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), func(opts *DatabaseStatefulSetOptions) {
 			opts.AgentCredentialHash = credentialHash
 		}), zap.S())
+		require.NoError(t, buildErr)
 		agent := AgentContainer(sts)
 		require.NotNil(t, agent)
 		assert.Contains(t, agent.VolumeMounts, corev1.VolumeMount{Name: util.AgentSettingsVolume, MountPath: util.AgentSettingsPath, ReadOnly: true})
@@ -1069,10 +1098,11 @@ func TestMountAgentAPIKeySecretWithVaultBackend(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(
+			sts, buildErr := DatabaseStatefulSet(*mdb, ReplicaSetOptions(
 				func(opts *DatabaseStatefulSetOptions) { opts.PodVars = &env.PodEnvVars{ProjectID: "abcd"} },
 				func(opts *DatabaseStatefulSetOptions) { opts.VaultInjectsAgentAPIKey = test.vaultInjects },
 			), zap.S())
+			require.NoError(t, buildErr)
 			assert.Equal(t, test.expectedMount, MountedAgentAPIKeySecretName(sts) != "")
 		})
 	}
@@ -1275,7 +1305,8 @@ func TestShardedAgentSettingsSourceMatchesConstructors(t *testing.T) {
 func TestAgentAPIKeyOverrideUsesGeneratedVaultSecret(t *testing.T) {
 	t.Setenv("SECRET_BACKEND", "VAULT_BACKEND")
 	mdb := mdbv1.NewReplicaSetBuilder().SetAgentConfig(mdbv1.AgentConfig{StartupParameters: mdbv1.StartupParameters{"mmsApiKey": "customer-api-key"}}).Build()
-	sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	sts, buildErr := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	require.NoError(t, buildErr)
 	assert.True(t, strings.HasSuffix(sts.Spec.Template.Annotations["vault.hashicorp.com/agent-inject-secret-agentApiKey"], "/"+AgentAPIKeyOverrideSecretName(sts.Name)))
 	assert.NotContains(t, fmt.Sprint(sts.Spec.Template), "customer-api-key")
 }
@@ -1290,7 +1321,9 @@ func TestDatabaseStatefulSetRollsOnManagedCABundleChange(t *testing.T) {
 		opts := ReplicaSetOptions(GetPodEnvOptions())(*rs)
 		opts.ManagedServerCABundleHash = serverHash
 		opts.ManagedClientCABundleHash = clientHash
-		return DatabaseStatefulSet(*rs, func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions { return opts }, zap.S())
+		sts, buildErr := DatabaseStatefulSet(*rs, func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions { return opts }, zap.S())
+		require.NoError(t, buildErr)
+		return sts
 	}
 
 	before := build("server-one", "")
@@ -1306,7 +1339,8 @@ func TestDatabaseStatefulSetRollsOnManagedCABundleChange(t *testing.T) {
 	assert.NotContains(t, build("server-one", "").Spec.Template.Annotations, ManagedClientCABundleHashAnnotation,
 		"without client certificates the client bundle is not mounted and must not roll the members")
 
-	unmanaged := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	unmanaged, buildErr := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	require.NoError(t, buildErr)
 	assert.NotContains(t, unmanaged.Spec.Template.Annotations, ManagedServerCABundleHashAnnotation,
 		"unmanaged TLS must not annotate or roll the members")
 	assert.NotContains(t, unmanaged.Spec.Template.Annotations, ManagedClientCABundleHashAnnotation)
@@ -1322,7 +1356,8 @@ func TestDatabaseStatefulSetRollsOnManagedCABundleChange(t *testing.T) {
 	opts := ReplicaSetOptions(GetPodEnvOptions())(*rsWithOverride)
 	opts.ManagedServerCABundleHash = "server-one"
 	opts.ManagedClientCABundleHash = "client-one"
-	overridden := DatabaseStatefulSet(*rsWithOverride, func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions { return opts }, zap.S())
+	overridden, buildErr := DatabaseStatefulSet(*rsWithOverride, func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions { return opts }, zap.S())
+	require.NoError(t, buildErr)
 	assert.Equal(t, "server-one", overridden.Spec.Template.Annotations[ManagedServerCABundleHashAnnotation])
 	assert.Equal(t, "client-one", overridden.Spec.Template.Annotations[ManagedClientCABundleHashAnnotation])
 }
@@ -1350,11 +1385,12 @@ func TestShardedComponentStatefulSetsRollOnManagedCABundleChange(t *testing.T) {
 	}
 	for name, options := range components {
 		t.Run(name, func(t *testing.T) {
-			sts := DatabaseStatefulSet(*sc, options(
+			sts, buildErr := DatabaseStatefulSet(*sc, options(
 				func(opts *DatabaseStatefulSetOptions) { opts.PodVars = defaultPodVars() },
 				func(opts *DatabaseStatefulSetOptions) { opts.ManagedServerCABundleHash = "server-hash" },
 				func(opts *DatabaseStatefulSetOptions) { opts.ManagedClientCABundleHash = "client-hash" },
 			), zap.S())
+			require.NoError(t, buildErr)
 			assert.Equal(t, "server-hash", sts.Spec.Template.Annotations[ManagedServerCABundleHashAnnotation])
 			assert.Equal(t, "client-hash", sts.Spec.Template.Annotations[ManagedClientCABundleHashAnnotation])
 		})

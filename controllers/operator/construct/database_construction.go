@@ -471,17 +471,17 @@ func ApplyManagedCABundleHashAnnotations(sts *appsv1.StatefulSet, serverHash, cl
 	}
 }
 
-func DatabaseStatefulSet(mdb mdbv1.MongoDB, stsOptFunc func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
+func DatabaseStatefulSet(mdb mdbv1.MongoDB, stsOptFunc func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions, log *zap.SugaredLogger) (appsv1.StatefulSet, error) {
 	return DatabaseStatefulSetFromOptions(mdb, stsOptFunc(mdb), log)
 }
 
 // DatabaseStatefulSetFromOptions builds the StatefulSet from options that are already final. Callers
 // that read a Secret to fill the options in build them once and pass the value here.
-func DatabaseStatefulSetFromOptions(mdb mdbv1.MongoDB, stsOptions DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
+func DatabaseStatefulSetFromOptions(mdb mdbv1.MongoDB, stsOptions DatabaseStatefulSetOptions, log *zap.SugaredLogger) (appsv1.StatefulSet, error) {
 	return DatabaseStatefulSetHelper(&mdb, &stsOptions, log)
 }
 
-func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
+func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseStatefulSetOptions, log *zap.SugaredLogger) (appsv1.StatefulSet, error) {
 	allSources := getAllMongoDBVolumeSources(mdb, *stsOpts, log)
 
 	var extraEnvs []corev1.EnvVar
@@ -494,7 +494,8 @@ func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseS
 	extraEnvs = append(extraEnvs, ReadDatabaseProxyVarsFromEnv()...)
 	stsOpts.ExtraEnvs = extraEnvs
 
-	templateFunc := buildMongoDBPodTemplateSpec(*stsOpts, mdb)
+	architecture := architectures.GetArchitecture(mdb.GetAnnotations(), stsOpts.DefaultArchitecture)
+	templateFunc := buildMongoDBPodTemplateSpec(*stsOpts, mdb, architecture)
 	sts := statefulset.New(buildDatabaseStatefulSetConfigurationFunction(mdb, templateFunc, *stsOpts, log))
 
 	if len(stsOpts.Annotations) > 0 {
@@ -515,7 +516,10 @@ func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseS
 
 	applyAgentSettings(&sts, *stsOpts)
 	ApplyManagedCABundleHashAnnotations(&sts, stsOpts.ManagedServerCABundleHash, stsOpts.ManagedClientCABundleHash)
-	return sts
+	if err := validateStaticGAPod(architecture, sts.Spec.Template.Spec, stsOpts.MongodbProxyImage, util.DatabaseContainerName, mdb.GetSecurity()); err != nil {
+		return appsv1.StatefulSet{}, err
+	}
+	return sts, nil
 }
 
 // buildVaultDatabaseSecretsToInject fully constructs the DatabaseSecretsToInject required to
@@ -870,35 +874,15 @@ func getVolumesAndVolumeMounts(mdb databaseStatefulSetSource, databaseOpts Datab
 	return volumesToAdd, volumeMounts
 }
 
-// ValidateStaticGADatabaseOptions validates the final static-ga database Pod.
-func ValidateStaticGADatabaseOptions(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, podSpec corev1.PodSpec, proxyImage string, usesKeyfile bool) error {
-	if err := validateStaticGAProxyImage(annotations, defaultArchitecture, proxyImage); err != nil {
-		return err
+func validateStaticGAPod(architecture architectures.DefaultArchitecture, spec corev1.PodSpec, proxyImage, databaseContainer string, security *mdbv1.Security) error {
+	if architecture != architectures.StaticGA {
+		return nil
 	}
-	return validateStaticGAKeyfileSameUser(annotations, defaultArchitecture, podSpec, util.DatabaseContainerName, usesKeyfile)
-}
-
-// ValidateStaticGAAppDBOptions validates the final static-ga AppDB Pod.
-func ValidateStaticGAAppDBOptions(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, podSpec corev1.PodSpec, proxyImage string, usesKeyfile bool) error {
-	if err := validateStaticGAProxyImage(annotations, defaultArchitecture, proxyImage); err != nil {
-		return err
-	}
-	return validateStaticGAKeyfileSameUser(annotations, defaultArchitecture, podSpec, util.MongodbContainerName, usesKeyfile)
-}
-
-func validateStaticGAProxyImage(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, image string) error {
-	if architectures.GetArchitecture(annotations, defaultArchitecture) == architectures.StaticGA && image == "" {
+	if proxyImage == "" {
 		return fmt.Errorf("static-ga requires %s to contain the mongodb-proxy image reference", util.MongodbProxyImageEnv)
 	}
-	return nil
-}
-
-// validateStaticGAKeyfileSameUser rejects a static-ga pod whose Agent and database containers are explicitly set to
-// different users. The launcher creates the keyfile with mode 0600, and the Agent rewrites it atomically with the same
-// mode. mongod in the database container reads it, so both containers must run as the same user when internal
-// authentication uses a keyfile.
-func validateStaticGAKeyfileSameUser(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture, spec corev1.PodSpec, databaseContainer string, usesKeyfile bool) error {
-	if architectures.GetArchitecture(annotations, defaultArchitecture) != architectures.StaticGA || !usesKeyfile {
+	// X.509 uses clusterFile rather than the Agent-created keyfile with mode 0600.
+	if security.GetInternalClusterAuthenticationMode() == util.X509 {
 		return nil
 	}
 	agentUID := effectiveRunAsUser(spec, util.AgentContainerName)
@@ -923,9 +907,8 @@ func effectiveRunAsUser(spec corev1.PodSpec, containerName string) int64 {
 }
 
 // buildMongoDBPodTemplateSpec constructs the podTemplateSpec for the MongoDB resource
-func buildMongoDBPodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseStatefulSetSource) podtemplatespec.Modification {
+func buildMongoDBPodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseStatefulSetSource, architecture architectures.DefaultArchitecture) podtemplatespec.Modification {
 	var modifications podtemplatespec.Modification
-	architecture := architectures.GetArchitecture(mdb.GetAnnotations(), opts.DefaultArchitecture)
 	switch architecture {
 	case architectures.NonStatic:
 		modifications = buildNonStaticArchitecturePodTemplateSpec(opts, mdb)
@@ -966,7 +949,7 @@ func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb
 		container.WithEnvs(staticContainersEnvVars(usesProxy)...),
 		container.WithEnvs(readinessEnvironmentVariablesToEnvVars(opts.AgentConfig.ReadinessProbe.EnvironmentVariables)...),
 		// Skip the agent image's shim, which waits for the holder container that no longer exists.
-		container.WithCommand(staticAgentLauncherCommand()),
+		container.WithCommand(staticAgentLauncherCommand(usesProxy)),
 		container.WithVolumeMounts(volumeMounts),
 		configureContainerSecurityContext,
 	)}

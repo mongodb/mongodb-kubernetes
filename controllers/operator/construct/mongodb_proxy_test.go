@@ -23,9 +23,16 @@ const (
 	testInitImage    = "quay.io/mongodb/mongodb-kubernetes-init-database:1.0.0"
 )
 
-func proxyTestStatefulSet(annotations map[string]string, arch architectures.DefaultArchitecture, extra ...func(*DatabaseStatefulSetOptions)) appsv1.StatefulSet {
+func proxyTestStatefulSet(t *testing.T, annotations map[string]string, arch architectures.DefaultArchitecture, extra ...func(*DatabaseStatefulSetOptions)) appsv1.StatefulSet {
+	t.Helper()
 	mdb := mdbv1.NewReplicaSetBuilder().Build()
 	mdb.Annotations = annotations
+	sts, err := DatabaseStatefulSet(*mdb, proxyTestOptions(arch, extra...), zap.S())
+	require.NoError(t, err)
+	return sts
+}
+
+func proxyTestOptions(arch architectures.DefaultArchitecture, extra ...func(*DatabaseStatefulSetOptions)) func(mdbv1.MongoDB) DatabaseStatefulSetOptions {
 	modifications := []func(*DatabaseStatefulSetOptions){
 		GetPodEnvOptions(),
 		WithDefaultArchitecture(arch),
@@ -38,7 +45,7 @@ func proxyTestStatefulSet(annotations map[string]string, arch architectures.Defa
 			o.ImagePullPolicy = corev1.PullIfNotPresent
 		},
 	}
-	return DatabaseStatefulSet(*mdb, ReplicaSetOptions(append(modifications, extra...)...), zap.S())
+	return ReplicaSetOptions(append(modifications, extra...)...)
 }
 
 func containerByName(t *testing.T, sts appsv1.StatefulSet, name string) corev1.Container {
@@ -58,7 +65,7 @@ func volumeByName(sts appsv1.StatefulSet, name string) (corev1.Volume, bool) {
 
 func TestMongodbProxyRunsMongodThroughTheProxy(t *testing.T) {
 	t.Setenv(util.MongodbProxyImageEnv, testProxyImage)
-	sts := proxyTestStatefulSet(nil, architectures.StaticGA)
+	sts := proxyTestStatefulSet(t, nil, architectures.StaticGA)
 
 	t.Run("the pods do not share a process namespace", func(t *testing.T) {
 		assert.Nil(t, sts.Spec.Template.Spec.ShareProcessNamespace)
@@ -183,7 +190,7 @@ func TestMongodbProxyIsAutomaticForStaticGAOnly(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(util.MongodbProxyImageEnv, testProxyImage)
-			sts := proxyTestStatefulSet(tc.annotations, tc.arch)
+			sts := proxyTestStatefulSet(t, tc.annotations, tc.arch)
 
 			_, hasProxyVolume := volumeByName(sts, "mongodb-proxy")
 			assert.Equal(t, tc.wantProxy, hasProxyVolume)
@@ -217,7 +224,7 @@ func TestMongodbProxyIsAutomaticForStaticGAOnly(t *testing.T) {
 
 func TestStaticArchitectureWithoutTheProxyKeepsTheSharedProcessNamespace(t *testing.T) {
 	t.Setenv(util.MongodbProxyImageEnv, testProxyImage)
-	sts := proxyTestStatefulSet(nil, architectures.Static)
+	sts := proxyTestStatefulSet(t, nil, architectures.Static)
 
 	require.NotNil(t, sts.Spec.Template.Spec.ShareProcessNamespace)
 	assert.True(t, *sts.Spec.Template.Spec.ShareProcessNamespace)
@@ -233,7 +240,7 @@ func TestStaticArchitectureWithoutTheProxyKeepsTheSharedProcessNamespace(t *test
 	assert.True(t, found)
 }
 
-func TestValidateStaticGADatabaseKeyfileSameUser(t *testing.T) {
+func TestDatabaseStatefulSetValidatesFinalStaticGAPod(t *testing.T) {
 	agent := int64(2000)
 	same := int64(2000)
 	database := int64(999)
@@ -243,6 +250,7 @@ func TestValidateStaticGADatabaseKeyfileSameUser(t *testing.T) {
 		architecture architectures.DefaultArchitecture
 		template     *corev1.PodTemplateSpec
 		wantError    bool
+		x509         bool
 	}{
 		"same container user":                 {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &agent, &same)},
 		"different container users":           {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &agent, &database), wantError: true},
@@ -252,20 +260,26 @@ func TestValidateStaticGADatabaseKeyfileSameUser(t *testing.T) {
 			template:     podTemplateWithUsers(nil, nil, &database),
 			wantError:    true,
 		},
-		"agent matches default":              {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &same, nil)},
-		"database matches default":           {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, nil, &same)},
-		"pod user with a different override": {architecture: architectures.StaticGA, template: podTemplateWithUsers(&pod, &agent, &database), wantError: true},
-		"only a pod user":                    {architecture: architectures.StaticGA, template: podTemplateWithUsers(&pod, nil, nil)},
-		"legacy static keeps its own users":  {architecture: architectures.Static, template: podTemplateWithUsers(nil, &agent, &database)},
-		"non-static keeps its own users":     {architecture: architectures.NonStatic, template: podTemplateWithUsers(nil, &agent, &database)},
-		"nil pod spec":                       {architecture: architectures.StaticGA},
+		"agent matches default":                {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &same, nil)},
+		"database matches default":             {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, nil, &same)},
+		"pod user with a different override":   {architecture: architectures.StaticGA, template: podTemplateWithUsers(&pod, &agent, &database), wantError: true},
+		"only a pod user":                      {architecture: architectures.StaticGA, template: podTemplateWithUsers(&pod, nil, nil)},
+		"legacy static keeps its own users":    {architecture: architectures.Static, template: podTemplateWithUsers(nil, &agent, &database)},
+		"non-static keeps its own users":       {architecture: architectures.NonStatic, template: podTemplateWithUsers(nil, &agent, &database)},
+		"without pod overrides":                {architecture: architectures.StaticGA},
+		"different container users with X.509": {architecture: architectures.StaticGA, template: podTemplateWithUsers(nil, &agent, &database), x509: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			spec := corev1.PodSpec{}
-			if tc.template != nil {
-				spec = tc.template.Spec
+			mdb := mdbv1.NewReplicaSetBuilder().Build()
+			if tc.x509 {
+				mdb.Spec.Security = &mdbv1.Security{Authentication: &mdbv1.Authentication{InternalCluster: util.X509}}
 			}
-			err := ValidateStaticGADatabaseOptions(nil, tc.architecture, spec, testProxyImage, true)
+			opts := proxyTestOptions(tc.architecture, func(o *DatabaseStatefulSetOptions) {
+				if tc.template != nil {
+					o.StatefulSetSpecOverride = &appsv1.StatefulSetSpec{Template: *tc.template}
+				}
+			})
+			_, err := DatabaseStatefulSet(*mdb, opts, zap.S())
 			if tc.wantError {
 				require.ErrorContains(t, err, "same user")
 				return
@@ -275,46 +289,11 @@ func TestValidateStaticGADatabaseKeyfileSameUser(t *testing.T) {
 	}
 }
 
-func TestValidateStaticGAAppDBKeyfileSameUser(t *testing.T) {
-	agent := int64(2000)
-	same := int64(2000)
-	mongod := int64(999)
-	pod := int64(2000)
-
-	for name, tc := range map[string]struct {
-		template  *corev1.PodTemplateSpec
-		wantError bool
-	}{
-		"same users":                           {template: podTemplateWithUsers(nil, &agent, &same)},
-		"different container users":            {template: podTemplateWithUsers(nil, &agent, &mongod), wantError: true},
-		"agent override differs from default":  {template: podTemplateWithUsers(nil, &mongod, nil), wantError: true},
-		"mongod override differs from default": {template: podTemplateWithUsers(nil, nil, &mongod), wantError: true},
-		"pod user with a different override":   {template: podTemplateWithUsers(&pod, &agent, &mongod), wantError: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			tc.template.Spec.Containers[1].Name = util.MongodbContainerName
-			err := ValidateStaticGAAppDBOptions(nil, architectures.StaticGA, tc.template.Spec, testProxyImage, true)
-			if tc.wantError {
-				require.ErrorContains(t, err, "same user")
-				return
-			}
-			require.NoError(t, err)
-		})
-	}
-}
-
-func TestValidateStaticGADatabaseOptionsRequiresProxyImage(t *testing.T) {
-	err := ValidateStaticGADatabaseOptions(nil, architectures.StaticGA, corev1.PodSpec{}, "", true)
+func TestDatabaseStatefulSetRequiresStaticGAProxyImage(t *testing.T) {
+	mdb := mdbv1.NewReplicaSetBuilder().Build()
+	mdb.Annotations = map[string]string{architectures.ArchitectureAnnotation: string(architectures.StaticGA)}
+	_, err := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.Static)), zap.S())
 	require.ErrorContains(t, err, util.MongodbProxyImageEnv)
-}
-
-func TestValidateStaticGAKeyfileSameUserAllowsX509(t *testing.T) {
-	agent := int64(1001)
-	database := int64(1002)
-	template := podTemplateWithUsers(nil, &agent, &database)
-	require.NoError(t, ValidateStaticGADatabaseOptions(nil, architectures.StaticGA, template.Spec, testProxyImage, false))
-	template.Spec.Containers[1].Name = util.MongodbContainerName
-	require.NoError(t, ValidateStaticGAAppDBOptions(nil, architectures.StaticGA, template.Spec, testProxyImage, false))
 }
 
 func podTemplateWithUsers(podUID, agentUID, databaseUID *int64) *corev1.PodTemplateSpec {
@@ -338,17 +317,19 @@ func containerUser(uid *int64) *corev1.SecurityContext {
 
 func TestMongodbProxyRunsAgentDebugForStaticGA(t *testing.T) {
 	mdb := mdbv1.NewReplicaSetBuilder().Build()
-	sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(
+	sts, err := DatabaseStatefulSet(*mdb, ReplicaSetOptions(
 		GetPodEnvOptions(),
 		WithDefaultArchitecture(architectures.StaticGA),
 		func(o *DatabaseStatefulSetOptions) {
 			o.AgentImage = "example.com/mongodb-agent:release"
 			o.MongodbImage = testMongodbImage
 			o.InitDatabaseImage = testInitImage
+			o.MongodbProxyImage = testProxyImage
 			o.AgentDebug = true
 			o.AgentDebugImage = "example.com/delve:latest"
 		},
 	), zap.S())
+	require.NoError(t, err)
 
 	require.NotNil(t, sts.Spec.Template.Spec.ShareProcessNamespace)
 	assert.True(t, *sts.Spec.Template.Spec.ShareProcessNamespace, "the debug sidecar needs the shared process namespace")
@@ -360,7 +341,7 @@ func TestMongodbProxyRunsAgentDebugForStaticGA(t *testing.T) {
 }
 
 func TestMongodbProxyImageVolumesUseTheConfiguredPullPolicy(t *testing.T) {
-	sts := proxyTestStatefulSet(nil, architectures.StaticGA, func(o *DatabaseStatefulSetOptions) {
+	sts := proxyTestStatefulSet(t, nil, architectures.StaticGA, func(o *DatabaseStatefulSetOptions) {
 		o.ImagePullPolicy = corev1.PullNever
 	})
 

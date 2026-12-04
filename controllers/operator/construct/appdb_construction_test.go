@@ -454,11 +454,12 @@ func TestCustomAgentURL(t *testing.T) {
 	t.Run("Database StatefulSet has MDB_CUSTOM_AGENT_URL env var", func(t *testing.T) {
 		rs := mdbv1.NewReplicaSetBuilder().Build()
 		optsFunc := ReplicaSetOptions(GetPodEnvOptions())
-		sts := DatabaseStatefulSet(*rs, func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions {
+		sts, buildErr := DatabaseStatefulSet(*rs, func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions {
 			opts := optsFunc(mdb)
 			opts.CustomAgentURL = customURL
 			return opts
 		}, zap.S())
+		require.NoError(t, buildErr)
 
 		envMap := env.ToMap(sts.Spec.Template.Spec.Containers[0].Env...)
 		assert.Equal(t, customURL, envMap[util.EnvVarCustomAgentURL])
@@ -566,6 +567,39 @@ func TestAppDbStatefulSet_StaticGARequiresProxyImage(t *testing.T) {
 	require.ErrorContains(t, err, util.MongodbProxyImageEnv)
 }
 
+func TestAppDbStatefulSet_ValidatesStaticGAPodOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mongod  int64
+		x509    bool
+		wantErr bool
+	}{
+		{name: "matching users", mongod: 2001},
+		{name: "different users with keyfile", mongod: 2002, wantErr: true},
+		{name: "different users with X.509", mongod: 2002, x509: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := int64(2001)
+			template := podTemplateWithUsers(nil, &agent, &tc.mongod)
+			template.Spec.Containers[1].Name = util.MongodbContainerName
+			om := omv1.NewOpsManagerBuilderDefault().Build()
+			om.Spec.AppDB.PodSpec = mdbv1.NewMongoDbPodSpec()
+			om.Spec.AppDB.PodSpec.PodTemplateWrapper.PodTemplate = template
+			if tc.x509 {
+				om.Spec.AppDB.Security = &mdbv1.Security{Authentication: &mdbv1.Authentication{InternalCluster: util.X509}}
+			}
+			_, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{MongodbProxyImage: testProxyImage},
+				scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+				appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
+			if tc.wantErr {
+				require.ErrorContains(t, err, "same user")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestAppDbStatefulSet_LegacyStaticPreservesSharedProcessNamespace(t *testing.T) {
 	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
 
@@ -643,7 +677,7 @@ func TestAutomationAgentCommandStaticVsNonStatic(t *testing.T) {
 		assert.Contains(t, cmd[2], "-cluster="+appdbClusterFilePath)
 		assert.Contains(t, cmd[2], "-operatorMode")
 		assert.Contains(t, cmd[2], "-mongodProxyAddress="+MongodbProxyAddress)
-		assert.Contains(t, cmd[2], "-mongodbToolsPath="+staticGAAgentToolsPath)
+		assert.Contains(t, cmd[2], "-mongodbToolsPath="+agentToolsPath)
 		assert.NotContains(t, cmd[2], "-binariesFixedPath=")
 		assert.NotContains(t, cmd[2], "-skipMongoStart")
 		assert.NotContains(t, cmd[2], "-mmsBaseUrl")

@@ -24,8 +24,8 @@ const (
 
 	// The agent image carries the database tools in /tools. The proxy starts mongod, so the agent
 	// needs no mongod path, only the tools path.
-	staticGAAgentToolsPath = "/tools"
-	mongodbToolsPathFlag   = "mongodbToolsPath"
+	agentToolsPath       = "/tools"
+	mongodbToolsPathFlag = "mongodbToolsPath"
 
 	// mongodProxyAddressFlag is the native settings key for the proxy socket. The database Agent reads it from
 	// the generated automation-agent.conf, so agent-launcher.sh does not pass it on the command line.

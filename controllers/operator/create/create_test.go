@@ -54,7 +54,10 @@ func reconcileDatabase(ctx context.Context, client kubernetesClient.Client, secr
 		return nil, err
 	}
 	opts.AgentCredentialHash = credentialHash
-	sts := construct.DatabaseStatefulSetFromOptions(mdb, opts, zap.S())
+	sts, err := construct.DatabaseStatefulSetFromOptions(mdb, opts, zap.S())
+	if err != nil {
+		return nil, err
+	}
 	return DatabaseInKubernetes(ctx, client, secretClient, mdb, sts, opts, zap.S())
 }
 
@@ -72,7 +75,8 @@ func TestDatabaseAgentSettingsDelivery(t *testing.T) {
 				StartupParameters: mdbv1.StartupParameters{"logLevel": "DEBUG", "mmsApiKey": "customer-api-key", "overrideLocalHost": "customer.example.com"},
 			}).Build()
 			options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), construct.WithDefaultArchitecture(architecture))
-			sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+			sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+			require.NoError(t, buildErr)
 			sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
 			created, err := DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, (options)(*mdb), zap.S())
 			require.NoError(t, err)
@@ -127,7 +131,8 @@ func TestDatabaseAgentCredentialOverrideWithSecretProjection(t *testing.T) {
 				}},
 			}}}}
 			options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), construct.WithDefaultArchitecture(architecture))
-			sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+			sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+			require.NoError(t, buildErr)
 			created, err := DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, (options)(*mdb), zap.S())
 			require.NoError(t, err)
 			keySecret, err := fakeClient.GetSecret(ctx, kube.ObjectKey(mdb.Namespace, sts.Name+"-agent-api-key"))
@@ -163,7 +168,8 @@ func TestDatabaseAgentSettingsRejectsInvalidFileBeforeWriting(t *testing.T) {
 		StartupParameters: mdbv1.StartupParameters{"logLevel": "INFO\nmmsApiKey=secret-api-key-value", "mmsApiKey": "customer-api-key"},
 	}).Build()
 	options := construct.ReplicaSetOptions(construct.GetPodEnvOptions())
-	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	require.NoError(t, buildErr)
 	_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (options)(*mdb), zap.S())
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "secret-api-key-value")
@@ -238,7 +244,8 @@ func TestDatabaseAgentCredentialFallsBackToKubernetesSecretWithoutVaultClient(t 
 	options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), func(opts *construct.DatabaseStatefulSetOptions) {
 		opts.PodVars.AgentAPIKey = "unused-pod-vars-key"
 	})
-	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	require.NoError(t, buildErr)
 	keySecret := corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: mdbv1.AgentAPIKeySecretName(options(*mdb).PodVars.ProjectID), Namespace: sts.Namespace},
 		Data:       map[string][]byte{util.OmAgentApiKey: []byte("member-cluster-key")},
@@ -261,7 +268,8 @@ func TestDatabaseAgentSettingsHashTracksConsumedCredentials(t *testing.T) {
 		opts.PodVars.BaseURL = "https://ops-manager.example.com"
 		opts.PodVars.AgentAPIKey = "unused-pod-vars-key"
 	})
-	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	require.NoError(t, buildErr)
 	var keySecret corev1.Secret
 	for _, volume := range sts.Spec.Template.Spec.Volumes {
 		if volume.Name == construct.AgentAPIKeyVolumeName {
@@ -310,7 +318,8 @@ func TestDatabaseAgentSettingsCredentialSources(t *testing.T) {
 			fakeClient, _ := mock.NewDefaultFakeClient()
 			mdb := mdbv1.NewReplicaSetBuilder().SetAgentConfig(mdbv1.AgentConfig{StartupParameters: tc.parameters}).Build()
 			options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), func(opts *construct.DatabaseStatefulSetOptions) { opts.PodVars.BaseURL = tc.baseURL })
-			sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+			sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+			require.NoError(t, buildErr)
 			_, err := reconcileDatabase(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, options)
 			if tc.wantError {
 				require.Error(t, err)
@@ -435,7 +444,8 @@ func TestDatabaseAgentRuntimeEnvironmentIsRejected(t *testing.T) {
 			fakeClient, _ := mock.NewDefaultFakeClient()
 			mdb := mdbv1.NewReplicaSetBuilder().Build()
 			options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), construct.WithDefaultArchitecture(architecture))
-			sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+			sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+			require.NoError(t, buildErr)
 			agent := container.GetByName(util.AgentContainerName, sts.Spec.Template.Spec.Containers)
 			if agent == nil {
 				agent = container.GetByName(util.DatabaseContainerName, sts.Spec.Template.Spec.Containers)
@@ -460,7 +470,8 @@ func TestDatabaseAgentEmptyBaseURLOverrideKeepsConfiguredMode(t *testing.T) {
 		},
 		construct.WithDefaultArchitecture(architectures.NonStatic),
 	)
-	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	require.NoError(t, buildErr)
 	_, err := reconcileDatabase(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, options)
 	require.NoError(t, err)
 	cm, err := fakeClient.GetConfigMap(ctx, kube.ObjectKey(sts.Namespace, sts.Name+"-agent-settings"))
@@ -511,7 +522,8 @@ func TestReconcileDatabaseAgentSettingsMultiCluster(t *testing.T) {
 		opts.ExternalAccessConfiguration = &mdbv1.ExternalAccessConfiguration{ExternalDomain: new("example.com")}
 		opts.PodVars.BaseURL = "https://ops-manager.example.com"
 	})
-	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	require.NoError(t, buildErr)
 	keySecretName := mdbv1.AgentAPIKeySecretName(options(*mdb).PodVars.ProjectID)
 	require.NoError(t, fakeClient.CreateSecret(ctx, corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: keySecretName, Namespace: sts.Namespace},
@@ -612,7 +624,8 @@ func TestDatabaseAgentSettingsHostname(t *testing.T) {
 					opts.ExternalAccessConfiguration = &mdbv1.ExternalAccessConfiguration{ExternalDomain: tc.domain}
 				}
 			})
-			sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+			sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+			require.NoError(t, buildErr)
 			created, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (options)(*mdb), zap.S())
 			require.NoError(t, err)
 			agent := &created.Spec.Template.Spec.Containers[0]
@@ -639,7 +652,8 @@ func TestDatabaseAgentHostnameKeyAcceptsLeadingDash(t *testing.T) {
 		StartupParameters: mdbv1.StartupParameters{"-overrideLocalHost": "customer.example.com"},
 	}).Build()
 	options := construct.ReplicaSetOptions(construct.GetPodEnvOptions())
-	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	require.NoError(t, buildErr)
 	created, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (options)(*mdb), zap.S())
 	require.NoError(t, err)
 	agent := construct.AgentContainer(*created)
@@ -711,7 +725,8 @@ func TestDatabaseAgentSettingsConfigMapFailurePreservesStatefulSet(t *testing.T)
 	fakeClient, _ := mock.NewDefaultFakeClient()
 	mdb := mdbv1.NewReplicaSetBuilder().Build()
 	options := construct.ReplicaSetOptions(construct.GetPodEnvOptions())
-	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	require.NoError(t, buildErr)
 	require.NoError(t, fakeClient.CreateStatefulSet(ctx, sts))
 	stored, err := fakeClient.GetStatefulSet(ctx, kube.ObjectKey(sts.Namespace, sts.Name))
 	require.NoError(t, err)
@@ -729,7 +744,8 @@ func TestDatabaseInKubernetesDoesNotChangeStatefulSet(t *testing.T) {
 		StartupParameters: mdbv1.StartupParameters{"mmsApiKey": "customer-api-key", "overrideLocalHost": "customer.example.com"},
 	}).Build()
 	options := construct.ReplicaSetOptions(construct.GetPodEnvOptions())
-	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, options, zap.S())
+	require.NoError(t, buildErr)
 	want := sts.DeepCopy()
 	created, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (options)(*mdb), zap.S())
 	require.NoError(t, err)
@@ -1532,7 +1548,8 @@ func testDatabaseInKubernetesExternalServices(ctx context.Context, t *testing.T,
 		Build()
 	mdb.Spec.ExternalAccessConfiguration = &externalAccessConfiguration
 
-	sts := construct.DatabaseStatefulSet(*mdb, construct.ReplicaSetOptions(construct.GetPodEnvOptions()), log)
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, construct.ReplicaSetOptions(construct.GetPodEnvOptions()), log)
+	require.NoError(t, buildErr)
 	_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (construct.ReplicaSetOptions())(*mdb), log)
 	assert.NoError(t, err)
 
@@ -1622,7 +1639,8 @@ func TestDatabaseInKubernetesExternalServicesShardedPerTier(t *testing.T) {
 		shardSpec, memberCluster := createShardSpecAndDefaultCluster(kubeClient, mdb)
 		withReplicas := func(options *construct.DatabaseStatefulSetOptions) { options.Replicas = 1 }
 		opts := construct.ShardOptions(0, shardSpec, memberCluster.Name, withReplicas)
-		sts := construct.DatabaseStatefulSet(*mdb, construct.ShardOptions(0, shardSpec, memberCluster.Name, withReplicas, construct.GetPodEnvOptions()), log)
+		sts, buildErr := construct.DatabaseStatefulSet(*mdb, construct.ShardOptions(0, shardSpec, memberCluster.Name, withReplicas, construct.GetPodEnvOptions()), log)
+		require.NoError(t, buildErr)
 		mutatedSts, err := DatabaseInKubernetes(ctx, kubeClient, secrets.SecretClient{KubeClient: kubeClient}, *mdb, sts, (opts)(*mdb), log)
 		require.NoError(t, err)
 		require.NotNil(t, mutatedSts)
@@ -1662,7 +1680,8 @@ func TestDatabaseInKubernetesExternalServicesShardedPerTier(t *testing.T) {
 		withReplicas := func(options *construct.DatabaseStatefulSetOptions) { options.Replicas = 1 }
 
 		opts := construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, withReplicas)
-		sts := construct.DatabaseStatefulSet(*mdb, construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, withReplicas, construct.GetPodEnvOptions()), log)
+		sts, buildErr := construct.DatabaseStatefulSet(*mdb, construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, withReplicas, construct.GetPodEnvOptions()), log)
+		require.NoError(t, buildErr)
 		_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (opts)(*mdb), log)
 		require.NoError(t, err)
 
@@ -1714,7 +1733,8 @@ func TestDatabaseInKubernetesSkipsServicesForMultiClusterSharded(t *testing.T) {
 	}
 
 	opts := construct.ConfigServerOptions(configSrvSpec, "cluster-0", memberClusterNaming)
-	sts := construct.DatabaseStatefulSet(*mdb, construct.ConfigServerOptions(configSrvSpec, "cluster-0", memberClusterNaming, construct.GetPodEnvOptions()), log)
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, construct.ConfigServerOptions(configSrvSpec, "cluster-0", memberClusterNaming, construct.GetPodEnvOptions()), log)
+	require.NoError(t, buildErr)
 
 	// The per-tier configuration must have been resolved onto the options - otherwise this test would
 	// pass for the wrong reason.
@@ -1756,7 +1776,8 @@ func createMongosSpec(sc *mdbv1.MongoDB) *mdbv1.ShardedClusterComponentSpec {
 
 func createShardSts(ctx context.Context, t *testing.T, mdb *mdbv1.MongoDB, log *zap.SugaredLogger, kubeClient kubernetesClient.Client) {
 	shardSpec, memberCluster := createShardSpecAndDefaultCluster(kubeClient, mdb)
-	sts := construct.DatabaseStatefulSet(*mdb, construct.ShardOptions(1, shardSpec, memberCluster.Name, construct.GetPodEnvOptions()), log)
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, construct.ShardOptions(1, shardSpec, memberCluster.Name, construct.GetPodEnvOptions()), log)
+	require.NoError(t, buildErr)
 	mutatedSts, err := DatabaseInKubernetes(ctx, kubeClient, secrets.SecretClient{KubeClient: kubeClient}, *mdb, sts, (construct.ShardOptions(1, shardSpec, memberCluster.Name))(*mdb), log)
 	assert.NoError(t, err)
 	assert.NotNil(t, mutatedSts)
@@ -1767,7 +1788,8 @@ func createMongosSts(ctx context.Context, t *testing.T, mdb *mdbv1.MongoDB, log 
 	withReplicas := func(options *construct.DatabaseStatefulSetOptions) {
 		options.Replicas = mdb.Spec.MongosCount
 	}
-	sts := construct.DatabaseStatefulSet(*mdb, construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, construct.GetPodEnvOptions(), withReplicas), log)
+	sts, buildErr := construct.DatabaseStatefulSet(*mdb, construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, construct.GetPodEnvOptions(), withReplicas), log)
+	require.NoError(t, buildErr)
 	mutatedSts, err := DatabaseInKubernetes(ctx, kubeClient, secrets.SecretClient{KubeClient: kubeClient}, *mdb, sts, (construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, withReplicas))(*mdb), log)
 	assert.NoError(t, err)
 	assert.NotNil(t, mutatedSts)
