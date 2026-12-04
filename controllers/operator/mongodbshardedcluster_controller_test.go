@@ -1076,6 +1076,35 @@ func TestShardedCluster_WithTLSEnabled_AndX509Enabled_Succeeds(t *testing.T) {
 	assert.Nil(t, err)
 }
 
+// TestShardedCluster_InternalClusterAuthPathHasNoDoubleSlash guards against building the
+// clusterFile path as InternalClusterAuthMountPath + "/" + <hash>. The mount path constant
+// already ends with a slash, so that produced "/mongodb-automation/cluster-auth//<hash>".
+func TestShardedCluster_InternalClusterAuthPathHasNoDoubleSlash(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().SetShardCountSpec(1).EnableTLS().EnableX509InternalClusterAuth().SetTLSCA("custom-ca").Build()
+
+	reconciler, _, clusterClient, omConnectionFactory, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
+	require.NoError(t, err)
+	addKubernetesTlsResources(ctx, clusterClient, sc)
+	checkReconcileSuccessful(ctx, t, reconciler, sc, clusterClient)
+
+	deployment, err := omConnectionFactory.GetConnection().ReadDeployment(ctx)
+	require.NoError(t, err)
+
+	checked := 0
+	for _, p := range deployment.ProcessesCopy() {
+		clusterFile, ok := p.TLSConfig()["clusterFile"]
+		if !ok {
+			continue
+		}
+		checked++
+		path, _ := clusterFile.(string)
+		assert.NotContains(t, path, "//", "process %q has a double slash in its clusterFile path", p.Name())
+		assert.True(t, strings.HasPrefix(path, util.InternalClusterAuthMountPath), "process %q clusterFile %q is not under %s", p.Name(), path, util.InternalClusterAuthMountPath)
+	}
+	assert.Greater(t, checked, 0, "expected at least one process to have an internal cluster auth clusterFile")
+}
+
 func TestShardedCluster_NeedToPublishState(t *testing.T) {
 	ctx := context.Background()
 	sc := test.DefaultClusterBuilder().

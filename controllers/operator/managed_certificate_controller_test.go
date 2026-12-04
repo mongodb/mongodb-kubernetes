@@ -344,7 +344,9 @@ func TestPublishAutomationConfigFirstOnManagedCABundleChange(t *testing.T) {
 				ManagedServerCABundleHash: tc.serverHash,
 			}
 			config := func(mdb mdbv1.MongoDB) operatorConstruct.DatabaseStatefulSetOptions { return opts }
-			assert.Equal(t, tc.want, publishAutomationConfigFirst(ctx, kubeClient, *rs, nil, config(*rs), architectures.NonStatic, zap.S()))
+			managedCABundleChange, err := managedCABundleHashChangeRequiresAutomationConfigFirst(ctx, kubeClient, *rs, config(*rs))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, managedCABundleChange || publishAutomationConfigFirst(ctx, kubeClient, *rs, nil, config(*rs), architectures.NonStatic, zap.S()))
 		})
 	}
 }
