@@ -4017,8 +4017,7 @@ func TestOpsManagerManagedCAConsumableByMongoDBProjectConfig(t *testing.T) {
 				stsOptions := operatorConstruct.ReplicaSetOptions(func(opts *operatorConstruct.DatabaseStatefulSetOptions) {
 					opts.PodVars = &env.PodEnvVars{BaseURL: cfg.BaseURL, SSLProjectConfig: cfg.SSLProjectConfig}
 				})
-				sts, buildErr := operatorConstruct.DatabaseStatefulSet(*rs, stsOptions, zap.S())
-				require.NoError(t, buildErr)
+				sts := operatorConstruct.DatabaseStatefulSet(*rs, stsOptions, zap.S())
 				volumes := map[string]string{}
 				for _, volume := range sts.Spec.Template.Spec.Volumes {
 					if volume.ConfigMap != nil {

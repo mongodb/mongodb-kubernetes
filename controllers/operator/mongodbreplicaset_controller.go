@@ -779,10 +779,7 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 
 	// Build the replica set config
 	rsConfig := r.buildStatefulSetOptions(conn, projectConfig, deploymentOptions)(*rs)
-	sts, err := construct.DatabaseStatefulSetFromOptions(*rs, rsConfig, log)
-	if err != nil {
-		return workflow.Failed(err)
-	}
+	sts := construct.DatabaseStatefulSetFromOptions(*rs, rsConfig, log)
 
 	// Handle PVC resize if needed
 	if workflowStatus := r.handlePVCResize(ctx, &sts); !workflowStatus.IsOK() {
@@ -1116,10 +1113,7 @@ func (r *ReplicaSetReconcilerHelper) updateOmDeploymentRs(ctx context.Context, c
 // returning Err) use workflow.Failed and requeue after 10s (failedStatus default).
 func (r *ReplicaSetReconcilerHelper) runConnectivityValidationDryRun(ctx context.Context, conn om.Connection, projectConfig mdbv1.ProjectConfig, externalMemberProcessNames []mdbv1.ExternalMember, rs *mdbv1.MongoDB, deploymentOpts deploymentOptionsRS, operatorImage string, log *zap.SugaredLogger) (reconcile.Result, error) {
 	rsConfig := r.buildStatefulSetOptions(conn, projectConfig, deploymentOpts)
-	sts, err := construct.DatabaseStatefulSet(*rs, rsConfig, log)
-	if err != nil {
-		return r.updateStatus(ctx, workflow.Failed(err))
-	}
+	sts := construct.DatabaseStatefulSet(*rs, rsConfig, log)
 	replicaSetName := rs.Spec.ReplicaSetNameOverride
 	if replicaSetName == "" {
 		replicaSetName = rs.Name

@@ -22,11 +22,12 @@ const (
 
 func staticAgentLauncherCommand(usesProxy bool) []string {
 	command := initDatabaseImageVolumeCheck(staticAgentLauncherPath)
-	if !usesProxy {
-		// Legacy static can pin an init-database image whose launcher sources the library from /opt/scripts.
-		command += "ln -sf " + initDatabaseMountPath + "/scripts/agent-launcher-lib.sh " + PvcMountPathScripts + "/agent-launcher-lib.sh && "
+	if usesProxy {
+		return []string{"/bin/bash", "-c", command + "exec " + staticAgentLauncherPath}
 	}
-	return []string{"/bin/bash", "-c", command + "exec " + staticAgentLauncherPath}
+	// Legacy static can pin an init-database image whose launcher sources the library from /opt/scripts.
+	return []string{"/bin/bash", "-c", command +
+		"ln -sf " + initDatabaseMountPath + "/scripts/agent-launcher-lib.sh " + PvcMountPathScripts + "/agent-launcher-lib.sh && exec " + staticAgentLauncherPath}
 }
 
 func initDatabaseImageVolumeCheck(requiredFile string) string {

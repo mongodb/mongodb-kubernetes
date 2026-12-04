@@ -69,7 +69,7 @@ func TestOnAddStandalone(t *testing.T) {
 	assert.Equal(t, *mock.GetMapForObject(kubeClient, &appsv1.StatefulSet{})[st.ObjectKey()].(*appsv1.StatefulSet).Spec.Replicas, int32(1))
 	assert.Len(t, mock.GetMapForObject(kubeClient, &corev1.Secret{}), 3)
 
-	omConn.(*om.MockedOmConnection).CheckDeployment(t, createDeploymentFromStandalone(t, st), "auth", "tls")
+	omConn.(*om.MockedOmConnection).CheckDeployment(t, createDeploymentFromStandalone(st), "auth", "tls")
 	omConn.(*om.MockedOmConnection).CheckNumberOfUpdateRequests(t, 1)
 }
 
@@ -622,11 +622,9 @@ func (b *StandaloneBuilder) Build() *mdbv1.MongoDB {
 	return b.DeepCopy()
 }
 
-func createDeploymentFromStandalone(t *testing.T, st *mdbv1.MongoDB) om.Deployment {
-	t.Helper()
+func createDeploymentFromStandalone(st *mdbv1.MongoDB) om.Deployment {
 	d := om.NewDeployment()
-	sts, buildErr := construct.DatabaseStatefulSet(*st, construct.StandaloneOptions(construct.GetPodEnvOptions()), zap.S())
-	require.NoError(t, buildErr)
+	sts := construct.DatabaseStatefulSet(*st, construct.StandaloneOptions(construct.GetPodEnvOptions()), zap.S())
 	hostnames, _ := dns.GetDnsForStatefulSet(sts, st.Spec.GetClusterDomain(), nil)
 	process := om.NewMongodProcess(st.Name, hostnames[0], "fake-mongoDBImage", false, st.Spec.AdditionalMongodConfig, st.GetSpec(), "", nil, st.Status.FeatureCompatibilityVersion, architectures.NonStatic)
 

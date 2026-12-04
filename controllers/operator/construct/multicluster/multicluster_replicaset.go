@@ -93,10 +93,11 @@ func PodLabel(mdbmName string) map[string]string {
 	}
 }
 
-func MultiClusterStatefulSet(mdbm mdbmultiv1.MongoDBMultiCluster, stsOptFunc func(mdbm mdbmultiv1.MongoDBMultiCluster) construct.DatabaseStatefulSetOptions, log *zap.SugaredLogger) (appsv1.StatefulSet, error) {
-	return MultiClusterStatefulSetFromOptions(mdbm, stsOptFunc(mdbm), log)
+func MultiClusterStatefulSet(mdbm mdbmultiv1.MongoDBMultiCluster, stsOptFunc func(mdbm mdbmultiv1.MongoDBMultiCluster) construct.DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
+	stsOptions := stsOptFunc(mdbm)
+	return construct.DatabaseStatefulSetHelper(&mdbm, &stsOptions, log)
 }
 
-func MultiClusterStatefulSetFromOptions(mdbm mdbmultiv1.MongoDBMultiCluster, stsOptions construct.DatabaseStatefulSetOptions, log *zap.SugaredLogger) (appsv1.StatefulSet, error) {
+func MultiClusterStatefulSetFromOptions(mdbm mdbmultiv1.MongoDBMultiCluster, stsOptions construct.DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
 	return construct.DatabaseStatefulSetHelper(&mdbm, &stsOptions, log)
 }
