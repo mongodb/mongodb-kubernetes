@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1247,10 +1249,12 @@ func TestAppDBMultiClusterRemoveResources(t *testing.T) {
 		SetAppDBTopology(mdbv1.ClusterTopologyMultiCluster)
 
 	opsManager := builder.Build()
+	opsManager.UID = types.UID(uuid.NewString())
+	opsManager.Finalizers = []string{util.OpsManagerFinalizer}
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(opsManager)
 	clusters = []string{"a", "b", "c"}
 	memberClusterMap := getFakeMultiClusterMapWithClusters(clusters, omConnectionFactory)
-	reconciler, _, _ := defaultTestOmReconciler(ctx, t, nil, "", "", opsManager, memberClusterMap, omConnectionFactory, architectures.NonStatic)
+	reconciler, omClient, _ := defaultTestOmReconciler(ctx, t, nil, "", "", opsManager, memberClusterMap, omConnectionFactory, architectures.NonStatic)
 
 	// create opsmanager reconciler
 	appDBReconciler, _ := newAppDbMultiReconciler(ctx, kubeClient, opsManager, memberClusterMap, zap.S(), omConnectionFactory.GetConnectionFunc)
@@ -1266,9 +1270,15 @@ func TestAppDBMultiClusterRemoveResources(t *testing.T) {
 		memberClusterChecks.checkStatefulSet(ctx, opsManager.Spec.AppDB.NameForCluster(appDBReconciler.helper.getMemberClusterIndex(clusterSpecItem.ClusterName)), clusterSpecItem.Members)
 	}
 
-	// delete the OM resource
-	reconciler.OnDelete(ctx, opsManager, zap.S())
+	// delete the OM resource through the removal finalizer
+	persisted := &omv1.MongoDBOpsManager{}
+	require.NoError(t, omClient.Get(ctx, opsManager.ObjectKey(), persisted))
+	require.NoError(t, omClient.Delete(ctx, persisted))
+	result, err := reconciler.Reconcile(ctx, requestFromObject(persisted))
+	require.NoError(t, err)
+	assert.Equal(t, reconcile.Result{}, result)
 	assert.Zero(t, len(reconciler.resourceWatcher.GetWatchedResources()))
+	assert.True(t, apiErrors.IsNotFound(omClient.Get(ctx, opsManager.ObjectKey(), &omv1.MongoDBOpsManager{})))
 
 	// assert STS objects in member cluster
 	for clusterIdx, clusterSpecItem := range opsManager.Spec.AppDB.ClusterSpecList {

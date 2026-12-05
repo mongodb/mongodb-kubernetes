@@ -7,12 +7,14 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/ghodss/yaml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -38,6 +40,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
 	mdbcv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1" //nolint:depguard
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
+	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/mongot"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/constants"
@@ -227,14 +230,17 @@ func TestOperatorClusterNotInSearchSpec(t *testing.T) {
 	}
 }
 
-func TestMongoDBSearchOnDelete_SweepsOwnedResourcesAndDependentWatches(t *testing.T) {
+func TestMongoDBSearchDeletion_SweepsOwnedResourcesAndDependentWatches(t *testing.T) {
 	ctx := context.Background()
-	searchKey := types.NamespacedName{Name: "missing-search", Namespace: mock.TestNamespace}
-	// A single named member cluster in spec.clusters: OnDelete sweeps every
-	// member client by owner labels regardless of the spec's shape.
+	searchKey := types.NamespacedName{Name: "deleted-search", Namespace: mock.TestNamespace}
+	// A single named member cluster in spec.clusters: deletion sweeps every
+	// registered member client by owner labels regardless of the spec's shape.
 	deletedSearch := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: searchKey.Name, Namespace: searchKey.Namespace, UID: "deleted-search-uid"},
-		Spec:       searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{Name: "member-a"}}},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: searchKey.Name, Namespace: searchKey.Namespace, UID: "deleted-search-uid",
+			Finalizers: []string{util.SearchFinalizer, "example.com/unrelated"},
+		},
+		Spec: searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{Name: "member-a"}}},
 	}
 	ownerLabels := khandler.SearchOwnershipLabels(deletedSearch, "", "")
 	foreignLabels := maps.Clone(ownerLabels)
@@ -260,6 +266,12 @@ func TestMongoDBSearchOnDelete_SweepsOwnedResourcesAndDependentWatches(t *testin
 			Build()
 	}
 	failStsSweep := interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*appsv1.StatefulSet); ok {
+				return deleteErr
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
 		DeleteAllOf: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteAllOfOption) error {
 			if _, ok := obj.(*appsv1.StatefulSet); ok {
 				return deleteErr
@@ -267,54 +279,713 @@ func TestMongoDBSearchOnDelete_SweepsOwnedResourcesAndDependentWatches(t *testin
 			return c.DeleteAllOf(ctx, obj, opts...)
 		},
 	}
-	fixtureA, fixtureB, centralFixture := newFixture("member-a"), newFixture("member-b"), newFixture("central")
-	memberA := newClusterClient(fixtureA, failStsSweep)
-	memberB := newClusterClient(fixtureB, interceptor.Funcs{})
-	centralClient := newClusterClient(centralFixture, interceptor.Funcs{})
-	reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{"member-a": memberA, "member-b": memberB}, "")
-	otherSearchKey := types.NamespacedName{Name: "other-search", Namespace: mock.TestNamespace}
-	sharedSecret := types.NamespacedName{Name: "shared-secret", Namespace: mock.TestNamespace}
-	reconciler.watch.AddWatchedResourceIfNotAdded(sharedSecret.Name, sharedSecret.Namespace, watch.Secret, searchKey)
-	reconciler.watch.AddWatchedResourceIfNotAdded(sharedSecret.Name, sharedSecret.Namespace, watch.Secret, otherSearchKey)
-	reconciler.watch.AddWatchedResourceIfNotAdded("owned-config", mock.TestNamespace, watch.ConfigMap, searchKey)
-	logs := observeControllerLogs(t)
-
-	require.NoError(t, reconciler.OnDelete(ctx, deletedSearch, zap.S()),
-		"member-cluster sweep failures are warnings, not OnDelete errors")
-
-	// Dependent watches for the deleted CR are dropped; other CRs' watches survive.
-	for watchedObj, dependents := range reconciler.watch.GetWatchedResources() {
-		assert.NotContains(t, dependents, searchKey, "deleted search must be removed from watcher key %s", watchedObj)
+	request := reconcile.Request{NamespacedName: searchKey}
+	newCentral := func() client.Client {
+		return mock.NewEmptyFakeClientBuilder().
+			WithStatusSubresource(&searchv1.MongoDBSearch{}).
+			WithObjects(deletedSearch.DeepCopy()).
+			Build()
 	}
-	assert.Contains(t, reconciler.watch.GetWatchedResources()[watch.Object{ResourceType: watch.Secret, Resource: sharedSecret}], otherSearchKey)
 
-	assert.Positive(t, logs.FilterMessageSnippet(deleteErr.Error()).Len(), "expected a warning mentioning the injected sweep failure")
-	// The failed StatefulSet sweep on member-a blocks neither the other kinds nor member-b.
-	require.NoError(t, memberA.Get(ctx, client.ObjectKeyFromObject(fixtureA.ownedSts), &appsv1.StatefulSet{}))
-	assert.True(t, apiErrors.IsNotFound(memberA.Get(ctx, client.ObjectKeyFromObject(fixtureA.ownedDep), &appsv1.Deployment{})))
-	assert.True(t, apiErrors.IsNotFound(memberB.Get(ctx, client.ObjectKeyFromObject(fixtureB.ownedSts), &appsv1.StatefulSet{})))
-	assert.True(t, apiErrors.IsNotFound(memberB.Get(ctx, client.ObjectKeyFromObject(fixtureB.ownedDep), &appsv1.Deployment{})))
-	for _, member := range []struct {
-		name    string
-		client  client.Client
-		fixture clusterFixture
-	}{
-		{name: "member-a", client: memberA, fixture: fixtureA},
-		{name: "member-b", client: memberB, fixture: fixtureB},
-	} {
-		require.NoError(t, member.client.Get(ctx, client.ObjectKeyFromObject(member.fixture.foreign), &corev1.Service{}),
-			"[%s] another Search's resources are never selected", member.name)
-	}
-	// Central-cluster resources carry controller owner references and are left
-	// to native garbage collection — the sweep never touches the central cluster.
-	require.NoError(t, centralClient.Get(ctx, client.ObjectKeyFromObject(centralFixture.ownedSts), &appsv1.StatefulSet{}))
-	require.NoError(t, centralClient.Get(ctx, client.ObjectKeyFromObject(centralFixture.ownedDep), &appsv1.Deployment{}))
+	t.Run("successful deletion sweeps members and drops watches", func(t *testing.T) {
+		fixtureA, fixtureB, centralFixture := newFixture("member-a"), newFixture("member-b"), newFixture("central")
+		memberA := newClusterClient(fixtureA, interceptor.Funcs{})
+		memberB := newClusterClient(fixtureB, interceptor.Funcs{})
+		centralWithFixture := mock.NewEmptyFakeClientBuilder().
+			WithStatusSubresource(&searchv1.MongoDBSearch{}).
+			WithObjects(deletedSearch.DeepCopy(), centralFixture.ownedSts, centralFixture.ownedDep, centralFixture.foreign).
+			Build()
+		reconciler := newMongoDBSearchReconciler(centralWithFixture, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{"member-a": memberA, "member-b": memberB}, "")
+		otherSearchKey := types.NamespacedName{Name: "other-search", Namespace: mock.TestNamespace}
+		sharedSecret := types.NamespacedName{Name: "shared-secret", Namespace: mock.TestNamespace}
+		require.NoError(t, centralWithFixture.Get(ctx, searchKey, &searchv1.MongoDBSearch{}))
+		reconciler.watch.AddWatchedResourceIfNotAdded(sharedSecret.Name, sharedSecret.Namespace, watch.Secret, searchKey)
+		reconciler.watch.AddWatchedResourceIfNotAdded(sharedSecret.Name, sharedSecret.Namespace, watch.Secret, otherSearchKey)
+		reconciler.watch.AddWatchedResourceIfNotAdded("owned-config", mock.TestNamespace, watch.ConfigMap, searchKey)
+
+		require.NoError(t, centralWithFixture.Delete(ctx, deletedSearch.DeepCopy()))
+		res, err := reconciler.Reconcile(ctx, request)
+		require.NoError(t, err)
+		assert.Equal(t, reconcile.Result{}, res)
+
+		for _, member := range []struct {
+			name    string
+			client  client.Client
+			fixture clusterFixture
+		}{
+			{name: "member-a", client: memberA, fixture: fixtureA},
+			{name: "member-b", client: memberB, fixture: fixtureB},
+		} {
+			assert.True(t, apiErrors.IsNotFound(member.client.Get(ctx, client.ObjectKeyFromObject(member.fixture.ownedSts), &appsv1.StatefulSet{})),
+				"[%s] owned StatefulSet must be swept", member.name)
+			assert.True(t, apiErrors.IsNotFound(member.client.Get(ctx, client.ObjectKeyFromObject(member.fixture.ownedDep), &appsv1.Deployment{})),
+				"[%s] owned Deployment must be swept", member.name)
+			require.NoError(t, member.client.Get(ctx, client.ObjectKeyFromObject(member.fixture.foreign), &corev1.Service{}),
+				"[%s] another Search's resources are never selected", member.name)
+		}
+		// Central-cluster resources carry controller owner references and are left
+		// to native garbage collection — the sweep never touches the central cluster.
+		require.NoError(t, centralWithFixture.Get(ctx, client.ObjectKeyFromObject(centralFixture.ownedSts), &appsv1.StatefulSet{}))
+		require.NoError(t, centralWithFixture.Get(ctx, client.ObjectKeyFromObject(centralFixture.ownedDep), &appsv1.Deployment{}))
+
+		// Dependent watches for this CR are dropped only after finalization; other
+		// CRs' watches survive.
+		for watchedObj, dependents := range reconciler.watch.GetWatchedResources() {
+			assert.NotContains(t, dependents, searchKey, "deleted search must be removed from watcher key %s", watchedObj)
+		}
+		assert.Contains(t, reconciler.watch.GetWatchedResources()[watch.Object{ResourceType: watch.Secret, Resource: sharedSecret}], otherSearchKey)
+
+		updated := &searchv1.MongoDBSearch{}
+		require.NoError(t, centralWithFixture.Get(ctx, searchKey, updated))
+		assert.Contains(t, updated.Finalizers, "example.com/unrelated", "unrelated finalizers survive")
+		assert.NotContains(t, updated.Finalizers, util.SearchFinalizer)
+	})
+
+	t.Run("sweep failure retains finalizer and watches, then restart completes", func(t *testing.T) {
+		fixtureA, fixtureB := newFixture("member-a"), newFixture("member-b")
+		memberA := newClusterClient(fixtureA, failStsSweep)
+		memberB := newClusterClient(fixtureB, interceptor.Funcs{})
+		centralClient := newCentral()
+		reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{"member-a": memberA, "member-b": memberB}, "")
+		searchWatch := watch.Object{ResourceType: watch.ConfigMap, Resource: types.NamespacedName{Name: "owned-config", Namespace: mock.TestNamespace}}
+		reconciler.watch.AddWatchedResourceIfNotAdded(searchWatch.Resource.Name, searchWatch.Resource.Namespace, watch.ConfigMap, searchKey)
+		require.NoError(t, centralClient.Delete(ctx, deletedSearch.DeepCopy()))
+
+		_, err := reconciler.Reconcile(ctx, request)
+		require.Error(t, err, "a failed member sweep must retain the finalizer by returning its error")
+		assert.Contains(t, reconciler.watch.GetWatchedResources()[searchWatch], searchKey, "dependent watches survive an incomplete sweep")
+		// The failed StatefulSet sweep on member-a blocks neither that client's
+		// Deployment sweep nor member-b.
+		require.NoError(t, memberA.Get(ctx, client.ObjectKeyFromObject(fixtureA.ownedSts), &appsv1.StatefulSet{}))
+		assert.True(t, apiErrors.IsNotFound(memberA.Get(ctx, client.ObjectKeyFromObject(fixtureA.ownedDep), &appsv1.Deployment{})))
+		assert.True(t, apiErrors.IsNotFound(memberB.Get(ctx, client.ObjectKeyFromObject(fixtureB.ownedSts), &appsv1.StatefulSet{})))
+		pendingSearch := &searchv1.MongoDBSearch{}
+		require.NoError(t, centralClient.Get(ctx, searchKey, pendingSearch))
+		assert.Contains(t, pendingSearch.Finalizers, util.SearchFinalizer)
+
+		// Simulate an operator restart with a healthy member-a client.
+		restartedA := newClusterClient(fixtureA, interceptor.Funcs{})
+		reconciler.memberClusterClientsMap["member-a"] = kubernetesClient.NewClient(restartedA)
+		_, err = reconciler.Reconcile(ctx, request)
+		require.NoError(t, err)
+		assert.True(t, apiErrors.IsNotFound(restartedA.Get(ctx, client.ObjectKeyFromObject(fixtureA.ownedSts), &appsv1.StatefulSet{})))
+		updated := &searchv1.MongoDBSearch{}
+		require.NoError(t, centralClient.Get(ctx, searchKey, updated))
+		assert.NotContains(t, updated.Finalizers, util.SearchFinalizer)
+	})
 }
 
 // One wiring proof for the label-routed Deployment watches on each watch list:
 // a create event on a labeled member object enqueues the owning CR, and a
 // label-removal update still passes the predicate (the reconcile sweep is what
 // restores or finishes off the orphaned resource).
+func TestMongoDBSearchReconcile_LifecycleFinalizerGates(t *testing.T) {
+	ctx := context.Background()
+	request := func(search *searchv1.MongoDBSearch) reconcile.Request {
+		return reconcile.Request{NamespacedName: search.NamespacedName()}
+	}
+
+	t.Run("live CR gets the finalizer before pause and keeps the unlocalized spec", func(t *testing.T) {
+		search := newOperatorPerClusterMongoDBSearch("mdb-search", mock.TestNamespace)
+		search.Annotations = map[string]string{util.DisableReconciliationAnnotation: "true"}
+		search.Finalizers = []string{"example.com/unrelated"}
+		reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-a", search)
+
+		res, err := reconciler.Reconcile(ctx, request(search))
+		require.NoError(t, err)
+		assert.Equal(t, reconcile.Result{}, res)
+
+		updated := &searchv1.MongoDBSearch{}
+		require.NoError(t, c.Get(ctx, search.NamespacedName(), updated))
+		assert.Contains(t, updated.Finalizers, util.SearchFinalizer)
+		assert.Contains(t, updated.Finalizers, "example.com/unrelated")
+		assert.Equal(t, search.Spec.Clusters, updated.Spec.Clusters,
+			"the finalizer metadata write must not persist a localized spec.clusters")
+		assert.True(t, apiErrors.IsNotFound(c.Get(ctx, search.StatefulSetNamespacedNameForCluster(0), &appsv1.StatefulSet{})),
+			"pause still prevents provisioning")
+	})
+
+	t.Run("paused deletion skips cleanup and releases the finalizer", func(t *testing.T) {
+		// Like the other removal finalizers, pausing is the documented way to finish a deletion whose
+		// cleanup cannot succeed; keeping the finalizer would hold the resource forever.
+		search := newMongoDBSearch("mdb-search", mock.TestNamespace, "source")
+		search.Finalizers = []string{util.SearchFinalizer, "example.com/unrelated"}
+		search.Annotations = map[string]string{util.DisableReconciliationAnnotation: "true"}
+		member := mock.NewEmptyFakeClientBuilder().Build()
+		sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			Name: "owned", Namespace: search.Namespace, Labels: khandler.SearchOwnershipLabels(search, "", ""),
+		}}
+		require.NoError(t, member.Create(ctx, sts))
+		reconciler, c := newSearchReconcilerWithMembers(t, nil, map[string]client.Client{"member-a": member}, "", search)
+		require.NoError(t, c.Delete(ctx, search))
+
+		res, err := reconciler.Reconcile(ctx, request(search))
+		require.NoError(t, err)
+		assert.Equal(t, reconcile.Result{}, res)
+
+		require.NoError(t, member.Get(ctx, client.ObjectKeyFromObject(sts), &appsv1.StatefulSet{}),
+			"pause must stop before member cleanup")
+		updated := &searchv1.MongoDBSearch{}
+		require.NoError(t, c.Get(ctx, search.NamespacedName(), updated))
+		assert.Equal(t, []string{"example.com/unrelated"}, updated.Finalizers)
+		assert.Equal(t, status.Phase(""), updated.Status.Phase, "pause must not write status")
+	})
+
+	t.Run("deletion bypasses missing source and invalid spec", func(t *testing.T) {
+		search := newMongoDBSearch("mdb-search", mock.TestNamespace, "missing-source")
+		search.Spec.Source = nil // invalid spec
+		search.Spec.Clusters = nil
+		search.Finalizers = []string{util.SearchFinalizer, "example.com/unrelated"}
+		member := mock.NewEmptyFakeClientBuilder().Build()
+		ownerLabels := khandler.SearchOwnershipLabels(search, "", "")
+		sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "owned-sts", Namespace: search.Namespace, Labels: maps.Clone(ownerLabels)}}
+		dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "owned-dep", Namespace: search.Namespace, Labels: maps.Clone(ownerLabels)}}
+		require.NoError(t, member.Create(ctx, sts))
+		require.NoError(t, member.Create(ctx, dep))
+		reconciler, c := newSearchReconcilerWithMembers(t, nil, map[string]client.Client{"member-a": member}, "", search)
+		require.NoError(t, c.Delete(ctx, search))
+
+		res, err := reconciler.Reconcile(ctx, request(search))
+		require.NoError(t, err)
+		assert.Equal(t, reconcile.Result{}, res)
+		assert.True(t, apiErrors.IsNotFound(member.Get(ctx, client.ObjectKeyFromObject(sts), &appsv1.StatefulSet{})))
+		assert.True(t, apiErrors.IsNotFound(member.Get(ctx, client.ObjectKeyFromObject(dep), &appsv1.Deployment{})))
+
+		updated := &searchv1.MongoDBSearch{}
+		require.NoError(t, c.Get(ctx, search.NamespacedName(), updated))
+		assert.Equal(t, []string{"example.com/unrelated"}, updated.Finalizers)
+		assert.Nil(t, updated.Spec.Source, "deletion must not mutate the spec")
+		assert.Equal(t, status.Phase(""), updated.Status.Phase, "deletion must not write status")
+	})
+
+	t.Run("deletion waits explicitly for the metrics finalizer", func(t *testing.T) {
+		search := newMongoDBSearch("mdb-search", mock.TestNamespace, "source")
+		search.Finalizers = []string{util.SearchFinalizer, util.SearchMetricsForwarderFinalizer}
+		member := mock.NewEmptyFakeClientBuilder().Build()
+		sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			Name: "owned", Namespace: search.Namespace, Labels: khandler.SearchOwnershipLabels(search, "", ""),
+		}}
+		require.NoError(t, member.Create(ctx, sts))
+		reconciler, c := newSearchReconcilerWithMembers(t, nil, map[string]client.Client{"member-a": member}, "", search)
+		require.NoError(t, c.Delete(ctx, search))
+
+		res, err := reconciler.Reconcile(ctx, request(search))
+		require.NoError(t, err)
+		assert.Equal(t, 10*time.Second, res.RequeueAfter, "main must wait for metrics cleanup")
+		require.NoError(t, member.Get(ctx, client.ObjectKeyFromObject(sts), &appsv1.StatefulSet{}),
+			"no member cleanup may run while metrics still owns cleanup")
+
+		// Once metrics releases its finalizer, the next pass sweeps and finalizes.
+		current := &searchv1.MongoDBSearch{}
+		require.NoError(t, c.Get(ctx, search.NamespacedName(), current))
+		current.Finalizers = []string{util.SearchFinalizer}
+		require.NoError(t, c.Update(ctx, current))
+		_, err = reconciler.Reconcile(ctx, request(search))
+		require.NoError(t, err)
+		assert.True(t, apiErrors.IsNotFound(member.Get(ctx, client.ObjectKeyFromObject(sts), &appsv1.StatefulSet{})))
+		assert.True(t, apiErrors.IsNotFound(c.Get(ctx, search.NamespacedName(), &searchv1.MongoDBSearch{})),
+			"with no other finalizers the object is released after the sweep")
+	})
+
+	t.Run("finalizer metadata conflict retries without provisioning", func(t *testing.T) {
+		search := newMongoDBSearch("mdb-search", mock.TestNamespace, "source")
+		fakeWithWatch := mock.NewEmptyFakeClientBuilder().
+			WithStatusSubresource(&searchv1.MongoDBSearch{}).
+			WithObjects(search).
+			Build()
+		conflict := apiErrors.NewConflict(schema.GroupResource{Group: "mongodb.com", Resource: "mongodbsearches"}, search.Name, fmt.Errorf("injected conflict"))
+		intercepted := kubernetesClient.NewClient(interceptor.NewClient(fakeWithWatch, interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, ok := obj.(*searchv1.MongoDBSearch); ok {
+					return conflict
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		}))
+		reconciler := newMongoDBSearchReconciler(intercepted, searchcontroller.OperatorSearchConfig{}, nil, "")
+
+		_, err := reconciler.Reconcile(ctx, request(search))
+		require.Error(t, err)
+		assert.True(t, apiErrors.IsConflict(err), "metadata persistence errors must surface as retries, got %v", err)
+		updated := &searchv1.MongoDBSearch{}
+		require.NoError(t, fakeWithWatch.Get(ctx, search.NamespacedName(), updated))
+		assert.Empty(t, updated.Finalizers)
+	})
+}
+
+func TestMongoDBSearchDeletion_RequiresOnlyApplicableMemberClients(t *testing.T) {
+	ctx := context.Background()
+	newSearch := func() *searchv1.MongoDBSearch {
+		return &searchv1.MongoDBSearch{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "mdb-search", Namespace: mock.TestNamespace, UID: "search-uid",
+				Finalizers: []string{util.SearchFinalizer},
+			},
+			Spec: searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{Name: "member-a"}, {Name: "member-b"}}},
+		}
+	}
+	newMember := func(search *searchv1.MongoDBSearch, name string) client.Client {
+		return mock.NewEmptyFakeClientBuilder().WithObjects(
+			&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name + "-sts", Namespace: search.Namespace, Labels: khandler.SearchOwnershipLabels(search, "", "")}},
+			&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name + "-dep", Namespace: search.Namespace, Labels: khandler.SearchOwnershipLabels(search, "", "")}},
+		).Build()
+	}
+
+	t.Run("hub mode retains the finalizer for a missing required client and still sweeps reachable ones", func(t *testing.T) {
+		search := newSearch()
+		central := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
+		memberA := newMember(search, "member-a")
+		reconciler := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{"member-a": memberA}, "")
+		require.NoError(t, central.Delete(ctx, search))
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "member-b")
+		assert.True(t, apiErrors.IsNotFound(memberA.Get(ctx, client.ObjectKey{Namespace: search.Namespace, Name: "member-a-sts"}, &appsv1.StatefulSet{})),
+			"reachable cleanup must run despite the missing client")
+		updated := &searchv1.MongoDBSearch{}
+		require.NoError(t, central.Get(ctx, search.NamespacedName(), updated))
+		assert.Contains(t, updated.Finalizers, util.SearchFinalizer)
+
+		memberB := newMember(search, "member-b")
+		reconciler.memberClusterClientsMap["member-b"] = kubernetesClient.NewClient(memberB)
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+		require.NoError(t, err)
+		assert.True(t, apiErrors.IsNotFound(memberB.Get(ctx, client.ObjectKey{Namespace: search.Namespace, Name: "member-b-sts"}, &appsv1.StatefulSet{})))
+		assert.True(t, apiErrors.IsNotFound(central.Get(ctx, search.NamespacedName(), &searchv1.MongoDBSearch{})))
+	})
+
+	t.Run("named central-as-member sweeps owner-reference-free workloads while preserving central bookkeeping", func(t *testing.T) {
+		search := newSearch()
+		search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "member-a"}, {Name: "hub"}}
+		search.Finalizers = []string{util.SearchFinalizer, "example.com/unrelated"}
+		ownerRefs := []metav1.OwnerReference{{
+			APIVersion: "mongodb.com/v1", Kind: "MongoDBSearch", Name: search.Name, UID: search.UID,
+		}}
+		stateCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: searchcontroller.SearchStateCMName(search), Namespace: search.Namespace,
+			Labels: khandler.SearchOwnershipLabels(search, "", ""), OwnerReferences: ownerRefs,
+		}}
+		metricsStateCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: search.Name + "-metrics-forwarder-state", Namespace: search.Namespace,
+			Labels: metricsForwarderLabels(search), OwnerReferences: ownerRefs,
+		}}
+		sourceStateCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: search.Name + "-state", Namespace: search.Namespace,
+			Labels: khandler.SearchOwnershipLabels(search, "", ""), OwnerReferences: ownerRefs,
+		}}
+		credential := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name: search.X509OperatorManagedSecret().Name, Namespace: search.Namespace,
+			Labels: khandler.SearchOwnershipLabels(search, "", searchMongotComponent), OwnerReferences: ownerRefs,
+		}}
+		// Named hub-mode resources are provisioned through a member client and
+		// carry no Search owner reference, even when that client addresses the
+		// central API. Native GC cannot collect them.
+		hubSts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			Name: "hub-sts", Namespace: search.Namespace, Labels: khandler.SearchOwnershipLabels(search, "", ""),
+		}}
+		hubEnvoy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Name: "hub-envoy", Namespace: search.Namespace, Labels: envoyLabelsForCluster(search, 0),
+		}}
+		central := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).
+			WithObjects(search, stateCM, metricsStateCM, sourceStateCM, credential, hubSts, hubEnvoy).Build()
+		memberA := newMember(search, "member-a")
+		memberAWithWatch, ok := memberA.(client.WithWatch)
+		require.True(t, ok)
+		memberA = interceptor.NewClient(memberAWithWatch, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*appsv1.StatefulSet); ok {
+					return fmt.Errorf("injected member sweep failure")
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+			DeleteAllOf: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteAllOfOption) error {
+				return fmt.Errorf("injected member sweep failure")
+			},
+		})
+		reconciler := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{
+			"member-a": memberA,
+			"hub":      central,
+		}, "")
+		require.NoError(t, central.Delete(ctx, search))
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+		require.Error(t, err, "the failed member sweep keeps the retry pending")
+		// Central bookkeeping is protected across the retry...
+		for _, obj := range []client.Object{stateCM, metricsStateCM, sourceStateCM, credential} {
+			require.NoError(t, central.Get(ctx, client.ObjectKeyFromObject(obj), obj),
+				"central bookkeeping must survive a partial sweep")
+		}
+		// ...while the named central-as-member workloads were still swept,
+		// despite sharing the central API with the bookkeeping objects.
+		assert.True(t, apiErrors.IsNotFound(central.Get(ctx, client.ObjectKeyFromObject(hubSts), &appsv1.StatefulSet{})))
+		assert.True(t, apiErrors.IsNotFound(central.Get(ctx, client.ObjectKeyFromObject(hubEnvoy), &appsv1.Deployment{})))
+		assert.Contains(t, getMongoDBSearch(t, central, search.Namespace, search.Name).Finalizers, util.SearchFinalizer)
+
+		reconciler.memberClusterClientsMap["member-a"] = kubernetesClient.NewClient(newMember(search, "member-a"))
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+		require.NoError(t, err)
+		for _, obj := range []client.Object{stateCM, metricsStateCM, sourceStateCM, credential} {
+			require.NoError(t, central.Get(ctx, client.ObjectKeyFromObject(obj), obj),
+				"central bookkeeping must survive finalizer release for owner-reference GC")
+		}
+		updated := &searchv1.MongoDBSearch{}
+		require.NoError(t, central.Get(ctx, search.NamespacedName(), updated))
+		assert.Equal(t, []string{"example.com/unrelated"}, updated.Finalizers)
+	})
+
+	t.Run("a cosmetic owner reference without a local CR does not prove locality", func(t *testing.T) {
+		search := newSearch()
+		search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "member-a"}}
+		remoteSts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			Name: "remote-sts", Namespace: search.Namespace,
+			Labels: khandler.SearchOwnershipLabels(search, "", ""),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "mongodb.com/v1", Kind: "MongoDBSearch", Name: search.Name, UID: search.UID,
+			}},
+		}}
+		// The member cannot read the MongoDBSearch CR (for example its CRD is not installed), so the
+		// matching reference was written cosmetically and native GC will never remove the object.
+		member := mock.NewEmptyFakeClientBuilder().WithObjects(remoteSts).Build()
+		central := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
+		reconciler := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{"member-a": member}, "")
+		require.NoError(t, central.Delete(ctx, search))
+
+		result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+		require.NoError(t, err)
+		assert.Equal(t, reconcile.Result{}, result)
+		assert.True(t, apiErrors.IsNotFound(member.Get(ctx, client.ObjectKeyFromObject(remoteSts), &appsv1.StatefulSet{})),
+			"a labelled remote object with only a cosmetic owner reference must be swept")
+	})
+
+	t.Run("operator-per-cluster local deletion needs no sibling clients and waits for local GC", func(t *testing.T) {
+		search := newSearch()
+		search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "cluster-a"}}
+		stateCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: searchcontroller.SearchStateCMName(search), Namespace: search.Namespace, Labels: khandler.SearchOwnershipLabels(search, "", ""),
+		}}
+		localSts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			Name: "local-sts", Namespace: search.Namespace, Labels: khandler.SearchOwnershipLabels(search, "", ""),
+		}}
+		central := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).
+			WithObjects(search, stateCM, localSts).Build()
+		reconciler := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, nil, "cluster-b")
+		require.NoError(t, central.Delete(ctx, search))
+
+		res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+		require.NoError(t, err, "empty member map must not demand sibling clients in operator-per-cluster mode")
+		assert.Equal(t, reconcile.Result{}, res)
+		assert.True(t, apiErrors.IsNotFound(central.Get(ctx, search.NamespacedName(), &searchv1.MongoDBSearch{})))
+		require.NoError(t, central.Get(ctx, client.ObjectKeyFromObject(localSts), &appsv1.StatefulSet{}),
+			"local resources are left to owner-reference GC, not awaited by the finalizer")
+		require.NoError(t, central.Get(ctx, client.ObjectKeyFromObject(stateCM), &corev1.ConfigMap{}))
+	})
+}
+
+func TestMongoDBSearchDeletion_RequiresHistoricalMetricsClusterClients(t *testing.T) {
+	ctx := context.Background()
+	newSearch := func() *searchv1.MongoDBSearch {
+		return &searchv1.MongoDBSearch{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "mdb-search", Namespace: mock.TestNamespace, UID: "search-uid",
+				Finalizers: []string{util.SearchFinalizer},
+			},
+			Spec: searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{Name: "member-a"}}},
+		}
+	}
+	topologyState := func(search *searchv1.MongoDBSearch, state string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: metricsForwarderStateConfigMapName(search), Namespace: search.Namespace,
+			Labels: metricsForwarderLabels(search),
+		}, Data: map[string]string{"state": state}}
+	}
+	memberSts := func(search *searchv1.MongoDBSearch, name string) *appsv1.StatefulSet {
+		return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: search.Namespace, Labels: khandler.SearchOwnershipLabels(search, "", "")}}
+	}
+
+	t.Run("a removed cluster recorded in the persisted topology still needs its client", func(t *testing.T) {
+		search := newSearch()
+		central := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).
+			WithObjects(search, topologyState(search, `{"clusters":{"member-a":{"clusterIndex":0},"member-b":{"clusterIndex":1}}`)).Build()
+		memberA := mock.NewEmptyFakeClientBuilder().WithObjects(memberSts(search, "member-a-sts")).Build()
+		reconciler := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{"member-a": memberA}, "")
+		require.NoError(t, central.Delete(ctx, search))
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+		require.ErrorContains(t, err, "member-b")
+		require.Contains(t, getMongoDBSearch(t, central, search.Namespace, search.Name).Finalizers, util.SearchFinalizer)
+	})
+
+	t.Run("malformed required topology is not successful cleanup", func(t *testing.T) {
+		search := newSearch()
+		central := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).
+			WithObjects(search, topologyState(search, "{not-json")).Build()
+		memberA := mock.NewEmptyFakeClientBuilder().WithObjects(memberSts(search, "member-a-sts")).Build()
+		reconciler := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{"member-a": memberA}, "")
+		require.NoError(t, central.Delete(ctx, search))
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+		require.ErrorContains(t, err, "persisted metrics topology")
+		require.Contains(t, getMongoDBSearch(t, central, search.Namespace, search.Name).Finalizers, util.SearchFinalizer)
+	})
+}
+
+// cancellationCheckingClient makes a fake client fail when it is used with an
+// already-finished context: fake clients otherwise ignore cancellation, which
+// would hide cleanup that only ran after the reconciliation deadline expired.
+func cancellationCheckingClient(base client.WithWatch) client.Client {
+	checkContext := func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("test client called with a finished context: %w", err)
+		}
+		return nil
+	}
+	return interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := checkContext(ctx); err != nil {
+				return err
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if err := checkContext(ctx); err != nil {
+				return err
+			}
+			return c.List(ctx, list, opts...)
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if err := checkContext(ctx); err != nil {
+				return err
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+}
+
+func TestMongoDBSearchDeletion_UnresolvedLocalityRetainsFinalizer(t *testing.T) {
+	ctx := context.Background()
+	search := &searchv1.MongoDBSearch{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "mdb-search", Namespace: mock.TestNamespace, UID: "search-uid",
+			Finalizers: []string{util.SearchFinalizer},
+		},
+		Spec: searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{Name: "forbidden"}, {Name: "cache-sync"}, {Name: "healthy"}}},
+	}
+	ownerRefs := []metav1.OwnerReference{{
+		APIVersion: "mongodb.com/v1", Kind: "MongoDBSearch", Name: search.Name, UID: search.UID,
+	}}
+	localWorkload := func(name string) *appsv1.StatefulSet {
+		return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: search.Namespace,
+			Labels:          khandler.SearchOwnershipLabels(search, "", ""),
+			OwnerReferences: ownerRefs,
+		}}
+	}
+	central := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
+
+	// The member has the CRD but not read RBAC for it.
+	forbiddenSts := localWorkload("forbidden-sts")
+	forbiddenErr := apiErrors.NewForbidden(schema.GroupResource{Group: "mongodb.com", Resource: "mongodbsearch"}, search.Name, fmt.Errorf("injected missing member RBAC"))
+	forbidden := kubernetesClient.NewClient(interceptor.NewClient(
+		mock.NewEmptyFakeClientBuilder().WithObjects(forbiddenSts).Build(),
+		interceptor.Funcs{Get: func(gctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*searchv1.MongoDBSearch); ok {
+				return forbiddenErr
+			}
+			return c.Get(gctx, key, obj, opts...)
+		}},
+	))
+
+	// The member cache cannot sync the GVK and reports it instead of blocking forever.
+	cacheSyncSts := localWorkload("cache-sync-sts")
+	cacheSyncErr := fmt.Errorf("timed out waiting for cache to sync")
+	cacheSync := kubernetesClient.NewClient(interceptor.NewClient(
+		mock.NewEmptyFakeClientBuilder().WithObjects(cacheSyncSts).Build(),
+		interceptor.Funcs{Get: func(gctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*searchv1.MongoDBSearch); ok {
+				return cacheSyncErr
+			}
+			return c.Get(gctx, key, obj, opts...)
+		}},
+	))
+
+	// A member without the CR resolves cleanly to non-local and is still swept. Its
+	// client rejects a finished context so this progress cannot depend on the parent
+	// expiring while the blocked member is probed.
+	healthySts := localWorkload("healthy-sts")
+	healthy := cancellationCheckingClient(mock.NewEmptyFakeClientBuilder().WithObjects(healthySts).Build())
+
+	reconciler := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{
+		"forbidden": forbidden, "cache-sync": cacheSync, "healthy": healthy,
+	}, "")
+	require.NoError(t, central.Delete(ctx, search))
+
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+
+	require.Error(t, err, "an unresolved locality probe must fail the cleanup so it retries")
+	assert.ErrorContains(t, err, `"forbidden"`)
+	assert.ErrorContains(t, err, `"cache-sync"`)
+	assert.Contains(t, getMongoDBSearch(t, central, search.Namespace, search.Name).Finalizers, util.SearchFinalizer,
+		"an unresolved locality probe must keep the finalizer")
+
+	require.NoError(t, forbidden.Get(ctx, client.ObjectKeyFromObject(forbiddenSts), &appsv1.StatefulSet{}),
+		"a forbidden read must not be treated as proof that the CR is remote")
+	require.NoError(t, cacheSync.Get(ctx, client.ObjectKeyFromObject(cacheSyncSts), &appsv1.StatefulSet{}),
+		"a cache sync failure must not be treated as proof that the CR is remote")
+	assert.True(t, apiErrors.IsNotFound(healthy.Get(ctx, client.ObjectKeyFromObject(healthySts), &appsv1.StatefulSet{})),
+		"resolved non-local members still progress on the live parent context")
+}
+
+func TestMongoDBSearchDeletion_BlockedLocalityProbeReturns(t *testing.T) {
+	ctx := context.Background()
+	search := &searchv1.MongoDBSearch{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "mdb-search", Namespace: mock.TestNamespace, UID: "search-uid",
+			Finalizers: []string{util.SearchFinalizer},
+		},
+		Spec: searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{Name: "blocked"}}},
+	}
+	blockedSts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		Name: "blocked-sts", Namespace: search.Namespace,
+		Labels: khandler.SearchOwnershipLabels(search, "", ""),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: "mongodb.com/v1", Kind: "MongoDBSearch", Name: search.Name, UID: search.UID,
+		}},
+	}}
+	central := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
+
+	// The member has the Search CRD installed but its cache can never sync the GVK:
+	// the cached Get waits for the context instead of returning.
+	blocked := kubernetesClient.NewClient(interceptor.NewClient(
+		mock.NewEmptyFakeClientBuilder().WithObjects(blockedSts).Build(),
+		interceptor.Funcs{Get: func(gctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*searchv1.MongoDBSearch); ok {
+				<-gctx.Done()
+				return gctx.Err()
+			}
+			return c.Get(gctx, key, obj, opts...)
+		}},
+	))
+
+	reconciler := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{"blocked": blocked}, "")
+	require.NoError(t, central.Delete(ctx, search))
+
+	// The shorter caller deadline stands in for the five-second production bound so
+	// the test is fast while still proving the blocking read returns.
+	probeCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := reconciler.Reconcile(probeCtx, reconcile.Request{NamespacedName: search.NamespacedName()})
+	elapsed := time.Since(start)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded, "a timed out probe must fail the cleanup so it retries")
+	assert.Less(t, elapsed, 5*time.Second, "a blocking locality probe must not hang the reconcile")
+	assert.ErrorContains(t, err, `"blocked"`)
+	assert.Contains(t, getMongoDBSearch(t, central, search.Namespace, search.Name).Finalizers, util.SearchFinalizer,
+		"an unresolved locality probe must keep the finalizer")
+	require.NoError(t, blocked.Get(ctx, client.ObjectKeyFromObject(blockedSts), &appsv1.StatefulSet{}),
+		"no object may be swept through a client whose locality is unresolved")
+}
+
+func TestMongoDBSearchLocalityProbe(t *testing.T) {
+	newSearch := func(uid types.UID) *searchv1.MongoDBSearch {
+		return &searchv1.MongoDBSearch{ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: mock.TestNamespace, UID: uid}}
+	}
+	probeClient := func(t *testing.T, get func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error) kubernetesClient.Client {
+		t.Helper()
+		return kubernetesClient.NewClient(interceptor.NewClient(mock.NewEmptyFakeClientBuilder().Build(), interceptor.Funcs{Get: get}))
+	}
+
+	t.Run("bounds the cached read when the caller has no deadline", func(t *testing.T) {
+		search := newSearch("central-uid")
+		var probeDeadline time.Time
+		var hasDeadline bool
+		c := probeClient(t, func(gctx context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+			probeDeadline, hasDeadline = gctx.Deadline()
+			existing, ok := obj.(*searchv1.MongoDBSearch)
+			require.True(t, ok)
+			existing.Name, existing.Namespace, existing.UID = key.Name, key.Namespace, "member-uid"
+			return nil
+		})
+
+		local, err := mongoDBSearchIsLocal(context.Background(), c, search)
+		require.NoError(t, err)
+		require.True(t, hasDeadline, "an uncapped cached read could block forever")
+		remaining := time.Until(probeDeadline)
+		assert.Greater(t, remaining, 4*time.Second, "the probe must be bounded by roughly five seconds")
+		assert.LessOrEqual(t, remaining, 5*time.Second, "the probe must not extend past its five-second bound")
+		assert.False(t, local, "a readable CR with a different UID is a different incarnation")
+	})
+
+	t.Run("a readable matching incarnation is local", func(t *testing.T) {
+		search := newSearch("central-uid")
+		c := probeClient(t, func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+			obj.(*searchv1.MongoDBSearch).UID = search.UID
+			return nil
+		})
+
+		local, err := mongoDBSearchIsLocal(context.Background(), c, search)
+		require.NoError(t, err)
+		assert.True(t, local)
+	})
+
+	t.Run("honors a shorter caller deadline", func(t *testing.T) {
+		search := newSearch("central-uid")
+		parent, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		parentDeadline, ok := parent.Deadline()
+		require.True(t, ok)
+		var probeDeadline time.Time
+		c := probeClient(t, func(gctx context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+			probeDeadline, _ = gctx.Deadline()
+			<-gctx.Done()
+			return gctx.Err()
+		})
+
+		start := time.Now()
+		local, err := mongoDBSearchIsLocal(parent, c, search)
+		elapsed := time.Since(start)
+
+		require.ErrorIs(t, err, context.DeadlineExceeded, "a timed out probe is unresolved, not non-local")
+		assert.False(t, local)
+		assert.False(t, probeDeadline.After(parentDeadline), "the probe must not extend a shorter caller deadline")
+		assert.Less(t, elapsed, 2*time.Second, "the probe must not wait for its own bound when the caller deadline is shorter")
+	})
+
+	t.Run("resolves absent objects and GVKs but reports unresolved reads", func(t *testing.T) {
+		search := newSearch("central-uid")
+		notFound := apiErrors.NewNotFound(schema.GroupResource{Group: "mongodb.com", Resource: "mongodbsearch"}, search.Name)
+		noMatch := &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "mongodb.com", Kind: "MongoDBSearch"}}
+		forbidden := apiErrors.NewForbidden(schema.GroupResource{Group: "mongodb.com", Resource: "mongodbsearch"}, search.Name, fmt.Errorf("injected forbidden"))
+		for _, tc := range []struct {
+			name      string
+			getErr    error
+			wantLocal bool
+			wantErr   bool
+		}{
+			{name: "missing object", getErr: notFound},
+			{name: "missing GVK", getErr: noMatch},
+			{name: "forbidden", getErr: forbidden, wantErr: true},
+			{name: "cache sync failure", getErr: fmt.Errorf("timed out waiting for cache to sync"), wantErr: true},
+			{name: "cancelled", getErr: context.Canceled, wantErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := probeClient(t, func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+					return tc.getErr
+				})
+
+				local, err := mongoDBSearchIsLocal(context.Background(), c, search)
+				assert.Equal(t, tc.wantLocal, local)
+				if tc.wantErr {
+					require.ErrorIs(t, err, tc.getErr)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	})
+}
+
 func TestMongoDBSearchDeploymentWatchesRouteLifecycleEvents(t *testing.T) {
 	reconciler, _ := newSearchReconciler(nil)
 	searchKey := types.NamespacedName{Name: "search", Namespace: mock.TestNamespace}

@@ -1,6 +1,7 @@
 package om
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -10,8 +11,73 @@ import (
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/versionutil"
 )
+
+func TestOpsManager_ValidateUpdate_MetadataOnlyChanges(t *testing.T) {
+	// A stored invalid spec must not block finalizer metadata updates. Changed specs remain
+	// validated.
+	invalidVersion := func(version string) func() *MongoDBOpsManager {
+		return func() *MongoDBOpsManager {
+			om := NewOpsManagerBuilderDefault().Build()
+			om.Spec.Version = version
+			return om
+		}
+	}
+
+	tests := []struct {
+		name    string
+		old     func() *MongoDBOpsManager
+		new     func() *MongoDBOpsManager
+		wantErr bool
+	}{
+		{
+			name: "adding the removal finalizer to an invalid stored spec is accepted",
+			old:  invalidVersion("not-a-version"),
+			new: func() *MongoDBOpsManager {
+				om := invalidVersion("not-a-version")()
+				om.Finalizers = []string{util.OpsManagerFinalizer}
+				return om
+			},
+		},
+		{
+			name: "removing the removal finalizer from an invalid stored spec is accepted",
+			old: func() *MongoDBOpsManager {
+				om := invalidVersion("not-a-version")()
+				om.Finalizers = []string{util.OpsManagerFinalizer}
+				return om
+			},
+			new: invalidVersion("not-a-version"),
+		},
+		{
+			name:    "a changed invalid spec is still rejected",
+			old:     invalidVersion("not-a-version"),
+			new:     invalidVersion("still-not-a-version"),
+			wantErr: true,
+		},
+		{
+			name: "a changed valid spec is still validated",
+			old:  func() *MongoDBOpsManager { return NewOpsManagerBuilderDefault().Build() },
+			new: func() *MongoDBOpsManager {
+				om := NewOpsManagerBuilderDefault().Build()
+				om.Spec.Replicas++
+				return om
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := (&MongoDBOpsManagerValidator{}).ValidateUpdate(context.Background(), tc.old(), tc.new())
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
 
 func TestOpsManagerValidation(t *testing.T) {
 	type args struct {

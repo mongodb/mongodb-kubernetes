@@ -16,6 +16,7 @@ import (
 	"github.com/blang/semver"
 	"go.uber.org/zap"
 	"golang.org/x/xerrors"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -94,6 +95,10 @@ func (r *ReconcileCommonController) logAgentErrors(ctx context.Context, resource
 func automationConfigFirstMsg(resourceType string, valueToSet string) string {
 	return fmt.Sprintf("About to set `%s` to %s. automationConfig needs to be updated first", resourceType, valueToSet)
 }
+
+// finalizationPendingRequeue is the delay before a finalizer that waits for owned objects to
+// disappear checks again. Pending work never releases the finalizer.
+const finalizationPendingRequeue = 10 * time.Second
 
 // ReconcileCommonController is the "parent" controller that is included into each specific controller and allows
 // to reuse the common functionality
@@ -530,6 +535,12 @@ func (r *ReconcileCommonController) prepareResourceForReconciliation(ctx context
 }
 
 func (r *ReconcileCommonController) ensureFinalizer(ctx context.Context, obj client.Object, finalizer string, log *zap.SugaredLogger) error {
+	return ensureFinalizerOn(ctx, r.client, obj, finalizer, log)
+}
+
+// ensureFinalizerOn adds the finalizer to obj unless it is present. It is a function rather than a
+// method so reconcilers that do not embed ReconcileCommonController share the same write.
+func ensureFinalizerOn(ctx context.Context, c client.Client, obj client.Object, finalizer string, log *zap.SugaredLogger) error {
 	if controllerutil.ContainsFinalizer(obj, finalizer) {
 		return nil
 	}
@@ -539,7 +550,7 @@ func (r *ReconcileCommonController) ensureFinalizer(ctx context.Context, obj cli
 	base := obj.DeepCopyObject().(client.Object)
 	patched := obj.DeepCopyObject().(client.Object)
 	controllerutil.AddFinalizer(patched, finalizer)
-	if err := r.client.Patch(ctx, patched, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+	if err := c.Patch(ctx, patched, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return xerrors.Errorf("failed to add finalizer %s: %w", finalizer, err)
 	}
 	obj.SetFinalizers(patched.GetFinalizers())
@@ -558,15 +569,26 @@ func (r *ReconcileCommonController) finalize(ctx context.Context, obj client.Obj
 	if err := deleter.OnDelete(ctx, obj, log); err != nil {
 		return reconcile.Result{}, err
 	}
+	return reconcile.Result{}, r.removeFinalizer(ctx, obj, finalizer, log)
+}
+
+// removeFinalizer releases the finalizer once cleanup has succeeded.
+func (r *ReconcileCommonController) removeFinalizer(ctx context.Context, obj client.Object, finalizer string, log *zap.SugaredLogger) error {
+	return removeFinalizerFrom(ctx, r.client, obj, finalizer, log)
+}
+
+// removeFinalizerFrom patches only the finalizer list. Like ensureFinalizerOn it uses the
+// optimistic lock, so a concurrent metadata write fails the patch instead of being replaced.
+func removeFinalizerFrom(ctx context.Context, c client.Client, obj client.Object, finalizer string, log *zap.SugaredLogger) error {
 	base := obj.DeepCopyObject().(client.Object)
 	if !controllerutil.RemoveFinalizer(obj, finalizer) {
-		return reconcile.Result{}, nil
+		return nil
 	}
-	if err := r.client.Patch(ctx, obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-		return reconcile.Result{}, xerrors.Errorf("failed to remove finalizer %s: %w", finalizer, err)
+	if err := c.Patch(ctx, obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return xerrors.Errorf("failed to remove finalizer %s: %w", finalizer, err)
 	}
 	log.Infof("Removed finalizer %s from %s", finalizer, obj.GetName())
-	return reconcile.Result{}, nil
+	return nil
 }
 
 // removeFulfilledPruneAnnotation removes the prune-previous-ca annotation once the operator has
@@ -1461,6 +1483,117 @@ func deleteOwnedClusterResources(ctx context.Context, client kubernetesClient.Cl
 	}
 
 	return errs
+}
+
+// deleteOwnedClusterResourcesForFinalization removes the label-owned resources of the given owner in
+// a member cluster and reports whether any explicitly selected object is still present after the
+// delete request. It is the completion-aware variant used by finalizers: callers must keep their
+// finalizer while pending is true or an error is returned. The kind, namespace and label scope match
+// deleteOwnedClusterResources, so PVCs and resources outside the owner selector are never touched.
+func deleteOwnedClusterResourcesForFinalization(ctx context.Context, c kubernetesClient.Client, clusterName string, resourceOwner v1.ObjectOwner, log *zap.SugaredLogger) (pending bool, err error) {
+	objectKey := resourceOwner.ObjectKey()
+	cleanupOptions := mdbv1.MongodbCleanUpOptions{
+		Namespace: resourceOwner.GetNamespace(),
+		Labels:    resourceOwner.GetOwnerLabels(),
+	}
+	listOptions := &client.ListOptions{
+		Namespace:     resourceOwner.GetNamespace(),
+		LabelSelector: labels.SelectorFromValidatedSet(resourceOwner.GetOwnerLabels()),
+	}
+
+	resources := []struct {
+		object client.Object
+		list   client.ObjectList
+		kind   string
+	}{
+		{object: &corev1.Service{}, list: &corev1.ServiceList{}, kind: "Services"},
+		{object: &appsv1.StatefulSet{}, list: &appsv1.StatefulSetList{}, kind: "StatefulSets"},
+		{object: &corev1.ConfigMap{}, list: &corev1.ConfigMapList{}, kind: "ConfigMaps"},
+		{object: &corev1.Secret{}, list: &corev1.SecretList{}, kind: "Secrets"},
+	}
+
+	// The StateStore ConfigMap lives next to the resource and carries the immutable deletion
+	// snapshot. It must survive every member-cluster sweep, including when the central cluster is
+	// itself registered as a member cluster.
+	protectedConfigMapName := resourceOwner.GetName() + "-state"
+
+	var errs error
+	for _, resource := range resources {
+		if configMapList, ok := resource.list.(*corev1.ConfigMapList); ok {
+			if err := deleteOwnedConfigMapsForFinalization(ctx, c, resourceOwner, clusterName, protectedConfigMapName, configMapList, log); err != nil {
+				errs = errors.Join(errs, xerrors.Errorf("failed to delete %s of %s in cluster %s: %w", resource.kind, objectKey, clusterName, err))
+				continue
+			}
+			log.Infof("Requested removal of %s associated with %s in cluster %s", resource.kind, objectKey, clusterName)
+			continue
+		}
+		if err := c.DeleteAllOf(ctx, resource.object, &cleanupOptions); err != nil {
+			errs = errors.Join(errs, xerrors.Errorf("failed to delete %s of %s in cluster %s: %w", resource.kind, objectKey, clusterName, err))
+			continue
+		}
+		log.Infof("Requested removal of %s associated with %s in cluster %s", resource.kind, objectKey, clusterName)
+	}
+
+	for _, resource := range resources {
+		if err := c.List(ctx, resource.list, listOptions); err != nil {
+			errs = errors.Join(errs, xerrors.Errorf("failed to verify %s removal of %s in cluster %s: %w", resource.kind, objectKey, clusterName, err))
+			continue
+		}
+		if ownedResourceItemsCount(resource.list, protectedConfigMapName) > 0 {
+			pending = true
+			log.Infof("%s associated with %s are still present in cluster %s after the delete request", resource.kind, objectKey, clusterName)
+		}
+	}
+
+	return pending, errs
+}
+
+// deleteOwnedConfigMapsForFinalization deletes selected ConfigMaps individually so the owner's
+// StateStore ConfigMap can be excluded. A label selector cannot exclude a single object name.
+func deleteOwnedConfigMapsForFinalization(ctx context.Context, c kubernetesClient.Client, resourceOwner v1.ObjectOwner, clusterName, protectedName string, list *corev1.ConfigMapList, log *zap.SugaredLogger) error {
+	listOptions := &client.ListOptions{
+		Namespace:     resourceOwner.GetNamespace(),
+		LabelSelector: labels.SelectorFromValidatedSet(resourceOwner.GetOwnerLabels()),
+	}
+	if err := c.List(ctx, list, listOptions); err != nil {
+		return err
+	}
+
+	var errs error
+	for i := range list.Items {
+		configMap := &list.Items[i]
+		if configMap.Name == protectedName {
+			log.Infof("Preserving state ConfigMap %s/%s in cluster %s during finalization", configMap.Namespace, configMap.Name, clusterName)
+			continue
+		}
+		if err := c.Delete(ctx, configMap); err != nil {
+			errs = errors.Join(errs, xerrors.Errorf("failed to delete ConfigMap %s/%s in cluster %s: %w", configMap.Namespace, configMap.Name, clusterName, err))
+		}
+	}
+	return errs
+}
+
+func ownedResourceItemsCount(list client.ObjectList, protectedConfigMapName string) int {
+	if configMaps, ok := list.(*corev1.ConfigMapList); ok {
+		count := 0
+		for _, configMap := range configMaps.Items {
+			if configMap.Name != protectedConfigMapName {
+				count++
+			}
+		}
+		return count
+	}
+
+	switch typed := list.(type) {
+	case *corev1.ServiceList:
+		return len(typed.Items)
+	case *appsv1.StatefulSetList:
+		return len(typed.Items)
+	case *corev1.SecretList:
+		return len(typed.Items)
+	default:
+		return 0
+	}
 }
 
 // agentCertHashAndPath returns a hash of an agent certificate along with file path

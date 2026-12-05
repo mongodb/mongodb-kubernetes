@@ -90,6 +90,16 @@ func TestPredicatesForOpsManager(t *testing.T) {
 		newOm.Spec.License = &omv1.MongoDBOpsManagerLicense{}
 		assert.True(t, PredicatesForOpsManager().Update(event.UpdateEvent{ObjectOld: oldOm, ObjectNew: newOm}))
 	})
+	t.Run("Reconciliation happens for MongoDBOpsManager when deletion starts alongside a status change", func(t *testing.T) {
+		oldOm := omv1.NewOpsManagerBuilder().Build()
+		newOm := oldOm.DeepCopy()
+		now := metav1.Now()
+		newOm.DeletionTimestamp = &now
+		newOm.Status.OpsManagerStatus = omv1.OpsManagerStatus{Warnings: []status.Warning{"warning"}}
+		newOm.Annotations = map[string]string{util.LastAchievedSpec: "changed"}
+		assert.True(t, PredicatesForOpsManager().Update(event.UpdateEvent{ObjectOld: oldOm, ObjectNew: newOm}),
+			"the finalizer needs the deletion update even when status and the last-achieved-spec annotation change with it")
+	})
 	t.Run("No reconciliation for MongoDBOpsManager with ExternalAppDBRef when vault backend and nothing meaningful changed", func(t *testing.T) {
 		t.Setenv(vaultSecretBackendEnvVar, "VAULT_BACKEND")
 		oldOm := omv1.NewOpsManagerBuilder().Build()

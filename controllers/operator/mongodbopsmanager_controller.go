@@ -155,11 +155,27 @@ type OpsManagerReconcilerHelper struct {
 	memberClusters  []multicluster.MemberCluster
 	stateStore      *StateStore[OMDeploymentState]
 	deploymentState *OMDeploymentState
+	// readOnly skips all state writes during construction (migration write, cluster mapping save,
+	// legacy ConfigMap writes) - used for deletion cleanup.
+	readOnly bool
 }
 
 func NewOpsManagerReconcilerHelper(ctx context.Context, opsManagerReconciler *OpsManagerReconciler, opsManager *omv1.MongoDBOpsManager, globalMemberClustersMap map[string]client.Client, log *zap.SugaredLogger) (*OpsManagerReconcilerHelper, error) {
+	return newOpsManagerReconcilerHelper(ctx, opsManagerReconciler, opsManager, globalMemberClustersMap, false, log)
+}
+
+// NewReadOnlyOpsManagerReconcilerHelper builds the helper without writing any state back to the
+// cluster, for callers that only need the member-cluster topology (deletion cleanup). Historical
+// clusters from the persisted cluster mapping are added so zero-member or removed clusters are
+// still covered by finalization.
+func NewReadOnlyOpsManagerReconcilerHelper(ctx context.Context, opsManagerReconciler *OpsManagerReconciler, opsManager *omv1.MongoDBOpsManager, globalMemberClustersMap map[string]client.Client, log *zap.SugaredLogger) (*OpsManagerReconcilerHelper, error) {
+	return newOpsManagerReconcilerHelper(ctx, opsManagerReconciler, opsManager, globalMemberClustersMap, true, log)
+}
+
+func newOpsManagerReconcilerHelper(ctx context.Context, opsManagerReconciler *OpsManagerReconciler, opsManager *omv1.MongoDBOpsManager, globalMemberClustersMap map[string]client.Client, readOnly bool, log *zap.SugaredLogger) (*OpsManagerReconcilerHelper, error) {
 	reconcilerHelper := OpsManagerReconcilerHelper{
 		opsManager: opsManager,
+		readOnly:   readOnly,
 	}
 
 	if !opsManager.Spec.IsMultiCluster() {
@@ -167,13 +183,15 @@ func NewOpsManagerReconcilerHelper(ctx context.Context, opsManagerReconciler *Op
 		return &reconcilerHelper, nil
 	}
 
-	if len(globalMemberClustersMap) == 0 {
-		return nil, xerrors.Errorf("member clusters have to be initialized for MultiCluster OpsManager topology")
-	}
+	if !readOnly {
+		if len(globalMemberClustersMap) == 0 {
+			return nil, xerrors.Errorf("member clusters have to be initialized for MultiCluster OpsManager topology")
+		}
 
-	// here we access ClusterSpecList directly, as we have to check what's been defined in yaml
-	if len(opsManager.Spec.ClusterSpecList) == 0 {
-		return nil, xerrors.Errorf("for MongoDBOpsManager.spec.Topology = MultiCluster, clusterSpecList has to be non empty")
+		// here we access ClusterSpecList directly, as we have to check what's been defined in yaml
+		if len(opsManager.Spec.ClusterSpecList) == 0 {
+			return nil, xerrors.Errorf("for MongoDBOpsManager.spec.Topology = MultiCluster, clusterSpecList has to be non empty")
+		}
 	}
 
 	clusterNamesFromClusterSpecList := util.Transform(opsManager.GetClusterSpecList(), func(clusterSpecItem omv1.ClusterSpecOMItem) string {
@@ -214,14 +232,52 @@ func NewOpsManagerReconcilerHelper(ctx context.Context, opsManagerReconciler *Op
 		})
 	}
 
+	if readOnly {
+		reconcilerHelper.addHistoricalMemberClusters(globalMemberClustersMap, log)
+	}
+
 	return &reconcilerHelper, nil
+}
+
+// addHistoricalMemberClusters appends clusters known only from the persisted cluster mapping. They
+// have no current replicas but may still own Kubernetes resources, so deletion must cover them.
+func (r *OpsManagerReconcilerHelper) addHistoricalMemberClusters(globalMemberClustersMap map[string]client.Client, log *zap.SugaredLogger) {
+	present := make(map[string]struct{}, len(r.memberClusters))
+	for _, memberCluster := range r.memberClusters {
+		present[memberCluster.Name] = struct{}{}
+	}
+	for clusterName, index := range r.deploymentState.ClusterMapping {
+		if _, ok := present[clusterName]; ok {
+			continue
+		}
+		var memberClusterKubeClient kubernetesClient.Client
+		memberClusterClient, ok := globalMemberClustersMap[clusterName]
+		if !ok {
+			log.Warnf("Historical member cluster %s is not found in the list of operator's member clusters; its resources cannot be swept", clusterName)
+		} else {
+			memberClusterKubeClient = kubernetesClient.NewClient(memberClusterClient)
+		}
+		r.memberClusters = append(r.memberClusters, multicluster.MemberCluster{
+			Name:    clusterName,
+			Index:   index,
+			Client:  memberClusterKubeClient,
+			Active:  false,
+			Healthy: memberClusterKubeClient != nil,
+		})
+	}
+	slices.SortStableFunc(r.memberClusters, func(a, b multicluster.MemberCluster) int {
+		if a.Index != b.Index {
+			return a.Index - b.Index
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
 }
 
 func (r *OpsManagerReconcilerHelper) initializeStateStore(ctx context.Context, reconciler *OpsManagerReconciler, opsManager *omv1.MongoDBOpsManager, globalMemberClustersMap map[string]client.Client, log *zap.SugaredLogger, clusterNamesFromClusterSpecList []string) error {
 	r.deploymentState = NewOMDeploymentState()
 
 	r.stateStore = NewStateStore[OMDeploymentState](opsManager, kube.BaseOwnerReference(opsManager), reconciler.client)
-	if err := r.stateStore.read(ctx); err != nil {
+	if state, err := r.stateStore.ReadState(ctx); err != nil {
 		if apiErrors.IsNotFound(err) {
 			// If the deployment state config map is missing, then it might be either:
 			//  - fresh deployment
@@ -232,25 +288,27 @@ func (r *OpsManagerReconcilerHelper) initializeStateStore(ctx context.Context, r
 			if err := r.migrateToNewDeploymentState(ctx, opsManager, reconciler.client); err != nil {
 				return err
 			}
-			// Here we don't use saveOMState wrapper, as we don't need to write the legacy state
-			if err := r.stateStore.WriteState(ctx, r.deploymentState, log); err != nil {
-				return err
+			// Here we don't use saveOMState wrapper, as we don't need to write the legacy state.
+			// Read-only callers (deletion cleanup) migrate in memory and must not create the state
+			// ConfigMap: finalization has its own immutable snapshot.
+			if !r.readOnly {
+				if err := r.stateStore.WriteState(ctx, r.deploymentState, log); err != nil {
+					return err
+				}
 			}
 		} else {
 			return err
 		}
-	}
-
-	if state, err := r.stateStore.ReadState(ctx); err != nil {
-		return err
 	} else {
 		r.deploymentState = state
 	}
 
 	r.deploymentState.ClusterMapping = multicluster.AssignIndexesForMemberClusterNames(r.deploymentState.ClusterMapping, clusterNamesFromClusterSpecList)
 
-	if err := r.saveOMState(ctx, opsManager, reconciler.client, log); err != nil {
-		return err
+	if !r.readOnly {
+		if err := r.saveOMState(ctx, opsManager, reconciler.client, log); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -421,13 +479,18 @@ func (r *OpsManagerReconciler) Reconcile(ctx context.Context, request reconcile.
 
 	// Deletion runs even when reconciliation is disabled, otherwise the finalizer would hold the resource forever.
 	if !opsManager.DeletionTimestamp.IsZero() {
-		return r.reconcileLicenseDeletion(ctx, opsManager, log)
+		return r.reconcileDeletion(ctx, opsManager, log)
 	}
 
 	if opsManager.IsReconciliationDisabled() {
 		log.Infof("OpsManager %s/%s reconciliation disabled by %s annotation; skipping",
 			opsManager.Namespace, opsManager.Name, util.DisableReconciliationAnnotation)
 		return reconcile.Result{}, nil
+	}
+
+	// Before validation: an invalid resource must still be finalized when it is deleted.
+	if err := r.ensureFinalizer(ctx, opsManager, util.OpsManagerFinalizer, log); err != nil {
+		return reconcile.Result{}, err
 	}
 
 	log.Info("-> OpsManager.Reconcile")
@@ -1637,10 +1700,9 @@ func AddOpsManagerController(
 		return err
 	}
 
-	// watch for changes to the Ops Manager resources
-	eventHandler := MongoDBOpsManagerEventHandler{reconciler: reconciler}
-
-	if err = c.Watch(source.Kind[client.Object](mgr.GetCache(), &omv1.MongoDBOpsManager{}, &eventHandler, watch.PredicatesForOpsManager())); err != nil {
+	// Deletion is reconciled through the finalizer like any other lifecycle transition; the Delete
+	// event must not run cleanup out-of-band.
+	if err = c.Watch(source.Kind[client.Object](mgr.GetCache(), &omv1.MongoDBOpsManager{}, &handler.EnqueueRequestForObject{}, watch.PredicatesForOpsManager())); err != nil {
 		return err
 	}
 
@@ -2998,82 +3060,208 @@ func managedCertificateCleanupOwners(opsManager *omv1.MongoDBOpsManager) []certs
 	return owners
 }
 
-// OnDelete cleans up Ops Manager related resources on CR removal.
-// it's used in MongoDBOpsManagerEventHandler
-func (r *OpsManagerReconciler) OnDelete(ctx context.Context, obj any, log *zap.SugaredLogger) {
-	opsManager := obj.(*omv1.MongoDBOpsManager)
+// reconcileDeletion runs the finalizer lifecycle of an OpsManager that is being deleted. The
+// license is released first: that call needs the running Ops Manager, which the owned-resource
+// sweep removes. A failure or pending work keeps the finalizer and runs the next reconcile again;
+// the finalizer is released only after the cleanup succeeded. Deletion never writes status or
+// provisioning state.
+func (r *OpsManagerReconciler) reconcileDeletion(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger) (reconcile.Result, error) {
+	licenseResult, err := r.reconcileLicenseDeletion(ctx, opsManager, log)
+	if err != nil || controllerutil.ContainsFinalizer(opsManager, util.OpsManagerLicenseFinalizer) {
+		return licenseResult, err
+	}
+
+	if !controllerutil.ContainsFinalizer(opsManager, util.OpsManagerFinalizer) {
+		return reconcile.Result{}, nil
+	}
+
 	if opsManager.IsReconciliationDisabled() {
-		log.Infof("OpsManager %s/%s OnDelete skipped due to %s annotation",
+		log.Infof("OpsManager %s/%s cleanup skipped due to %s annotation",
 			opsManager.Namespace, opsManager.Name, util.DisableReconciliationAnnotation)
-		return
-	}
-
-	// Before the helper: a failure to read member-cluster state must not leave the operator-cluster secrets behind.
-	owners := managedCertificateCleanupOwners(opsManager)
-	var sweepErr error
-	for _, owner := range owners {
-		if err := deleteManagedCertificateObjectsInCluster(ctx, r.client, multicluster.LegacyCentralClusterName, owner, log); err != nil {
-			sweepErr = errors.Join(sweepErr, err)
-		}
-	}
-
-	helper, err := NewOpsManagerReconcilerHelper(ctx, r, opsManager, r.memberClustersMap, log)
-	if err != nil {
-		log.Errorf("Error initializing OM reconciler helper: %s", err)
-		return
-	}
-
-	// Delete resources explicitly only in multi-cluster mode where we can't set owner references cross cluster.
-	// In single-cluster deployments, OwnerReferences handle cleanup automatically via Kubernetes garbage collection.
-	if opsManager.Spec.IsMultiCluster() {
-		for _, memberCluster := range helper.getHealthyMemberClusters() {
-			if err := r.deleteClusterResources(ctx, memberCluster.Client, memberCluster.Name, opsManager, log); err != nil {
-				log.Warnf("Failed to delete dependant OpsManager resources in cluster %s: %s", memberCluster.Name, err)
-			}
-		}
-	}
-
-	// AppDB members are not a subset of the OM members: a single-cluster OM can have a multi-cluster AppDB.
-	memberClusters := helper.getHealthyMemberClusters()
-	if opsManager.IsInternalAppDB() && opsManager.Spec.AppDB.IsMultiCluster() {
-		appDbHelper, err := NewReadOnlyAppDBReconcilerHelper(ctx, opsManager, r.ReconcileCommonController, r.memberClustersMap, log)
+	} else {
+		pending, err := r.finalizeDeletion(ctx, opsManager, log)
 		if err != nil {
-			log.Errorf("Error initializing AppDB reconciler helper: %s", err)
-		} else {
-			appDBMembers := appDbHelper.GetHealthyMemberClusters()
-			memberClusters = append(memberClusters, appDBMembers...)
-			for _, memberCluster := range appDBMembers {
-				if err := r.deleteClusterResources(ctx, memberCluster.Client, memberCluster.Name, opsManager, log); err != nil {
-					log.Warnf("Failed to delete dependant AppDB resources in cluster %s: %s", memberCluster.Name, err.Error())
-				}
-			}
+			return reconcile.Result{}, err
+		}
+		if pending {
+			return reconcile.Result{RequeueAfter: finalizationPendingRequeue}, nil
 		}
 	}
 
-	// After the StatefulSets are gone: this removes the secrets their pods mount.
-	seen := map[string]bool{}
-	for _, memberCluster := range memberClusters {
-		if memberCluster.Legacy || seen[memberCluster.Name] {
+	if err := r.removeFinalizer(ctx, opsManager, util.OpsManagerFinalizer, log); err != nil {
+		return reconcile.Result{}, err
+	}
+	r.resourceWatcher.RemoveDependentWatchedResources(opsManager.ObjectKey())
+	return reconcile.Result{}, nil
+}
+
+// opsManagerDeletionTarget is a member cluster that must be swept by finalization.
+type opsManagerDeletionTarget struct {
+	ClusterName string
+	Index       int
+	Client      kubernetesClient.Client
+	// Legacy marks the operator's own cluster of a single-cluster resource, whose managed
+	// certificate objects are removed separately from the central cluster.
+	Legacy bool
+}
+
+// finalizeDeletion removes the Kubernetes dependents owned by the OpsManager resource and reports
+// whether any of them is still present. It never deprovisions Ops Manager itself, and an external
+// AppDB stays outside the owner scope. The member cluster targets are persisted before the first
+// sweep so retries keep covering the same clusters, even when a member cluster is unavailable or a
+// deployment-state ConfigMap was swept from the central cluster.
+func (r *OpsManagerReconciler) finalizeDeletion(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger) (bool, error) {
+	// Before the targets: a failure to read member-cluster state must not leave the operator-cluster secrets behind.
+	owners := managedCertificateCleanupOwners(opsManager)
+	var errs error
+	for _, owner := range owners {
+		errs = errors.Join(errs, deleteManagedCertificateObjectsInCluster(ctx, r.client, multicluster.LegacyCentralClusterName, owner, log))
+	}
+
+	store := NewStateStore[OMDeploymentState](opsManager, kube.BaseOwnerReference(opsManager), r.client)
+	snapshot, err := store.ReadDeletionState(ctx)
+	if err != nil && !apiErrors.IsNotFound(err) {
+		return false, errors.Join(errs, err)
+	}
+
+	var targets []opsManagerDeletionTarget
+	if snapshot != nil {
+		// A persisted snapshot is authoritative: topology reconstruction may no longer see
+		// clusters whose state ConfigMaps were swept on a previous attempt.
+		targets = r.deletionTargetsFromSnapshot(snapshot)
+	} else {
+		targets, err = r.opsManagerDeletionTargets(ctx, opsManager, log)
+		if err != nil {
+			return false, errors.Join(errs, err)
+		}
+		if len(targets) == 0 {
+			return false, errs
+		}
+		if _, err = r.captureDeletionState(ctx, store, opsManager, targets, log); err != nil {
+			return false, errors.Join(errs, err)
+		}
+	}
+
+	pending := false
+	for _, target := range targets {
+		if target.Client == nil {
+			errs = errors.Join(errs, xerrors.Errorf("no client configured for member cluster %q", target.ClusterName))
 			continue
 		}
-		seen[memberCluster.Name] = true
-		if memberCluster.Client == nil {
-			log.Warnf("Skipping managed certificate cleanup in unreachable cluster %s", memberCluster.Name)
+		clusterPending, err := deleteOwnedClusterResourcesForFinalization(ctx, target.Client, target.ClusterName, opsManager, log)
+		if err != nil {
+			errs = errors.Join(errs, xerrors.Errorf("failed deleting dependant resources in cluster %s: %w", target.ClusterName, err))
+		}
+		pending = pending || clusterPending
+		// After the StatefulSets are gone: this removes the secrets their pods mount. A cluster that
+		// is still being swept, or that cannot be reached, does not hold back the others.
+		if err != nil || clusterPending || target.Legacy {
 			continue
 		}
 		for _, owner := range owners {
-			if err := deleteManagedCertificateObjectsInCluster(ctx, memberCluster.Client, memberCluster.Name, owner, log); err != nil {
-				sweepErr = errors.Join(sweepErr, err)
-			}
+			errs = errors.Join(errs, deleteManagedCertificateObjectsInCluster(ctx, target.Client, target.ClusterName, owner, log))
 		}
 	}
-	if sweepErr != nil {
-		log.Warnf("Managed certificate cleanup completed with errors: %s", sweepErr)
+	return pending, errs
+}
+
+// opsManagerDeletionTargets enumerates the member clusters whose owner-labelled resources may still
+// exist. Ops Manager and its internal AppDB share the same owner labels, so the two target lists are
+// deduplicated by cluster name.
+func (r *OpsManagerReconciler) opsManagerDeletionTargets(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger) ([]opsManagerDeletionTarget, error) {
+	var targets []opsManagerDeletionTarget
+	seen := map[string]struct{}{}
+	add := func(memberClusters []multicluster.MemberCluster) {
+		for _, memberCluster := range memberClusters {
+			if _, ok := seen[memberCluster.Name]; ok {
+				continue
+			}
+			seen[memberCluster.Name] = struct{}{}
+			targets = append(targets, opsManagerDeletionTarget{
+				ClusterName: memberCluster.Name,
+				Index:       memberCluster.Index,
+				Client:      memberCluster.Client,
+				Legacy:      memberCluster.Legacy,
+			})
+		}
 	}
 
-	r.resourceWatcher.RemoveDependentWatchedResources(opsManager.ObjectKey())
+	// Resources are removed explicitly only in multi-cluster mode, where owner references cannot garbage
+	// collect across clusters. A single-cluster OM can still have a multi-cluster AppDB.
+	if opsManager.Spec.IsMultiCluster() {
+		helper, err := NewReadOnlyOpsManagerReconcilerHelper(ctx, r, opsManager, r.memberClustersMap, log)
+		if err != nil {
+			return nil, xerrors.Errorf("failed to initialize OpsManager deletion helper: %w", err)
+		}
+		add(helper.memberClusters)
+	}
 
-	log.Info("Cleaned up Ops Manager related resources.")
+	if opsManager.IsInternalAppDB() && opsManager.Spec.AppDB != nil && opsManager.Spec.AppDB.IsMultiCluster() {
+		appDbHelper, err := NewReadOnlyAppDBReconcilerHelper(ctx, opsManager, r.ReconcileCommonController, r.memberClustersMap, log)
+		if err != nil {
+			return nil, xerrors.Errorf("failed to initialize AppDB deletion helper: %w", err)
+		}
+		add(appDbHelper.memberClusters)
+		// The AppDB member list omits retired zero-member clusters; the persisted mapping still
+		// knows their original indexes and they may own resources.
+		for clusterName, index := range appDbHelper.deploymentState.ClusterMapping {
+			if _, ok := seen[clusterName]; ok {
+				continue
+			}
+			seen[clusterName] = struct{}{}
+			targets = append(targets, opsManagerDeletionTarget{
+				ClusterName: clusterName,
+				Index:       index,
+				Client:      r.deletionClusterClient(clusterName),
+			})
+		}
+	}
+
+	slices.SortStableFunc(targets, func(a, b opsManagerDeletionTarget) int {
+		if a.Index != b.Index {
+			return a.Index - b.Index
+		}
+		return strings.Compare(a.ClusterName, b.ClusterName)
+	})
+	return targets, nil
+}
+
+func (r *OpsManagerReconciler) deletionClusterClient(clusterName string) kubernetesClient.Client {
+	memberClusterClient, ok := r.memberClustersMap[clusterName]
+	if !ok || memberClusterClient == nil {
+		return nil
+	}
+	return kubernetesClient.NewClient(memberClusterClient)
+}
+
+// captureDeletionState persists the cluster targets before any destructive sweep. The snapshot is
+// immutable for this resource incarnation and survives sweeps of the central cluster when it is
+// also a member cluster.
+func (r *OpsManagerReconciler) captureDeletionState(ctx context.Context, store *StateStore[OMDeploymentState], opsManager *omv1.MongoDBOpsManager, targets []opsManagerDeletionTarget, log *zap.SugaredLogger) (*DeletionState, error) {
+	if opsManager.UID == "" {
+		return nil, xerrors.Errorf("cannot capture deletion targets for OpsManager %s/%s without a resource UID", opsManager.Namespace, opsManager.Name)
+	}
+
+	snapshot := &DeletionState{OwnerUID: string(opsManager.UID)}
+	for _, target := range targets {
+		snapshot.ClusterNames = append(snapshot.ClusterNames, target.ClusterName)
+	}
+	if err := store.WriteDeletionState(ctx, snapshot, log); err != nil {
+		return nil, xerrors.Errorf("failed to persist deletion targets for OpsManager %s/%s: %w", opsManager.Namespace, opsManager.Name, err)
+	}
+	return snapshot, nil
+}
+
+func (r *OpsManagerReconciler) deletionTargetsFromSnapshot(snapshot *DeletionState) []opsManagerDeletionTarget {
+	targets := make([]opsManagerDeletionTarget, 0, len(snapshot.ClusterNames))
+	for _, clusterName := range snapshot.ClusterNames {
+		targets = append(targets, opsManagerDeletionTarget{
+			ClusterName: clusterName,
+			Client:      r.deletionClusterClient(clusterName),
+			Legacy:      clusterName == multicluster.LegacyCentralClusterName,
+		})
+	}
+	return targets
 }
 
 func (r *OpsManagerReconciler) createNewAppDBReconciler(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger) (AppDBReconciler, error) {

@@ -1748,6 +1748,13 @@ func AddMultiReplicaSetController(
 			oldResource := e.ObjectOld.(*mdbmultiv1.MongoDBMultiCluster)
 			newResource := e.ObjectNew.(*mdbmultiv1.MongoDBMultiCluster)
 
+			// A deletion timestamp change must enqueue cleanup. The finalizer keeps the object until
+			// Reconcile removes it, so this update is the only delete notification, even when the
+			// status or last-achieved-spec annotation changed in the same event.
+			if !newResource.DeletionTimestamp.IsZero() {
+				return true
+			}
+
 			oldSpecAnnotation := oldResource.GetAnnotations()[util.LastAchievedSpec]
 			newSpecAnnotation := newResource.GetAnnotations()[util.LastAchievedSpec]
 
