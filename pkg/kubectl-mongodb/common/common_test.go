@@ -337,6 +337,18 @@ func TestCentralRoles_GrantVoyageRouterAccess(t *testing.T) {
 	}
 }
 
+func TestClusterMongoDBRolesClusterRole_IsReadOnly(t *testing.T) {
+	ctx := context.Background()
+	flags := testFlags(t, false)
+	clientMap := getClientResources(ctx, flags)
+	require.NoError(t, EnsureMultiClusterResources(ctx, flags, clientMap))
+
+	role := getClusterRole(t, ctx, clientMap, flags, buildClusterRoleMongoDBRole(flags.CentralClusterNamespace).Name)
+	require.Len(t, role.Rules, 1)
+	assert.Equal(t, []string{"clustermongodbroles"}, role.Rules[0].Resources)
+	assert.ElementsMatch(t, []string{"get", "list", "watch"}, role.Rules[0].Verbs)
+}
+
 func grantsResource(rules []rbacv1.PolicyRule, apiGroup, resource string) bool {
 	for _, rule := range rules {
 		if slices.Contains(rule.APIGroups, apiGroup) && slices.Contains(rule.Resources, resource) {
