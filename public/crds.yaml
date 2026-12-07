@@ -12121,6 +12121,9 @@ spec:
     - jsonPath: .spec.clusterName
       name: Cluster Name
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Registered")].status
+      name: Registered
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -12191,7 +12194,10 @@ spec:
             description: MemberClusterStatus defines the observed state of MemberCluster.
             properties:
               conditions:
-                description: Conditions reflect the current status of the member cluster.
+                description: |-
+                  Conditions reflect the current status of the member cluster.
+                  The Registered condition is True when the operator holds a live client for this
+                  member cluster built from the current spec and credential Secret.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
