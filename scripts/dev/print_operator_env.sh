@@ -72,6 +72,9 @@ OPERATOR_NAME=\"${OPERATOR_NAME}\"
   if [[ "${MDB_CUSTOM_AGENT_URL:-""}" != "" ]]; then
     echo "MDB_CUSTOM_AGENT_URL=${MDB_CUSTOM_AGENT_URL}"
   fi
+  if [[ -n "${MDB_STATIC_GA_TEST_AGENT_IMAGE:-}" ]]; then
+    echo "MDB_STATIC_GA_TEST_AGENT_IMAGE=${MDB_STATIC_GA_TEST_AGENT_IMAGE}"
+  fi
 
   if [[ "${MDB_AGENT_DEBUG:-""}" != "" ]]; then
     echo "MDB_AGENT_DEBUG=${MDB_AGENT_DEBUG}"

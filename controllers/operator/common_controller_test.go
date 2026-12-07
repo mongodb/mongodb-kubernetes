@@ -39,6 +39,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/agentVersionManagement"
 	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	"github.com/mongodb/mongodb-kubernetes/pkg/dns"
+	"github.com/mongodb/mongodb-kubernetes/pkg/images"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
@@ -1238,6 +1239,36 @@ func testFCVsCases(t *testing.T, verifyFCV func(version string, expectedFCV stri
 	for _, tc := range testCases {
 		t.Run(fmt.Sprintf("Version=%s", tc.version), func(t *testing.T) {
 			verifyFCV(tc.version, tc.expectedFCV, tc.fcvOverride, t)
+		})
+	}
+}
+
+func TestGetStaticAgentImage(t *testing.T) {
+	const explicitURL = "https://example.com/mongodb-mms-automation-agent-124.5.6.7890-1.rhel8_x86_64.tar.gz"
+	const prebuilt = "prebuilt.example.com/test-agent@sha256:2111111111111111111111111111111111111111111111111111111111111111"
+	const repository = "build.example.com/mongodb-agent"
+	const omAgentVersion = "12.0.30.7791-1"
+	imageURLs := images.ImageUrls{util.AgentImageUrlEnv: repository}
+	conn := &om.MockedOmConnection{}
+	conn.SetAgentVersion(omAgentVersion, "")
+	for _, tc := range []struct {
+		name         string
+		architecture architectures.DefaultArchitecture
+		explicitURL  string
+		defaultImage string
+		want         string
+	}{
+		{"explicit archive wins", architectures.StaticGA, explicitURL, prebuilt, repository + ":124.5.6.7890-1"},
+		{"static-ga uses full image", architectures.StaticGA, "", prebuilt, prebuilt},
+		{"static-ga without default uses Ops Manager", architectures.StaticGA, "", "", repository + ":" + omAgentVersion},
+		{"legacy static ignores default", architectures.Static, "", prebuilt, repository + ":" + omAgentVersion},
+		{"legacy static honors explicit archive", architectures.Static, explicitURL, prebuilt, repository + ":124.5.6.7890-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &ReconcileCommonController{customAgentURL: tc.explicitURL, staticGATestAgentImage: tc.defaultImage}
+			image, err := r.getStaticAgentImage(t.Context(), imageURLs, conn, "8.0.0", false, tc.architecture, zap.S())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, image)
 		})
 	}
 }

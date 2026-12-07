@@ -19,6 +19,9 @@ See https://docs.devprod.prod.corp.mongodb.com/evergreen/Project-Configuration/P
 
 # Running Evergreen build scenarios
 
+To update the prebuilt Agent that static-GA E2E tests use, follow the
+[static-GA test Agent runbook](docs/dev/static-ga-test-agent.md).
+
 Use `BUILD_SCENARIO` parameter to select the build scenario you want to run. Based on the scenario selected the
 appropriate `REGISTRY` and `OPERATOR_VERSION` values will be selected. `REGISTRY` and `OPERATOR_VERSION` can be
 individually overridden as well. Overriding `OPERATOR_VERSION` is mostly applicable for `release` scenario, where

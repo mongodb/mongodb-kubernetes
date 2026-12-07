@@ -53,18 +53,18 @@ echo "Generating context files from: ${context}"
 if [ -n "${EVR_TASK_ID-}" ]; then
   # shellcheck disable=SC1090
   source "${context_file}"
+  export CURRENT_VARIANT_CONTEXT="${context}"
   # shellcheck disable=SC1090
   source "${static_ga_agent_file}"
   # shellcheck disable=SC1090
   source "${resolve_agent_version_file}"
-  export CURRENT_VARIANT_CONTEXT="${context}"
   current_envs=$(export -p)
 else
   # env -i makes sure to start the shell with an empty shell, such that we only save into context.env the env vars we have
   # defined.
   # Source order (first -> last; later steps win):
   #   1. local-defaults-context
-  #   2. variant context file (and static-ga-agent when the variant selects static-ga)
+  #   2. variant context file and static-ga-agent
   #   3. additional override (optional fzf arg)
   #   4. resolve-agent-version.sh  — AGENT_* from CUSTOM_OM_VERSION (release.json)
   #   5. private-context-override  — optional; highest precedence

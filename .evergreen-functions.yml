@@ -1150,4 +1150,3 @@ functions:
           - HONEYCOMB_API_KEY
           - version_id
         binary: scripts/dev/run_python.sh scripts/evergreen/notify_master_failures.py
-

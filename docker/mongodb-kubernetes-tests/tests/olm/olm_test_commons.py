@@ -290,6 +290,9 @@ def get_candidate_env_vars_for_subscription(config: dict[str, str]) -> list[dict
     }
     if custom_agent_url := config.get("agent.customAgentUrl"):
         env["MDB_CUSTOM_AGENT_URL"] = custom_agent_url
+        env["MDB_AGENT_IMAGE_REPOSITORY"] = f"{config['registry.agent']}/mongodb-agent"
+    if static_ga_test_agent_image := config.get("agent.staticGATestAgentImage"):
+        env["MDB_STATIC_GA_TEST_AGENT_IMAGE"] = static_ga_test_agent_image
     return [{"name": name, "value": value} for name, value in env.items()]
 
 

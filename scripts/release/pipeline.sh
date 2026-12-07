@@ -44,9 +44,8 @@ if [[ "${IMAGE_NAME}" == "agent" && "${AGENT_TOOLS_VERSION:-}" != "" ]]; then
     args+=(--agent-tools-version "${AGENT_TOOLS_VERSION}")
 fi
 
-# Pass custom agent URL if set (for testing custom agent builds)
-if [[ "${MDB_CUSTOM_AGENT_URL:-}" != "" ]]; then
-    args+=(--custom-agent-url "${MDB_CUSTOM_AGENT_URL}")
+if [[ "${IMAGE_NAME}" == "agent" && -n "${MDB_CUSTOM_AGENT_URL:-}" ]]; then
+    args+=(--custom-agent-url "${MDB_CUSTOM_AGENT_URL}" --platform linux/amd64)
 fi
 
 # Pass custom OM tarball URL if set (for testing custom Ops Manager builds)

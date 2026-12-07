@@ -5,7 +5,7 @@ Prerequisites that the default local environment does not provide:
   * Kubernetes 1.36 or newer (the proxy and the init-database images are mounted as OCI image volumes).
   * MDB_MONGODB_PROXY_IMAGE: the full reference of a mongodb-proxy image the cluster can pull,
     for example the result of `make mongodb-proxy-image` pushed to a registry.
-  * MDB_CUSTOM_AGENT_URL: an Agent archive that supports -mongodProxyAddress, passed by the e2e parameter.
+  * An Agent that supports -mongodProxyAddress. The amd64 E2E context supplies the test Agent by default.
 """
 
 import json
@@ -18,7 +18,7 @@ import requests
 from kubernetes import watch
 from kubernetes.client.rest import ApiException
 from kubetester import try_load
-from kubetester.kubetester import KubernetesTester
+from kubetester.kubetester import KubernetesTester, assert_workload_agent
 from kubetester.kubetester import fixture as yaml_fixture
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_proxy import (
@@ -76,10 +76,13 @@ def replica_set(namespace: str, custom_mdb_version: str) -> MongoDB:
 
 
 @mark.e2e_replica_set_mongodb_proxy
-def test_replica_set_reaches_running_phase(operator_with_proxy: Operator, replica_set: MongoDB):
+def test_replica_set_reaches_running_phase(
+    operator_with_proxy: Operator, replica_set: MongoDB, operator_installation_config: dict[str, str]
+):
     replica_set.update()
     # The agent starts mongod through the proxy, so a running replica set means the whole path works.
     replica_set.assert_reaches_phase(Phase.Running, timeout=900)
+    assert_workload_agent(replica_set.read_statefulset(), operator_installation_config, "static-ga")
 
 
 @mark.e2e_replica_set_mongodb_proxy

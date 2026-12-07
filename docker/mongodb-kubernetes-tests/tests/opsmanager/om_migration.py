@@ -1,10 +1,9 @@
-import re
 from typing import Optional
 
-from dateutil.parser import parse
 from kubetester import try_load
-from kubetester.kubetester import KubernetesTester
+from kubetester.kubetester import assert_workload_agent
 from kubetester.kubetester import fixture as yaml_fixture
+from kubetester.kubetester import get_default_architecture, get_migration_target_architecture
 from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
 from pytest import fixture, mark
@@ -28,13 +27,19 @@ def ops_manager(namespace: str, custom_version: Optional[str], custom_appdb_vers
 
 @mark.e2e_om_migration
 class TestOpsManagerOmMigration:
-    def test_om_created(self, ops_manager: MongoDBOpsManager):
+    def test_om_created(self, ops_manager: MongoDBOpsManager, operator_installation_config: dict[str, str]):
         ops_manager.update()
         # Backup is not fully configured so we wait until Pending phase
         ops_manager.appdb_status().assert_reaches_phase(Phase.Running)
         ops_manager.om_status().assert_reaches_phase(Phase.Running)
+        assert_workload_agent(
+            ops_manager.read_appdb_statefulset(), operator_installation_config, get_default_architecture()
+        )
 
-    def test_migrate_architecture(self, ops_manager: MongoDBOpsManager):
+    def test_migrate_architecture(self, ops_manager: MongoDBOpsManager, operator_installation_config: dict[str, str]):
         ops_manager.trigger_architecture_migration()
         ops_manager.appdb_status().assert_abandons_phase(Phase.Running, timeout=1000)
         ops_manager.appdb_status().assert_reaches_phase(Phase.Running, timeout=1000)
+        assert_workload_agent(
+            ops_manager.read_appdb_statefulset(), operator_installation_config, get_migration_target_architecture()
+        )

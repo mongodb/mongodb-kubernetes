@@ -156,6 +156,7 @@ def released_agent_config(config: dict[str, str]) -> dict[str, str]:
     """
     config = config.copy()
     config["agent.customAgentUrl"] = ""
+    config.pop("agent.staticGATestAgentImage", None)
     if config.get("operator.mdbDefaultArchitecture") == "static-ga":
         config["operator.mdbDefaultArchitecture"] = "static"
     return config
@@ -182,6 +183,26 @@ def get_migration_target_architecture() -> str:
     if architecture in {"static", "static-ga"}:
         return "non-static"
     raise ValueError(f"unsupported default architecture: {architecture}")
+
+
+def assert_workload_agent(sts: client.V1StatefulSet, config: dict[str, str], architecture: str):
+    custom_url = config.get("agent.customAgentUrl", "")
+    containers = sts.spec.template.spec.containers
+    if architecture == "non-static":
+        urls = {env.value for c in containers for env in c.env or [] if env.name == "MDB_CUSTOM_AGENT_URL"}
+        assert urls == ({custom_url} if custom_url else set())
+        agent = next((container for container in containers if container.name == "mongodb-agent"), None)
+        if agent is not None:  # AppDB has an Agent container in both architectures.
+            assert agent.image == f"{config['registry.agent']}/mongodb-agent:{config['agent.version']}"
+    elif architecture == "static-ga":
+        image = config.get("agent.staticGATestAgentImage", "")
+        if custom_url:
+            filename = custom_url.rsplit("/", 1)[-1]
+            version = filename.removeprefix("mongodb-mms-automation-agent-").removesuffix(".tar.gz").rsplit(".", 1)[0]
+            image = f"{config['registry.agent']}/mongodb-agent:{version}"
+        if image:
+            agent = next(container for container in containers if container.name == "mongodb-agent")
+            assert agent.image == image
 
 
 def get_default_image_type() -> str:

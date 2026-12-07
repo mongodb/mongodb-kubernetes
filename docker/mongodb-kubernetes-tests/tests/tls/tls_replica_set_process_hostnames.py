@@ -10,9 +10,9 @@
 
 from kubetester import try_load
 from kubetester.certs import ISSUER_CA_NAME, create_mongodb_tls_certs
-from kubetester.kubetester import assert_statefulset_architecture
+from kubetester.kubetester import assert_statefulset_architecture, assert_workload_agent
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import get_migration_target_architecture
+from kubetester.kubetester import get_default_architecture, get_migration_target_architecture
 from kubetester.mongodb import MongoDB
 from kubetester.operator import Operator
 from kubetester.phase import Phase
@@ -90,8 +90,9 @@ def test_create_replica_set(replica_set: MongoDB):
 
 
 @mark.e2e_replica_set_tls_process_hostnames
-def test_replica_set_in_running_state(replica_set: MongoDB):
+def test_replica_set_in_running_state(replica_set: MongoDB, operator_installation_config: dict[str, str]):
     replica_set.assert_reaches_phase(Phase.Running, timeout=1000)
+    assert_workload_agent(replica_set.read_statefulset(), operator_installation_config, get_default_architecture())
 
 
 @mark.e2e_replica_set_tls_process_hostnames
@@ -108,7 +109,7 @@ def test_connectivity(replica_set: MongoDB, ca_path: str):
 
 
 @mark.e2e_replica_set_tls_process_hostnames
-def test_migrate_architecture(replica_set: MongoDB):
+def test_migrate_architecture(replica_set: MongoDB, operator_installation_config: dict[str, str]):
     """
     If the E2E is running with default architecture as non-static,
     then the test will migrate to static and vice versa.
@@ -126,6 +127,7 @@ def test_migrate_architecture(replica_set: MongoDB):
     # Read StatefulSet after successful reconciliation
     sts = replica_set.read_statefulset()
     assert_statefulset_architecture(sts, target_architecture)
+    assert_workload_agent(sts, operator_installation_config, target_architecture)
 
 
 @mark.e2e_replica_set_tls_process_hostnames

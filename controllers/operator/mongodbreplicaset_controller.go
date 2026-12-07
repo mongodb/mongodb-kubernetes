@@ -111,11 +111,11 @@ var _ reconcile.Reconciler = &ReconcileMongoDbReplicaSet{}
 // ReplicaSetReconcilerHelper contains state and logic for a SINGLE reconcile execution.
 // This object is NOT shared between reconcile invocations.
 type ReplicaSetReconcilerHelper struct {
-	resource               *mdbv1.MongoDB
-	deploymentState        *replicaSetDeploymentState
-	reconciler             *ReconcileMongoDbReplicaSet
-	log                    *zap.SugaredLogger
-	automationAgentVersion string
+	resource        *mdbv1.MongoDB
+	deploymentState *replicaSetDeploymentState
+	reconciler      *ReconcileMongoDbReplicaSet
+	log             *zap.SugaredLogger
+	agentImage      string
 }
 
 func (r *ReconcileMongoDbReplicaSet) newReconcilerHelper(
@@ -281,19 +281,18 @@ func (r *ReplicaSetReconcilerHelper) Reconcile(ctx context.Context) (reconcile.R
 		return r.updateStatus(ctx, workflow.Failed(err))
 	}
 
-	var automationAgentVersion string
-	if architectures.IsRunningStaticArchitecture(rs.Annotations, r.reconciler.defaultArchitecture) {
+	architecture := architectures.GetArchitecture(rs.Annotations, reconciler.defaultArchitecture)
+	if architecture != architectures.NonStatic {
 		// In case the Agent *is* overridden, its version will be merged into the StatefulSet. The merging process
 		// happens after creating the StatefulSet definition.
 		if !rs.IsAgentImageOverridden() {
-			automationAgentVersion, err = r.reconciler.getAgentVersion(ctx, conn, conn.OpsManagerVersion().VersionString, false, log)
+			r.agentImage, err = reconciler.getStaticAgentImage(ctx, reconciler.imageUrls, conn, conn.OpsManagerVersion().VersionString, false, architecture, log)
 			if err != nil {
 				log.Errorf("Impossible to get agent version, please override the agent image by providing a pod template")
 				return r.updateStatus(ctx, workflow.Failed(xerrors.Errorf("Failed to get agent version: %w", err)))
 			}
 		}
 	}
-	r.automationAgentVersion = automationAgentVersion
 
 	// === 2. Auth and Certificates
 	// Get certificate paths for later use
@@ -850,7 +849,7 @@ func (r *ReplicaSetReconcilerHelper) buildStatefulSetOptions(conn om.Connection,
 		WithAdditionalMongodConfig(rs.Spec.GetAdditionalMongodConfig()),
 		WithInitDatabaseNonStaticImage(images.ContainerImage(reconciler.imageUrls, util.InitDatabaseImageUrlEnv, reconciler.initDatabaseNonStaticImageVersion)),
 		WithDatabaseNonStaticImage(images.ContainerImage(reconciler.imageUrls, util.NonStaticDatabaseEnterpriseImage, reconciler.databaseNonStaticImageVersion)),
-		WithAgentImage(images.ContainerImage(reconciler.imageUrls, util.AgentImageUrlEnv, r.automationAgentVersion)),
+		WithAgentImage(r.agentImage),
 		WithCustomAgentURL(reconciler.customAgentURL),
 		WithMongodbImage(images.GetOfficialImage(reconciler.imageUrls, rs.Spec.Version, rs.GetAnnotations(), reconciler.defaultArchitecture, reconciler.defaultImageType)),
 		WithAgentDebug(reconciler.agentDebug),

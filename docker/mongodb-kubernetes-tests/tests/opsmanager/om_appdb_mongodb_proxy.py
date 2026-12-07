@@ -7,7 +7,7 @@ minutes and 4 GB), so the test is kept apart from replicaset/replica_set_mongodb
 Cloud Manager.
 
 The prerequisites are those of replicaset/replica_set_mongodb_proxy.py (Kubernetes 1.36 or newer,
-MDB_MONGODB_PROXY_IMAGE, MDB_CUSTOM_AGENT_URL).
+MDB_MONGODB_PROXY_IMAGE, and a proxy-capable Agent).
 
 The AppDB of this Ops Manager runs through the same proxy. The test waits for the AppDB to reach Running before it
 creates the replica set.
@@ -16,7 +16,7 @@ creates the replica set.
 from typing import Optional
 
 from kubetester import try_load
-from kubetester.kubetester import KubernetesTester
+from kubetester.kubetester import KubernetesTester, assert_workload_agent
 from kubetester.kubetester import fixture as yaml_fixture
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_proxy import (
@@ -84,17 +84,21 @@ def replica_set(ops_manager: MongoDBOpsManager, namespace: str, custom_mdb_versi
 
 
 @mark.e2e_om_appdb_mongodb_proxy
-def test_create_ops_manager(ops_manager: MongoDBOpsManager):
+def test_create_ops_manager(ops_manager: MongoDBOpsManager, operator_installation_config: dict[str, str]):
     ops_manager.update()
     # The first start takes long, in particular on an emulated platform.
     ops_manager.om_status().assert_reaches_phase(Phase.Running, timeout=1800)
     ops_manager.appdb_status().assert_reaches_phase(Phase.Running, timeout=900)
+    assert_workload_agent(ops_manager.read_appdb_statefulset(), operator_installation_config, "static-ga")
 
 
 @mark.e2e_om_appdb_mongodb_proxy
-def test_replica_set_reaches_running_phase_under_ops_manager(replica_set: MongoDB):
+def test_replica_set_reaches_running_phase_under_ops_manager(
+    replica_set: MongoDB, operator_installation_config: dict[str, str]
+):
     replica_set.update()
     replica_set.assert_reaches_phase(Phase.Running, timeout=900)
+    assert_workload_agent(replica_set.read_statefulset(), operator_installation_config, "static-ga")
 
 
 @mark.e2e_om_appdb_mongodb_proxy

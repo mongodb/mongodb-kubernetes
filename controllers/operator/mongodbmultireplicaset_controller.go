@@ -1045,10 +1045,11 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 			stsOverride = item.StatefulSetConfiguration.SpecWrapper.Spec
 		}
 
-		var automationAgentVersion string
-		if architectures.IsRunningStaticArchitecture(mrs.Annotations, r.defaultArchitecture) {
+		var agentImage string
+		architecture := architectures.GetArchitecture(mrs.Annotations, r.defaultArchitecture)
+		if architecture != architectures.NonStatic {
 			if !mrs.Spec.IsAgentImageOverridden() {
-				automationAgentVersion, err = r.getAgentVersion(ctx, conn, conn.OpsManagerVersion().VersionString, false, log)
+				agentImage, err = r.getStaticAgentImage(ctx, r.imageUrls, conn, conn.OpsManagerVersion().VersionString, false, architecture, log)
 				if err != nil {
 					log.Errorf("Impossible to get agent version, please override the agent image by providing a pod template")
 					return workflow.Failed(xerrors.Errorf("Failed to get agent version: %w", err))
@@ -1092,7 +1093,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 			WithAdditionalMongodConfig(mrs.Spec.GetAdditionalMongodConfig()),
 			WithInitDatabaseNonStaticImage(images.ContainerImage(r.imageUrls, util.InitDatabaseImageUrlEnv, r.initDatabaseNonStaticImageVersion)),
 			WithDatabaseNonStaticImage(images.ContainerImage(r.imageUrls, util.NonStaticDatabaseEnterpriseImage, r.databaseNonStaticImageVersion)),
-			WithAgentImage(images.ContainerImage(r.imageUrls, util.AgentImageUrlEnv, automationAgentVersion)),
+			WithAgentImage(agentImage),
 			WithCustomAgentURL(r.customAgentURL),
 
 			WithMongodbImage(images.GetOfficialImage(r.imageUrls, mrs.Spec.Version, mrs.GetAnnotations(), r.defaultArchitecture, r.defaultImageType)),

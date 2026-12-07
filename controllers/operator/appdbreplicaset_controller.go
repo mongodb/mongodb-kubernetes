@@ -949,17 +949,18 @@ func (r *ReconcileAppDbReplicaSet) ReconcileAppDB(ctx context.Context, opsManage
 		MongodbProxyImage: r.mongodbProxyImage,
 		ImagePullPolicy:   r.imagePullPolicy,
 	}
-	if architectures.IsRunningStaticArchitecture(opsManager.Annotations, r.defaultArchitecture) {
+	architecture := architectures.GetArchitecture(opsManager.Annotations, r.defaultArchitecture)
+	if architecture != architectures.NonStatic {
 		if !rs.PodSpec.IsAgentImageOverridden() {
 			// Because OM is not available when starting AppDB, we read the version from the mapping
 			// We plan to change this in the future, but for the sake of simplicity we leave it that way for the moment
 			// It avoids unnecessary reconciles, race conditions...
-			agentVersion, err := r.getAgentVersion(ctx, nil, opsManager.Spec.Version, true, log)
+			agentImage, err := r.getStaticAgentImage(ctx, r.imageUrls, nil, opsManager.Spec.Version, true, architecture, log)
 			if err != nil {
 				log.Errorf("Impossible to get agent version, please override the agent image by providing a pod template")
 				return r.updateStatus(ctx, opsManager, workflow.Failed(xerrors.Errorf("Failed to get agent version: %w. Please use spec.statefulSet to supply proper Agent version", err)), log)
 			}
-			appdbOpts.AgentImage = images.ContainerImage(r.imageUrls, util.AgentImageUrlEnv, agentVersion)
+			appdbOpts.AgentImage = agentImage
 		}
 	} else {
 		// AgentImageEnv contains the full container image uri e.g. quay.io/mongodb/mongodb-agent:107.0.0.8502-1

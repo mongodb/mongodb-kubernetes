@@ -47,6 +47,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/agentVersionManagement"
 	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	"github.com/mongodb/mongodb-kubernetes/pkg/dns"
+	"github.com/mongodb/mongodb-kubernetes/pkg/images"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/annotations"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
@@ -103,9 +104,10 @@ type ReconcileCommonController struct {
 
 	resourceWatcher *watch.ResourceWatcher
 
-	customAgentURL      string
-	omMetrics           OMMetricsMultiplexer
-	agentErrorsThrottle func(key any) bool
+	customAgentURL         string
+	staticGATestAgentImage string
+	omMetrics              OMMetricsMultiplexer
+	agentErrorsThrottle    func(key any) bool
 }
 
 // OMMetricsMultiplexer must be passed as a true nil, not a typed-nil pointer.
@@ -164,10 +166,11 @@ func NewReconcileCommonController(ctx context.Context, client client.Client, omM
 			VaultClient: vaultClient,
 			KubeClient:  newClient,
 		},
-		resourceWatcher:     watch.NewResourceWatcher(),
-		customAgentURL:      customAgentURL,
-		omMetrics:           omMetrics,
-		agentErrorsThrottle: util.NewThrottle(agentErrorsLogInterval),
+		resourceWatcher:        watch.NewResourceWatcher(),
+		customAgentURL:         customAgentURL,
+		staticGATestAgentImage: env.ReadOrDefault("MDB_STATIC_GA_TEST_AGENT_IMAGE", ""), // nolint:forbidigo
+		omMetrics:              omMetrics,
+		agentErrorsThrottle:    util.NewThrottle(agentErrorsLogInterval),
 	}
 	return rc
 }
@@ -1323,14 +1326,12 @@ func (r *ReconcileCommonController) setupInternalClusterAuthIfItHasChanged(ctx c
 	return err
 }
 
-// getAgentVersion resolves the agent version to use. When customAgentURL is set,
-// the version is extracted from the URL filename, overriding the Ops Manager API,
-// mapping file, and Cloud Manager paths.
-func (r *ReconcileCommonController) getAgentVersion(ctx context.Context, conn om.Connection, omVersion string, isAppDB bool, log *zap.SugaredLogger) (string, error) {
-	// When a custom agent URL is set, derive the version from the URL filename.
-	// This overrides all other version resolution (Ops Manager API, mapping, Cloud Manager).
+func (r *ReconcileCommonController) getStaticAgentImage(ctx context.Context, imageUrls images.ImageUrls, conn om.Connection, omVersion string, isAppDB bool, architecture architectures.DefaultArchitecture, log *zap.SugaredLogger) (string, error) {
 	if r.customAgentURL != "" {
-		return agentVersionFromURL(r.customAgentURL), nil
+		return images.ContainerImage(imageUrls, util.AgentImageUrlEnv, agentVersionFromURL(r.customAgentURL)), nil
+	}
+	if architecture == architectures.StaticGA && r.staticGATestAgentImage != "" {
+		return r.staticGATestAgentImage, nil
 	}
 
 	m, err := agentVersionManagement.GetAgentVersionManager()
@@ -1343,7 +1344,7 @@ func (r *ReconcileCommonController) getAgentVersion(ctx context.Context, conn om
 		return "", err
 	} else {
 		log.Debugf("Using agent version %s", agentVersion)
-		return agentVersion, nil
+		return images.ContainerImage(imageUrls, util.AgentImageUrlEnv, agentVersion), nil
 	}
 }
 
