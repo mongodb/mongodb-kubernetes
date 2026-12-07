@@ -156,8 +156,9 @@ Automatic PR checks are gated by GitHub PR labels via `required_labels` on the `
 in
 `.evergreen.yml` ([Evergreen docs](https://docs.devprod.prod.corp.mongodb.com/evergreen/Project-Configuration/Project-and-Distro-Settings#label-based-pr-testing)).
 Without any label only the always-on PR checks run: unit tests, lint/pre-commit, and the OCP version drift check. The
-`evergreen:e2e-light` label remains available to select e2e-light tasks on PR patches. Separately, the manual
-`staging` patch alias selects only e2e-light tasks from `e2e_test_suite` variants; it does not select other variants
+`evergreen:e2e-light` label runs the light tasks on representative variants. Use `evergreen:e2e-light-matrix`
+for the same task tag across the broader variant matrix. The manual `staging` patch alias uses that broader
+selection. It does not select other variants
 tagged `staging`, run the full E2E suite, or promote. Full E2E variants and their prerequisites are run with a separate
 manual `test_all` patch against a chosen merge commit, with mckci promotion only after all tests in that
 patch pass.
@@ -167,7 +168,8 @@ patch pass.
 | `evergreen:e2e-all`        | `e2e_test_suite`     | ~1320 tasks, every e2e variant; It **MUST** only be applied manually by a human engineer because it's extremely expensive (see "Choosing a label") |
 | `evergreen:e2e-default`    | `e2e_test_suite`     | ~540 tasks, e2e suite minus static, OM7 and race variants; close to the former default PR set                  |
 | `evergreen:e2e-medium`     | `e2e_test_suite`     | ~320 tasks tagged `e2e_medium` across static/non-static, OM 7/8/9, multi-cluster                               |
-| `evergreen:e2e-light`      | `e2e_test_suite`     | ~170 tasks tagged `e2e_light`: smallest subset (strict subset of `e2e-medium`) for most PRs                    |
+| `evergreen:e2e-light`      | `e2e_light_variant`  | Tasks tagged `e2e_light` on one representative variant per scenario, including static MongoDB single-cluster |
+| `evergreen:e2e-light-matrix` | `e2e_test_suite`   | Tasks tagged `e2e_light` across the original matrix, including more static images and Ops Manager versions |
 | `evergreen:e2e-static`     | `static`             | Full static matrix. Seldom used: `evergreen:e2e-static-light` is almost always the better choice; apply it only when deliberately chosen |
 | `evergreen:e2e-static-light` | `static_light`       | ~230 tasks: one static run per scenario (MDB, OM9, operator, OLM, custom domain, multi-cluster) + shared init/build; the default static choice for PRs |
 | `evergreen:e2e-non-static` | `non_static`         | Non-static e2e variants + shared init/build                                                                    |
@@ -198,7 +200,8 @@ applies on top — a labeled variant whose paths don't match the PR's changed fi
 
 ### Choosing a label
 
-Start with `evergreen:e2e-light` and add `e2e-medium`, `e2e-default` or a dimension label (`e2e-static-light`, `om7`, `om9`,
+Start with `evergreen:e2e-light`. Use `evergreen:e2e-light-matrix` when you need the light tasks across the original matrix.
+For other coverage, add `e2e-medium`, `e2e-default` or a dimension label (`e2e-static-light`, `om7`, `om9`,
 `race`, ...) only when the change touches that area. For static coverage use `evergreen:e2e-static-light`. Apply
 `evergreen:e2e-static` only when you deliberately need the full static matrix: it is seldom used, and the light set is
 almost always the better choice.

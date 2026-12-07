@@ -409,10 +409,14 @@ github_pr_aliases:
     task: ".*"
     required_labels:
       - "evergreen:e2e-default"
-  - variant_tags: [ "e2e_test_suite" ]
+  - variant_tags: [ "e2e_light_variant" ]
     task_tags: [ "e2e_light" ]
     required_labels:
       - "evergreen:e2e-light"
+  - variant_tags: [ "e2e_test_suite" ]
+    task_tags: [ "e2e_light" ]
+    required_labels:
+      - "evergreen:e2e-light-matrix"
   - variant_tags: [ "e2e_test_suite" ]
     task_tags: [ "e2e_medium" ]
     required_labels:
@@ -1819,7 +1823,7 @@ buildvariants:
   - name: e2e_custom_domain_mdb_kind_ubi_cloudqa
     batchtime: 60
     display_name: e2e_custom_domain_mdb_kind_ubi_cloudqa
-    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static" ]
+    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static", "e2e_light_variant" ]
     allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_no_om_image_dependency
     run_on:
@@ -1840,7 +1844,7 @@ buildvariants:
   - name: e2e_static_mdb_kind_ubi_cloudqa
     batchtime: 60
     display_name: e2e_static_mdb_kind_ubi_cloudqa
-    tags: [ "test_all", "cloudqa", "e2e_test_suite", "static", "static_light" ]
+    tags: [ "test_all", "cloudqa", "e2e_test_suite", "static", "static_light", "e2e_light_variant" ]
     allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_no_om_image_dependency
     run_on:
@@ -1886,7 +1890,7 @@ buildvariants:
   - name: e2e_mdb_kind_ubi_cloudqa_large
     batchtime: 60
     display_name: e2e_mdb_kind_ubi_cloudqa_large
-    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static" ]
+    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static", "e2e_light_variant" ]
     allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_no_om_image_dependency
     run_on:
@@ -2047,7 +2051,7 @@ buildvariants:
   # Ops Manager Tests for the 9.0 release candidate
   - name: e2e_om90_kind_ubi
     display_name: e2e_om90_kind_ubi
-    tags: [ "test_all", "e2e_test_suite", "om9", "non_static" ]
+    tags: [ "test_all", "e2e_test_suite", "om9", "non_static", "e2e_light_variant" ]
     allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2204-medium-high-memory
@@ -2089,7 +2093,7 @@ buildvariants:
 
   - name: e2e_om90_kind_ubi_large
     display_name: e2e_om90_kind_ubi_large
-    tags: [ "test_all", "e2e_test_suite", "om9", "non_static" ]
+    tags: [ "test_all", "e2e_test_suite", "om9", "non_static", "e2e_light_variant" ]
     allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
@@ -2357,7 +2361,7 @@ buildvariants:
   - name: e2e_multi_cluster_kind
     batchtime: 60
     display_name: e2e_multi_cluster_kind
-    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static", "multi_cluster" ]
+    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static", "multi_cluster", "e2e_light_variant" ]
     allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_om8_dependency
     run_on:
@@ -2425,7 +2429,7 @@ buildvariants:
   # The multi-cluster OM variants below run against the 9.0 release candidate.
   - name: e2e_multi_cluster_om_appdb
     display_name: e2e_multi_cluster_om_appdb
-    tags: [ "test_all", "e2e_test_suite", "om9", "non_static", "multi_cluster" ]
+    tags: [ "test_all", "e2e_test_suite", "om9", "non_static", "multi_cluster", "e2e_light_variant" ]
     allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_om9_dependency
     run_on:
@@ -2503,7 +2507,7 @@ buildvariants:
   - name: e2e_operator_kind_ubi_cloudqa
     batchtime: 60
     display_name: e2e_operator_kind_ubi_cloudqa
-    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static" ]
+    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static", "e2e_light_variant" ]
     allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_no_om_image_dependency
     run_on:
@@ -2535,7 +2539,7 @@ buildvariants:
 
   - name: e2e_kind_olm_ubi
     display_name: e2e_kind_olm_ubi
-    tags: [ "test_all", "e2e_test_suite", "non_static" ]
+    tags: [ "test_all", "e2e_test_suite", "non_static", "e2e_light_variant" ]
     allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
