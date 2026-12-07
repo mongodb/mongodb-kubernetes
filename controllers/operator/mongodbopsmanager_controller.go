@@ -123,7 +123,7 @@ type OpsManagerReconciler struct {
 
 var _ reconcile.Reconciler = &OpsManagerReconciler{}
 
-func NewOpsManagerReconciler(ctx context.Context, kubeClient client.Client, memberClustersMap map[string]client.Client, imageUrls images.ImageUrls, initDatabaseVersion, initOpsManagerImageVersion string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, omFunc om.ConnectionFactory, initializer api.Initializer, adminProvider api.AdminProvider) *OpsManagerReconciler {
+func NewOpsManagerReconciler(ctx context.Context, kubeClient client.Client, memberClustersMap map[string]client.Client, imageUrls images.ImageUrls, initDatabaseVersion, initOpsManagerImageVersion string, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, mongodbProxyImage string, imagePullPolicy corev1.PullPolicy, omFunc om.ConnectionFactory, initializer api.Initializer, adminProvider api.AdminProvider) *OpsManagerReconciler {
 	return &OpsManagerReconciler{
 		ReconcileCommonController:  NewReconcileCommonController(ctx, kubeClient, nil),
 		omConnectionFactory:        omFunc,
@@ -137,6 +137,8 @@ func NewOpsManagerReconciler(ctx context.Context, kubeClient client.Client, memb
 		initOpsManagerImageVersion: initOpsManagerImageVersion,
 		defaultArchitecture:        defaultArchitecture,
 		defaultImageType:           defaultImageType,
+		mongodbProxyImage:          mongodbProxyImage,
+		imagePullPolicy:            imagePullPolicy,
 	}
 }
 
@@ -1634,9 +1636,7 @@ func AddOpsManagerController(
 	// registering watches or doing anything with cert-manager resources.
 	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
 
-	reconciler := NewOpsManagerReconciler(ctx, mgr.GetClient(), multicluster.ClustersMapToClientMap(memberClustersMap), imageUrls, initDatabaseVersion, initOpsManagerImageVersion, defaultArchitecture, defaultImageType, om.NewOpsManagerConnection, &api.DefaultInitializer{}, api.NewOmAdmin)
-	reconciler.mongodbProxyImage = mongodbProxyImage
-	reconciler.imagePullPolicy = imagePullPolicy
+	reconciler := NewOpsManagerReconciler(ctx, mgr.GetClient(), multicluster.ClustersMapToClientMap(memberClustersMap), imageUrls, initDatabaseVersion, initOpsManagerImageVersion, defaultArchitecture, defaultImageType, mongodbProxyImage, imagePullPolicy, om.NewOpsManagerConnection, &api.DefaultInitializer{}, api.NewOmAdmin)
 	reconciler.certManagerReadiness = certManagerReadiness
 	c, err := controller.New(util.MongoDbOpsManagerController, mgr, controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: env.ReadIntOrDefault(util.MaxConcurrentReconcilesEnv, 1)}) // nolint:forbidigo
 	if err != nil {

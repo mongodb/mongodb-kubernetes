@@ -13,7 +13,6 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/probes"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/resourcerequirements"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
-	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
 )
 
 const (
@@ -28,12 +27,12 @@ const (
 	appdbAutomationConfigEnv = "AUTOMATION_CONFIG_MAP"
 )
 
-func appdbMongodbAgentContainer(automationConfigSecretName string, volumeMounts []corev1.VolumeMount, agentImage string, command []string) container.Modification {
+func appdbMongodbAgentContainer(automationConfigSecretName string, volumeMounts []corev1.VolumeMount, agentImage string, pullPolicy corev1.PullPolicy, command []string) container.Modification {
 	_, containerSecurityContext := podtemplatespec.WithDefaultSecurityContextsModifications()
 	return container.Apply(
 		container.WithName(util.AgentContainerName),
 		container.WithImage(agentImage),
-		container.WithImagePullPolicy(corev1.PullPolicy(env.ReadOrPanic(util.ImagePullPolicyEnv))), // nolint:forbidigo
+		container.WithImagePullPolicy(pullPolicy),
 		container.WithReadinessProbe(appdbDefaultReadiness()),
 		container.WithResourceRequirements(resourcerequirements.Defaults()),
 		container.WithVolumeMounts(volumeMounts),
@@ -65,14 +64,14 @@ func appdbMongodbAgentContainer(automationConfigSecretName string, volumeMounts 
 	)
 }
 
-func appdbVersionUpgradeHookInit(volumeMount []corev1.VolumeMount, versionUpgradeHookImage string) container.Modification {
+func appdbVersionUpgradeHookInit(volumeMount []corev1.VolumeMount, versionUpgradeHookImage string, pullPolicy corev1.PullPolicy) container.Modification {
 	_, containerSecurityContext := podtemplatespec.WithDefaultSecurityContextsModifications()
 	return container.Apply(
 		container.WithName(appdbVersionUpgradeHookName),
 		container.WithCommand([]string{"cp", "version-upgrade-hook", "/hooks/version-upgrade"}),
 		container.WithImage(versionUpgradeHookImage),
 		container.WithResourceRequirements(resourcerequirements.Defaults()),
-		container.WithImagePullPolicy(corev1.PullPolicy(env.ReadOrPanic(util.ImagePullPolicyEnv))), // nolint:forbidigo
+		container.WithImagePullPolicy(pullPolicy),
 		container.WithVolumeMounts(volumeMount),
 		containerSecurityContext,
 	)
@@ -104,13 +103,13 @@ func appdbLogsPvc(logsVolumeName string) persistentvolumeclaim.Modification {
 
 // appdbReadinessProbeInit returns a modification function which will add the readiness probe container.
 // this container will copy the readiness probe binary into the /opt/scripts directory.
-func appdbReadinessProbeInit(volumeMount []corev1.VolumeMount, readinessProbeImage string) container.Modification {
+func appdbReadinessProbeInit(volumeMount []corev1.VolumeMount, readinessProbeImage string, pullPolicy corev1.PullPolicy) container.Modification {
 	_, containerSecurityContext := podtemplatespec.WithDefaultSecurityContextsModifications()
 	return container.Apply(
 		container.WithName(AppDBReadinessProbeContainerName),
 		container.WithCommand([]string{"cp", "/probes/readinessprobe", "/opt/scripts/readinessprobe"}),
 		container.WithImage(readinessProbeImage),
-		container.WithImagePullPolicy(corev1.PullPolicy(env.ReadOrPanic(util.ImagePullPolicyEnv))), // nolint:forbidigo
+		container.WithImagePullPolicy(pullPolicy),
 		container.WithVolumeMounts(volumeMount),
 		container.WithResourceRequirements(resourcerequirements.Defaults()),
 		containerSecurityContext,

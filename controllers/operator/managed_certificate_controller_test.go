@@ -767,7 +767,7 @@ func TestShardedClusterManagedCertificate_CAFilePathIsBundleHash(t *testing.T) {
 	sc := test.DefaultClusterBuilder().SetSecurity(mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(sc)
-	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{Ready: true})
 
 	// the first reconcile creates the Certificates, then cert-manager issues them
 	_, err := reconciler.Reconcile(ctx, requestFromObject(sc))
@@ -1208,7 +1208,7 @@ func TestShardedClusterManagedCertificate_DisallowedIssuerFailsReconcile(t *test
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(sc)
 	readiness := certs.CertManagerReadiness{Ready: true, AllowedIssuers: certs.ParseAllowedIssuers("Issuer/mdb-certs")}
-	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, readiness)
+	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, readiness)
 
 	_, err := reconciler.Reconcile(ctx, requestFromObject(sc))
 	require.NoError(t, err)

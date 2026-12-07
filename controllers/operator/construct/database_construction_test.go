@@ -200,46 +200,37 @@ func createMongosSpec(sc *mdbv1.MongoDB) *mdbv1.ShardedClusterComponentSpec {
 	return shardSpec
 }
 
-func TestStatefulsetCreationPanicsIfEnvVariablesAreNotSet(t *testing.T) {
-	t.Run("Empty Image Pull Policy", func(t *testing.T) {
-		t.Setenv(util.ImagePullPolicyEnv, "")
-		sc := mdbv1.NewClusterBuilder().Build()
-
-		kubeClient, _ := mock.NewDefaultFakeClient(sc)
-		shardSpec, memberCluster := createShardSpecAndDefaultCluster(kubeClient, sc)
-		configServerSpec := createConfigSrvSpec(sc)
-		mongosSpec := createMongosSpec(sc)
-
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ShardOptions(0, shardSpec, memberCluster.Name), zap.S())
+// The pull policy reaches the containers through the options. The operator environment no longer
+// decides it, so an empty IMAGE_PULL_POLICY does not change the rendered StatefulSet.
+func TestStatefulSetUsesThePullPolicyFromTheOptions(t *testing.T) {
+	for _, architecture := range []architectures.DefaultArchitecture{architectures.NonStatic, architectures.Static} {
+		t.Run(string(architecture), func(t *testing.T) {
+			t.Setenv(util.ImagePullPolicyEnv, "")
+			rs := mdbv1.NewReplicaSetBuilder().Build()
+			sts := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions(),
+				WithDefaultArchitecture(architecture),
+				func(o *DatabaseStatefulSetOptions) { o.ImagePullPolicy = corev1.PullNever },
+			), zap.S())
+			// The static architecture runs the Agent in its own container, the non-static one runs it
+			// in the database container. Exactly one container carries the pull policy in both.
+			withPolicy := 0
+			for _, c := range sts.Spec.Template.Spec.Containers {
+				if c.ImagePullPolicy == corev1.PullNever {
+					withPolicy++
+				}
+			}
+			assert.Equal(t, 1, withPolicy, "the container that carries the pull policy must use the option value")
 		})
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ConfigServerOptions(configServerSpec, memberCluster.Name), zap.S())
-		})
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, MongosOptions(mongosSpec, memberCluster.Name), zap.S())
-		})
-	})
+	}
 }
 
-func TestStatefulsetCreationPanicsIfEnvVariablesAreNotSetStatic(t *testing.T) {
-	t.Run("Empty Image Pull Policy", func(t *testing.T) {
-		t.Setenv(util.ImagePullPolicyEnv, "")
-		sc := mdbv1.NewClusterBuilder().Build()
-		kubeClient, _ := mock.NewDefaultFakeClient(sc)
-		shardSpec, memberCluster := createShardSpecAndDefaultCluster(kubeClient, sc)
-		configServerSpec := createConfigSrvSpec(sc)
-		mongosSpec := createMongosSpec(sc)
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ShardOptions(0, shardSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
-		})
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ConfigServerOptions(configServerSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
-		})
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, MongosOptions(mongosSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
-		})
-	})
+func TestStatefulSetIgnoresThePullPolicyFromTheEnvironment(t *testing.T) {
+	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullAlways))
+	rs := mdbv1.NewReplicaSetBuilder().Build()
+	sts := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	for _, c := range sts.Spec.Template.Spec.Containers {
+		assert.NotEqual(t, corev1.PullAlways, c.ImagePullPolicy, "container %s", c.Name)
+	}
 }
 
 func TestStatefulsetCreationSuccessful(t *testing.T) {

@@ -62,10 +62,7 @@ func TestBuildStatefulSet_StaticMountsInitDatabaseImage(t *testing.T) {
 	agent := spec.Containers[0]
 	assert.Equal(t, util.AgentContainerName, agent.Name)
 	assert.Contains(t, agent.VolumeMounts, initDatabaseImageVolumeMount())
-	if !assert.Len(t, agent.Command, 3) {
-		return
-	}
-	assert.Contains(t, agent.Command[2], "exec "+staticAgentLauncherPath)
+	assert.Equal(t, staticAgentLauncherCommand(false), agent.Command)
 	assert.Equal(t, []string{staticDatabaseLivenessProbeCmd}, agent.LivenessProbe.Exec.Command)
 	assert.Equal(t, []string{staticDatabaseReadinessProbeCmd}, agent.ReadinessProbe.Exec.Command)
 	assert.Equal(t, []string{staticDatabaseLivenessProbeCmd}, agent.StartupProbe.Exec.Command)
