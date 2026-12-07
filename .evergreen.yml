@@ -414,10 +414,6 @@ github_pr_aliases:
     required_labels:
       - "evergreen:e2e-light"
   - variant_tags: [ "e2e_test_suite" ]
-    task_tags: [ "e2e_light" ]
-    required_labels:
-      - "evergreen:e2e-light-matrix"
-  - variant_tags: [ "e2e_test_suite" ]
     task_tags: [ "e2e_medium" ]
     required_labels:
       - "evergreen:e2e-medium"
