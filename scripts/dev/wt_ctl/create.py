@@ -245,7 +245,11 @@ class Create:
         refresh_worktree(self.runner, self.wt)
 
     def start_devcontainer(self, devc: DevcontainerDomain) -> None:
+        # `up` skips postStartCommand, and its context switch, for a container that is already running.
+        was_running = devc.is_running()
         devc.prepare_and_up(self.log("devcontainer"))
+        if was_running:
+            devc.switch_context(self.log("devcontainer"))
         copy_to_container(self.runner, devc, self.wt)
         if self.evg_name:
             EvgDomain(self.runner).check_tunnel(devc)

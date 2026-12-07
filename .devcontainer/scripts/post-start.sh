@@ -3,6 +3,12 @@
 
 set -euo pipefail
 
+# Refresh context.devc.env for the context of .generated/.current_context before wt-ctl below sources devenv.
+if ! bash /workspace/.devcontainer/scripts/on-create/01-switch-context.sh; then
+  echo "post-start: error: switch_context.sh failed; run 'make switch context=<variant>' in the container" >&2
+  exit 1
+fi
+
 # wt-ctl and make run in-container commands as `bash -lc` without a tty. The base
 # image's ~/.bash_logout then runs clear_console, which fails without TERM, and its
 # status becomes the command's. Clear the screen only for an interactive login.

@@ -47,8 +47,10 @@ workdir or of `$HOME`), and `scripts/dev/devenv` loads the shared file and then 
 Evergreen task host the shared file also holds the whole environment of the shell that ran `make switch`: the agent's
 `TMPDIR` and `GOCACHE`, and the cache directories `wt-ctl` sets. Those name host paths, so a container does not load a
 line of the shared file that is also in `context.host.env`: it keeps the value it had, or none, and its own file supplies
-the paths of its side. The Go root is the one other value `devenv` puts back (the container has its own). `root-context`
-also picks the side's kubeconfig:
+the paths of its side. The Go root is the one other value `devenv` puts back (the container has its own). The
+container switches to the context of `.generated/.current_context` on every start (`postStartCommand`), and
+`wt-ctl create` switches it again after `devcontainer up` of a container that was already running, which skips
+`postStartCommand`. `root-context` also picks the side's kubeconfig:
 
 | File | Used by | Servers |
 |---|---|---|

@@ -10,7 +10,8 @@ from ..errors import WtCtlError
 from ..runner import Runner
 
 # What every in-container command starts with: bash -l alone does not load the checkout's env.
-IN_DEVENV = "set -Eeou pipefail; cd /workspace; . /workspace/scripts/dev/devenv; "
+IN_WORKSPACE = "set -Eeou pipefail; cd /workspace; "
+IN_DEVENV = IN_WORKSPACE + ". /workspace/scripts/dev/devenv; "
 
 
 def project_name(worktree: Path) -> str:
@@ -46,10 +47,14 @@ class DevcontainerDomain:
         for verb in ("build", "up"):
             self.runner.stream(self._cli(verb), log_path=log, cwd=self.worktree, env=self.env)
 
-    def bash(self, script: str, log: Path) -> None:
-        """Run ``script`` in the container with the checkout's env loaded."""
-        argv = self._cli("exec", "bash", "-lc", IN_DEVENV + script)
+    def bash(self, script: str, log: Path, devenv: bool = True) -> None:
+        """Run ``script`` in the container, with the checkout's env loaded unless ``devenv`` is false."""
+        argv = self._cli("exec", "bash", "-lc", (IN_DEVENV if devenv else IN_WORKSPACE) + script)
         self.runner.stream(argv, log_path=log, cwd=self.worktree, env=self.env)
+
+    def switch_context(self, log: Path) -> None:
+        """Write context.devc.env for ``.generated/.current_context``, without devenv."""
+        self.bash("bash .devcontainer/scripts/on-create/01-switch-context.sh", log, devenv=False)
 
     def attach(self, args: list[str]) -> None:
         """A shell in the container (the tmux layout), or ``args`` run there. Does not return."""
