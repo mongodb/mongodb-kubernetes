@@ -53,6 +53,8 @@ func databaseAgentSettings(opts DatabaseStatefulSetOptions, runtime agentRuntime
 	if runtime.architecture == string(architectures.StaticGA) {
 		settings[mongodbToolsPathFlag] = agentToolsPath
 		settings[mongodProxyAddressFlag] = MongodbProxyAddress
+		// The health probe calls the agent's health server, which only starts when the port is set.
+		settings["healthPort"] = strconv.Itoa(agentHealthPort)
 	}
 	return settings
 }

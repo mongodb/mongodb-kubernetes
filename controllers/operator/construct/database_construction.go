@@ -12,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -1237,16 +1238,40 @@ func DatabaseLivenessProbe() probes.Modification {
 	return databaseLivenessProbe(databaseLivenessProbeCommand)
 }
 
+// agentHealthPort is the port the agent's health server listens on, reserved for the liveness and startup probes.
+// Product security cleared a read only health endpoint on the pod IP with its own reserved port (RNDSEC-5639).
+const agentHealthPort = 5001
+
+// agentHealthProbeHandler is the handler the agent serves on its health port. The answer is only healthy or not: the
+// status data stays on the localhost status server.
+func agentHealthProbeHandler() corev1.ProbeHandler {
+	return corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/v1/health", Port: intstr.FromInt(agentHealthPort)}}
+}
+
 // staticGAAgentLivenessProbe keeps the pod alive while the agent runs. It does not prove that mongod is alive: the
 // proxy starts mongod only after the agent asks for it, so a liveness check of mongod would restart the pod during
 // that window. The agent reports a dead mongod through its own status and readiness.
 func staticGAAgentLivenessProbe() probes.Modification {
-	return databaseLivenessProbe(staticDatabaseLivenessProbeCmd)
+	return probes.Apply(
+		probes.WithHandler(agentHealthProbeHandler()),
+		probes.WithInitialDelaySeconds(10),
+		probes.WithTimeoutSeconds(30),
+		probes.WithPeriodSeconds(30),
+		probes.WithSuccessThreshold(1),
+		probes.WithFailureThreshold(6),
+	)
 }
 
-// staticGAAgentStartupProbe uses the liveness script, as DatabaseStartupProbe does for the shared agent container.
+// staticGAAgentStartupProbe reads the same health endpoint, with a wider budget for the agent's own startup.
 func staticGAAgentStartupProbe() probes.Modification {
-	return databaseStartupProbe(staticDatabaseLivenessProbeCmd)
+	return probes.Apply(
+		probes.WithHandler(agentHealthProbeHandler()),
+		probes.WithInitialDelaySeconds(1),
+		probes.WithTimeoutSeconds(30),
+		probes.WithPeriodSeconds(20),
+		probes.WithSuccessThreshold(1),
+		probes.WithFailureThreshold(10),
+	)
 }
 
 func staticGAAgentReadinessProbe() probes.Modification {

@@ -93,6 +93,22 @@ func TestMongodbProxyRunsMongodThroughTheProxy(t *testing.T) {
 		assert.False(t, found)
 	})
 
+	t.Run("the liveness and startup probes call the agent's health port", func(t *testing.T) {
+		agent := containerByName(t, sts, util.AgentContainerName)
+		for _, probe := range map[string]*corev1.Probe{"liveness": agent.LivenessProbe, "startup": agent.StartupProbe} {
+			require.NotNil(t, probe)
+			require.NotNil(t, probe.HTTPGet)
+			assert.Equal(t, "/v1/health", probe.HTTPGet.Path)
+			assert.Equal(t, int32(agentHealthPort), probe.HTTPGet.Port.IntVal)
+			assert.Nil(t, probe.Exec)
+		}
+
+		// The status server stays on localhost, so it keeps serving the full status to the reporter only.
+		readiness := agent.ReadinessProbe
+		require.NotNil(t, readiness.Exec)
+		assert.Equal(t, []string{staticDatabaseReadinessProbeCmd}, readiness.Exec.Command)
+	})
+
 	t.Run("the agent launcher checks the image volume before it runs", func(t *testing.T) {
 		agent := containerByName(t, sts, util.AgentContainerName)
 		require.Len(t, agent.Command, 3)
