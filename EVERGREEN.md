@@ -167,7 +167,7 @@ patch pass.
 | `evergreen:e2e-all`        | `e2e_test_suite`     | ~1320 tasks, every e2e variant; It **MUST** only be applied manually by a human engineer because it's extremely expensive (see "Choosing a label") |
 | `evergreen:e2e-default`    | `e2e_test_suite`     | ~540 tasks, e2e suite minus static, OM7 and race variants; close to the former default PR set                  |
 | `evergreen:e2e-medium`     | `e2e_test_suite`     | ~320 tasks tagged `e2e_medium` across static/non-static, OM 7/8/9, multi-cluster                               |
-| `evergreen:e2e-light`      | `e2e_light_variant`  | Tasks tagged `e2e_light` on one representative variant per scenario, including static MongoDB single-cluster |
+| `evergreen:e2e-light`      | Explicit variant names  | Tasks tagged `e2e_light` on one representative variant per scenario, including static MongoDB single-cluster |
 | `evergreen:e2e-static`     | `static`             | Full static matrix. Seldom used: `evergreen:e2e-static-light` is almost always the better choice; apply it only when deliberately chosen |
 | `evergreen:e2e-static-light` | `static_light`       | ~230 tasks: one static run per scenario (MDB, OM9, operator, OLM, custom domain, multi-cluster) + shared init/build; the default static choice for PRs |
 | `evergreen:e2e-non-static` | `non_static`         | Non-static e2e variants + shared init/build                                                                    |
