@@ -2423,7 +2423,6 @@ buildvariants:
     display_name: e2e_mck_devcontainer_local_kind
     tags: [ "devcontainer" ]
     allowed_requesters: [ "patch", "github_pr" ]
-    <<: *production_code_paths
     run_on:
       - ubuntu2404-large
     tasks:

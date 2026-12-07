@@ -1,4 +1,5 @@
 import ipaddress
+import re
 from pathlib import Path
 
 import pytest
@@ -13,14 +14,23 @@ from wt_ctl.domains.network import (
 from wt_ctl.errors import WorktreeIndexError, WtCtlError
 
 ROOT_CONTEXT = Path(__file__).resolve().parents[2] / "contexts" / "root-context"
+EXPORTED_POOLS = re.findall(r"^export (KIND_METALLB_RANGE_\w+)=", ROOT_CONTEXT.read_text(), re.MULTILINE)
 
 
 def test_worktree_values_move_the_pools_of_root_context_to_the_row_of_the_index():
-    values = worktree_values(0, ROOT_CONTEXT.read_text())
+    text = ROOT_CONTEXT.read_text()
+    values = worktree_values(0, text)
 
     assert values["WORKTREE_PREFIX"] == "devc0-"
     assert values["KIND_METALLB_RANGE_CLUSTER_1"] == "172.18.128.210-172.18.128.219"
-    assert len([name for name in values if name.startswith("KIND_METALLB_RANGE_")]) == 6
+    pools = {name: value for name, value in values.items() if name.startswith("KIND_METALLB_RANGE_")}
+    assert sorted(pools) == sorted(EXPORTED_POOLS)
+    assert not any(".255." in value for value in pools.values())
+
+    unquoted = text.replace('="172.18.255.230-', "=172.18.255.230-")
+    assert unquoted != text
+    with pytest.raises(WorktreeIndexError):
+        worktree_values(0, unquoted)
 
 
 @pytest.mark.parametrize("index, row", [(5, "133"), (INDEX_HI, "254")])
@@ -36,14 +46,14 @@ def test_worktree_values_refuse_an_index_without_a_row():
         worktree_values(INDEX_HI + 1, ROOT_CONTEXT.read_text())
 
 
-@pytest.mark.parametrize("evg_host_name, expected_lines", [("", 7), ("h1", 8)])
-def test_worktree_context_has_only_literal_export_lines(tmp_path, evg_host_name, expected_lines):
+@pytest.mark.parametrize("evg_host_name", ["", "h1"])
+def test_worktree_context_has_only_literal_export_lines(tmp_path, evg_host_name):
     path = tmp_path / "worktree-context"
 
     write_worktree_context(path, worktree_values(5, ROOT_CONTEXT.read_text()), evg_host_name)
 
     lines = [line for line in path.read_text().splitlines() if not line.startswith("#")]
-    assert len(lines) == expected_lines
+    assert len(lines) == len(EXPORTED_POOLS) + 1 + bool(evg_host_name)
     assert all(line.startswith("export ") and line.endswith('"') for line in lines)
     assert 'export WORKTREE_PREFIX="devc5-"' in lines
     assert ('export EVG_HOST_NAME="h1"' in lines) == bool(evg_host_name)

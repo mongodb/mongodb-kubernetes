@@ -104,17 +104,24 @@ def worktree_prefix(index: int) -> str:
 
 
 def worktree_values(index: int, root_context_text: str) -> dict[str, str]:
-    """The prefix and the six MetalLB pools of worktree ``index`` as ``{variable: value}``.
+    """The prefix and the MetalLB pools of worktree ``index`` as ``{variable: value}``.
 
     The pools are root-context's default ones with the third octet set to ``128 + index``, so the layout of the
     address plan stays in root-context."""
     worktree_params(index)  # raises for an index without a row
     row = METALLB_ROW_BASE + index
     values = {"WORKTREE_PREFIX": worktree_prefix(index)}
-    for name, pool in re.findall(r'^export (KIND_METALLB_RANGE_\w+)="([^"]+)"', root_context_text, re.MULTILINE):
+    pools = re.findall(
+        r'^export (KIND_METALLB_RANGE_\w+)="(\d+\.\d+\.\d+\.\d+-\d+\.\d+\.\d+\.\d+)"$', root_context_text, re.MULTILINE
+    )
+    exported = len(re.findall(r"^export KIND_METALLB_RANGE_\w+=", root_context_text, re.MULTILINE))
+    if not pools or len(pools) != exported:
+        raise WorktreeIndexError(
+            'root-context must export each KIND_METALLB_RANGE_* as NAME="a.b.c.d-a.b.c.d"; '
+            f"{len(pools)} of {exported} lines match"
+        )
+    for name, pool in pools:
         values[name] = re.sub(r"(\d+\.\d+)\.\d+\.(\d+)", rf"\1.{row}.\2", pool)
-    if len(values) != 7:
-        raise WorktreeIndexError(f"expected six KIND_METALLB_RANGE_* lines in root-context, found {len(values) - 1}")
     return values
 
 
