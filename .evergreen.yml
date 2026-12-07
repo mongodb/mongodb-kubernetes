@@ -409,10 +409,14 @@ github_pr_aliases:
     task: ".*"
     required_labels:
       - "evergreen:e2e-default"
-  - variant_tags: [ "e2e_test_suite" ]
+  - variant_tags: [ "e2e_light_variant" ]
     task_tags: [ "e2e_light" ]
     required_labels:
       - "evergreen:e2e-light"
+  - variant_tags: [ "e2e_test_suite" ]
+    task_tags: [ "e2e_light" ]
+    required_labels:
+      - "evergreen:e2e-light-matrix"
   - variant_tags: [ "e2e_test_suite" ]
     task_tags: [ "e2e_medium" ]
     required_labels:
@@ -1752,215 +1756,7 @@ task_groups:
       - e2e_olm_operator_upgrade_with_resources
       - e2e_olm_meko_operator_upgrade_with_resources
 
-  - name: e2e_mdb_kind_cloudqa_task_group_per_merge
-    max_hosts: -1
-    <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
-    tasks:
-      - e2e_replica_set_exposed_externally
-      - e2e_replica_set_pv
-      - e2e_replica_set_custom_podspec
-      - e2e_replica_set_upgrade_downgrade
-      - e2e_sharded_cluster
-      - e2e_sharded_cluster_upgrade_downgrade
-      - e2e_replica_set_tls_allow
-      - e2e_replica_set
-      - e2e_sharded_cluster_scale_shards
-      - e2e_replica_set_tls_require
-      - e2e_tls_x509_rs
-      - e2e_tls_x509_sc
-      - e2e_replica_set_ldap
-      - e2e_sharded_cluster_ldap
-      - e2e_replica_set_scram_sha_256_user_connectivity
-      - e2e_replica_set_scram_sha_1_upgrade
-      - e2e_sharded_cluster_scram_sha_256_user_connectivity
-      - e2e_replica_set_pv_resize
-      - e2e_replica_set_oidc_m2m_group
-      - e2e_sharded_cluster_oidc_m2m_group
-
-  - name: e2e_mdb_kind_search_task_group_per_merge
-    max_hosts: -1
-    <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
-    tasks:
-      - e2e_search_community_basic
-      - e2e_search_enterprise_basic
-
-  - name: e2e_vm_migration_task_group_per_merge
-    max_hosts: -1
-    <<: [*setup_group, *setup_and_teardown_task_cloudqa, *teardown_group]
-    tasks:
-      - e2e_vm_migration_replicaset_no_auth
-
-  - name: e2e_ops_manager_kind_only_task_group_per_merge
-    max_hosts: -1
-    <<: [ *setup_group, *setup_and_teardown_task, *teardown_group ]
-    tasks:
-      - e2e_om_appdb_scram
-      - e2e_om_ops_manager_backup_light
-      - e2e_om_ops_manager_https_enabled
-
-  - name: e2e_om_kind_search_task_group_per_merge
-    max_hosts: -1
-    <<: [ *setup_group, *setup_and_teardown_task, *teardown_group ]
-    tasks:
-      - e2e_search_community_basic
-      - e2e_search_enterprise_basic
-
-  - name: e2e_multi_cluster_kind_task_group_per_merge
-    max_hosts: -1
-    <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
-    tasks:
-      - e2e_multi_cluster_replica_set
-      - e2e_multi_cluster_scale_up_cluster
-      - e2e_multi_cluster_disaster_recovery
-      - e2e_multi_cluster_sharded_simplest
-      - e2e_sharded_cluster
-      - e2e_sharded_cluster_scale_shards
-      - e2e_sharded_cluster_upgrade_downgrade
-      - e2e_tls_x509_sc
-      - e2e_sharded_cluster_oidc_m2m_group
-
-  - name: e2e_multi_cluster_om_appdb_task_group_per_merge
-    max_hosts: -1
-    <<: [ *setup_group_multi_cluster, *setup_and_teardown_task, *teardown_group ]
-    tasks:
-      - e2e_multi_cluster_appdb
-      - e2e_om_ops_manager_backup_light
-      - e2e_om_appdb_scram
-      - e2e_om_ops_manager_https_enabled
-      - e2e_om_ops_manager_upgrade
-
-  - name: e2e_operator_task_group_per_merge
-    max_hosts: -1
-    <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
-    tasks:
-      - e2e_operator_upgrade_replica_set
-
-  - name: e2e_kind_olm_group_per_merge
-    max_hosts: -1
-    <<: [ *setup_group, *setup_and_teardown_task, *teardown_group ]
-    setup_task_can_fail_task: true
-    setup_task:
-      # Even if the two first tasks are already part of setup_and_teardown_task,
-      # we need to repeat them because we are overriding the setup_task variable of the YAML anchor
-      - func: cleanup_exec_environment
-      - func: configure_docker_auth
-      - func: setup_kubernetes_environment
-      - func: setup_prepare_openshift_bundles
-      - func: install_olm
-    tasks:
-      - e2e_olm_operator_upgrade
-
 buildvariants:
-  # The per-merge suite uses a subset of the promotion task groups.
-  - name: e2e_custom_domain_mdb_kind_ubi_cloudqa_per_merge
-    batchtime: 0
-    display_name: e2e_custom_domain_mdb_kind_ubi_cloudqa_per_merge
-    tags: [ "staging", "e2e_per_merge" ]
-    allowed_requesters: [ "commit" ]
-    <<: *base_no_om_image_dependency
-    run_on:
-      - ubuntu2404-large
-    tasks:
-      - name: e2e_custom_domain_task_group
-
-  - name: e2e_static_mdb_kind_ubi_cloudqa_per_merge
-    batchtime: 0
-    display_name: e2e_static_mdb_kind_ubi_cloudqa_per_merge
-    tags: [ "staging", "e2e_per_merge" ]
-    allowed_requesters: [ "commit" ]
-    <<: *base_no_om_image_dependency
-    run_on:
-      - ubuntu2404-medium
-    tasks:
-      - name: e2e_mdb_kind_cloudqa_task_group_per_merge
-
-  - name: e2e_mdb_kind_ubi_cloudqa_large_per_merge
-    batchtime: 0
-    display_name: e2e_mdb_kind_ubi_cloudqa_large_per_merge
-    tags: [ "staging", "e2e_per_merge" ]
-    allowed_requesters: [ "commit" ]
-    <<: *base_no_om_image_dependency
-    run_on:
-      - ubuntu2404-large
-    tasks:
-      - name: e2e_mdb_kind_search_task_group_per_merge
-      - name: e2e_vm_migration_task_group_per_merge
-
-  - name: e2e_om90_kind_ubi_per_merge
-    display_name: e2e_om90_kind_ubi_per_merge
-    tags: [ "staging", "e2e_per_merge" ]
-    allowed_requesters: [ "commit" ]
-    run_on:
-      - ubuntu2204-medium-high-memory
-    <<: *base_om9_dependency
-    tasks:
-      - name: e2e_ops_manager_kind_only_task_group_per_merge
-      - name: e2e_ops_manager_upgrade_only_task_group
-
-  - name: e2e_om90_kind_ubi_large_per_merge
-    display_name: e2e_om90_kind_ubi_large_per_merge
-    tags: [ "staging", "e2e_per_merge" ]
-    allowed_requesters: [ "commit" ]
-    run_on:
-      - ubuntu2404-large
-    <<: *base_om9_dependency
-    tasks:
-      - name: e2e_om_kind_search_task_group_per_merge
-
-  - name: e2e_multi_cluster_kind_per_merge
-    batchtime: 0
-    display_name: e2e_multi_cluster_kind_per_merge
-    tags: [ "staging", "e2e_per_merge" ]
-    allowed_requesters: [ "commit" ]
-    <<: *base_om8_dependency
-    run_on:
-      - ubuntu2404-large
-    tasks:
-      - name: e2e_multi_cluster_kind_task_group_per_merge
-
-  - name: e2e_multi_cluster_om_appdb_per_merge
-    display_name: e2e_multi_cluster_om_appdb_per_merge
-    tags: [ "staging", "e2e_per_merge" ]
-    allowed_requesters: [ "commit" ]
-    <<: *base_om9_dependency
-    run_on:
-      - ubuntu2404-large
-    tasks:
-      - name: e2e_multi_cluster_om_appdb_task_group_per_merge
-
-  - name: e2e_operator_kind_ubi_cloudqa_per_merge
-    batchtime: 0
-    display_name: e2e_operator_kind_ubi_cloudqa_per_merge
-    tags: [ "staging", "e2e_per_merge" ]
-    allowed_requesters: [ "commit" ]
-    <<: *base_no_om_image_dependency
-    run_on:
-      - ubuntu2404-large
-    tasks:
-      - name: e2e_operator_task_group_per_merge
-
-  - name: e2e_kind_olm_ubi_per_merge
-    display_name: e2e_kind_olm_ubi_per_merge
-    tags: [ "staging", "e2e_per_merge" ]
-    allowed_requesters: [ "commit" ]
-    run_on:
-      - ubuntu2404-large
-    depends_on:
-      - name: build_operator_ubi
-        variant: init_test_run
-      - name: build_test_image
-        variant: init_test_run
-      - name: build_init_om_images_ubi
-        variant: init_test_run
-      - name: build_init_database_image_ubi
-        variant: init_test_run
-      - name: build_database_image_ubi
-        variant: init_test_run
-      - name: prepare_and_upload_openshift_bundles_for_e2e
-        variant: init_tests_with_olm
-    tasks:
-      - name: e2e_kind_olm_group_per_merge
-
   ## OCP version drift check — opens a PR if the cluster version has changed
   ## and kubernetes-versions.json is out of date.
 
@@ -2017,7 +1813,7 @@ buildvariants:
     batchtime: 60
     display_name: e2e_mdb_kind_ubi_cloudqa
     tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-medium
@@ -2027,8 +1823,8 @@ buildvariants:
   - name: e2e_custom_domain_mdb_kind_ubi_cloudqa
     batchtime: 60
     display_name: e2e_custom_domain_mdb_kind_ubi_cloudqa
-    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static", "e2e_light_variant" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-large
@@ -2048,8 +1844,8 @@ buildvariants:
   - name: e2e_static_mdb_kind_ubi_cloudqa
     batchtime: 60
     display_name: e2e_static_mdb_kind_ubi_cloudqa
-    tags: [ "test_all", "cloudqa", "e2e_test_suite", "static", "static_light" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    tags: [ "test_all", "cloudqa", "e2e_test_suite", "static", "static_light", "e2e_light_variant" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-medium
@@ -2061,7 +1857,7 @@ buildvariants:
     batchtime: 60
     display_name: e2e_static_mdb_kind_ubi9_slim_cloudqa
     tags: [ "test_all", "e2e_test_suite", "cloudqa", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-medium
@@ -2073,7 +1869,7 @@ buildvariants:
     batchtime: 60
     display_name: e2e_static_custom_domain_mdb_kind_ubi_cloudqa
     tags: [ "test_all", "cloudqa", "e2e_test_suite", "static", "static_light" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     depends_on:
@@ -2094,8 +1890,8 @@ buildvariants:
   - name: e2e_mdb_kind_ubi_cloudqa_large
     batchtime: 60
     display_name: e2e_mdb_kind_ubi_cloudqa_large
-    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static", "e2e_light_variant" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-large
@@ -2108,7 +1904,7 @@ buildvariants:
     batchtime: 60
     display_name: e2e_static_mdb_kind_ubi_cloudqa_large
     tags: [ "test_all", "cloudqa", "e2e_test_suite", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_no_om_image_dependency
@@ -2212,7 +2008,7 @@ buildvariants:
   - name: e2e_om70_kind_ubi
     display_name: e2e_om70_kind_ubi
     tags: [ "test_all", "e2e_test_suite", "om7", "patch", "non_static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2204-medium-high-memory
     <<: *base_om7_dependency
@@ -2226,7 +2022,7 @@ buildvariants:
   - name: e2e_static_om70_kind_ubi
     display_name: e2e_static_om70_kind_ubi
     tags: [ "test_all", "e2e_test_suite", "om7", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om7_dependency
@@ -2239,7 +2035,7 @@ buildvariants:
   - name: e2e_om80_kind_ubi
     display_name: e2e_om80_kind_ubi
     tags: [ "test_all", "e2e_test_suite", "non_static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_om8_dependency
     run_on:
       - ubuntu2204-medium-high-memory
@@ -2255,8 +2051,8 @@ buildvariants:
   # Ops Manager Tests for the 9.0 release candidate
   - name: e2e_om90_kind_ubi
     display_name: e2e_om90_kind_ubi
-    tags: [ "test_all", "e2e_test_suite", "om9", "non_static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    tags: [ "test_all", "e2e_test_suite", "om9", "non_static", "e2e_light_variant" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2204-medium-high-memory
     <<: *base_om9_dependency
@@ -2284,7 +2080,7 @@ buildvariants:
   - name: e2e_static_om90_kind_ubi
     display_name: e2e_static_om90_kind_ubi
     tags: [ "test_all", "e2e_test_suite", "om9", "static", "static_light" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om9_dependency
@@ -2297,8 +2093,8 @@ buildvariants:
 
   - name: e2e_om90_kind_ubi_large
     display_name: e2e_om90_kind_ubi_large
-    tags: [ "test_all", "e2e_test_suite", "om9", "non_static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    tags: [ "test_all", "e2e_test_suite", "om9", "non_static", "e2e_light_variant" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om9_dependency
@@ -2309,7 +2105,7 @@ buildvariants:
   - name: e2e_static_om90_kind_ubi_large
     display_name: e2e_static_om90_kind_ubi_large
     tags: [ "test_all", "e2e_test_suite", "om9", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om9_dependency
@@ -2320,7 +2116,7 @@ buildvariants:
   - name: e2e_static_om80_kind_ubi
     display_name: e2e_static_om80_kind_ubi
     tags: [ "test_all", "e2e_test_suite", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om8_dependency
@@ -2333,7 +2129,7 @@ buildvariants:
   - name: e2e_static_om80_kind_ubi9_slim
     display_name: e2e_static_om80_kind_ubi9_slim
     tags: [ "test_all", "e2e_test_suite", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om8_dependency
@@ -2343,7 +2139,7 @@ buildvariants:
   - name: e2e_static_om90_kind_ubi9_slim
     display_name: e2e_static_om90_kind_ubi9_slim
     tags: [ "test_all", "e2e_test_suite", "om9", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om9_dependency
@@ -2353,7 +2149,7 @@ buildvariants:
   - name: e2e_om80_kind_ubi_large
     display_name: e2e_om80_kind_ubi_large
     tags: [ "test_all", "e2e_test_suite", "non_static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_om8_dependency
     run_on:
       - ubuntu2404-large
@@ -2365,7 +2161,7 @@ buildvariants:
   - name: e2e_static_om80_kind_ubi_large
     display_name: e2e_static_om80_kind_ubi_large
     tags: [ "test_all", "e2e_test_suite", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om8_dependency
@@ -2390,7 +2186,7 @@ buildvariants:
     run_on:
       - rhel9-power-small
       - rhel9-power-large
-    allowed_requesters: [ "patch" ]
+    allowed_requesters: [ "patch", "commit" ]
     depends_on:
       - name: build_operator_ubi
         variant: init_test_run
@@ -2411,7 +2207,7 @@ buildvariants:
     run_on:
       - rhel9-power-small
       - rhel9-power-large
-    allowed_requesters: [ "patch" ]
+    allowed_requesters: [ "patch", "commit" ]
     depends_on:
       - name: build_operator_ubi
         variant: init_test_run
@@ -2432,7 +2228,7 @@ buildvariants:
     run_on:
       - rhel9-power-small
       - rhel9-power-large
-    allowed_requesters: [ "patch" ]
+    allowed_requesters: [ "patch", "commit" ]
     depends_on:
       - name: build_operator_ubi
         variant: init_test_run
@@ -2453,7 +2249,7 @@ buildvariants:
     run_on:
       - rhel9-zseries-small
       - rhel9-zseries-large
-    allowed_requesters: [ "patch" ]
+    allowed_requesters: [ "patch", "commit" ]
     depends_on:
       - name: build_operator_ubi
         variant: init_test_run
@@ -2474,7 +2270,7 @@ buildvariants:
     run_on:
       - rhel9-zseries-small
       - rhel9-zseries-large
-    allowed_requesters: [ "patch" ]
+    allowed_requesters: [ "patch", "commit" ]
     depends_on:
       - name: build_operator_ubi
         variant: init_test_run
@@ -2493,7 +2289,7 @@ buildvariants:
     run_on:
       - rhel9-zseries-small
       - rhel9-zseries-large
-    allowed_requesters: [ "patch" ]
+    allowed_requesters: [ "patch", "commit" ]
     depends_on:
       - name: build_operator_ubi
         variant: init_test_run
@@ -2511,7 +2307,7 @@ buildvariants:
     tags: [ "staging", "test_all", "e2e_smoke_test_suite" ]
     run_on:
       - ubuntu2404-arm64-large
-    allowed_requesters: [ "patch" ]
+    allowed_requesters: [ "patch", "commit" ]
     depends_on:
       - name: build_operator_ubi
         variant: init_test_run
@@ -2531,7 +2327,7 @@ buildvariants:
     tags: [ "staging", "test_all", "e2e_smoke_test_suite", "static" ]
     run_on:
       - ubuntu2404-arm64-large
-    allowed_requesters: [ "patch" ]
+    allowed_requesters: [ "patch", "commit" ]
     depends_on:
       - name: build_operator_ubi
         variant: init_test_run
@@ -2549,7 +2345,7 @@ buildvariants:
     tags: [ "staging", "test_all", "e2e_smoke_test_suite", "static" ]
     run_on:
       - ubuntu2404-arm64-large
-    allowed_requesters: [ "patch" ]
+    allowed_requesters: [ "patch", "commit" ]
     depends_on:
       - name: build_operator_ubi
         variant: init_test_run
@@ -2565,8 +2361,8 @@ buildvariants:
   - name: e2e_multi_cluster_kind
     batchtime: 60
     display_name: e2e_multi_cluster_kind
-    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static", "multi_cluster" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static", "multi_cluster", "e2e_light_variant" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_om8_dependency
     run_on:
       - ubuntu2404-large
@@ -2578,7 +2374,7 @@ buildvariants:
     batchtime: 60
     display_name: e2e_static_multi_cluster_kind
     tags: [ "test_all", "cloudqa", "e2e_test_suite", "static", "static_light" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om8_dependency
@@ -2590,7 +2386,7 @@ buildvariants:
     batchtime: 60
     display_name: e2e_static_multi_cluster_kind_ubi9_slim
     tags: [ "test_all", "e2e_test_suite", "cloudqa", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om8_dependency
@@ -2633,8 +2429,8 @@ buildvariants:
   # The multi-cluster OM variants below run against the 9.0 release candidate.
   - name: e2e_multi_cluster_om_appdb
     display_name: e2e_multi_cluster_om_appdb
-    tags: [ "test_all", "e2e_test_suite", "om9", "non_static", "multi_cluster" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    tags: [ "test_all", "e2e_test_suite", "om9", "non_static", "multi_cluster", "e2e_light_variant" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_om9_dependency
     run_on:
       - ubuntu2404-large
@@ -2644,7 +2440,7 @@ buildvariants:
   - name: e2e_static_multi_cluster_om_appdb
     display_name: e2e_static_multi_cluster_om_appdb
     tags: [ "test_all", "e2e_test_suite", "om9", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om9_dependency
@@ -2679,7 +2475,7 @@ buildvariants:
   - name: e2e_static_multi_cluster_om_appdb_ubi9_slim
     display_name: e2e_static_multi_cluster_om_appdb_ubi9_slim
     tags: [ "test_all", "e2e_test_suite", "static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om9_dependency
@@ -2711,8 +2507,8 @@ buildvariants:
   - name: e2e_operator_kind_ubi_cloudqa
     batchtime: 60
     display_name: e2e_operator_kind_ubi_cloudqa
-    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    tags: [ "test_all", "cloudqa", "cloudqa_non_static", "e2e_test_suite", "non_static", "e2e_light_variant" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-large
@@ -2723,7 +2519,7 @@ buildvariants:
     batchtime: 60
     display_name: e2e_static_operator_kind_ubi_cloudqa
     tags: [ "test_all", "cloudqa", "e2e_test_suite", "static", "static_light" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     <<: *base_no_om_image_dependency
@@ -2743,8 +2539,8 @@ buildvariants:
 
   - name: e2e_kind_olm_ubi
     display_name: e2e_kind_olm_ubi
-    tags: [ "test_all", "e2e_test_suite", "non_static" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    tags: [ "test_all", "e2e_test_suite", "non_static", "e2e_light_variant" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     depends_on:
@@ -2766,7 +2562,7 @@ buildvariants:
   - name: e2e_static_kind_olm_ubi
     display_name: e2e_static_kind_olm_ubi
     tags: [ "test_all", "e2e_test_suite", "static", "static_light" ]
-    allowed_requesters: [ "patch", "github_pr" ]
+    allowed_requesters: [ "commit", "patch", "github_pr" ]
     run_on:
       - ubuntu2404-large
     depends_on:

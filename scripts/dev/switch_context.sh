@@ -14,7 +14,6 @@ destination_envs_file="${destination_envs_dir}/context"
 contexts_dir="scripts/dev/contexts"
 
 context="${1:-}"
-context="${context%_per_merge}"
 additional_override="${2:-}"
 
 if [[ "${context}" == "" ]]; then
