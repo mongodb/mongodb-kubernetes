@@ -13,12 +13,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	restclient "k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -129,6 +131,55 @@ func TestReconcilerHotReload(t *testing.T) {
 	require.NoError(t, centralClient.Update(context.Background(), cm))
 	time.Sleep(2 * time.Second)
 	assert.Equal(t, before, reconciled.Load(), "no reconcile expected after the member cluster was removed")
+}
+
+// Verifies that the oldest of two MemberCluster CRs claiming the same clusterName owns
+// the entry, and that deleting it hands the clusterName over to the other CR purely via
+// the MemberCluster watch.
+func TestReconcilerDuplicateClusterNameHandover(t *testing.T) {
+	cfg := env.Shared(t).Config
+
+	scheme := testScheme()
+	// The "membercluster" controller name is already registered by other tests in this process.
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Controller: config.Controller{SkipNameValidation: new(true)}})
+	require.NoError(t, err)
+
+	provider := multicluster.NewProvider()
+	r := NewReconciler(t.Context(), mgr.GetClient(), testNamespace, 10*time.Second, provider, func(restConfig *restclient.Config) (runtime_cluster.Cluster, error) {
+		return runtime_cluster.New(restConfig, func(o *runtime_cluster.Options) { o.Scheme = scheme })
+	})
+	require.NoError(t, r.SetupWithManager(mgr))
+
+	mgrCtx, mgrCancel := context.WithCancel(t.Context())
+	defer mgrCancel()
+	go func() { _ = mgr.Start(mgrCtx) }()
+	mgr.GetCache().WaitForCacheSync(mgrCtx)
+
+	centralClient := mgr.GetClient()
+	err = centralClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace}})
+	if !apierrors.IsAlreadyExists(err) {
+		require.NoError(t, err)
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "mck-credential-dup", Namespace: testNamespace},
+		Data:       map[string][]byte{util.MemberClusterCredentialSecretKubeconfigKey: []byte(envtestKubeconfig(cfg, "admin"))},
+	}
+	require.NoError(t, centralClient.Create(context.Background(), secret))
+	defer func() { _ = centralClient.Delete(context.Background(), secret) }()
+	// creationTimestamp has 1s granularity: creating dup-a first makes it the claimant
+	// whether it ends up older or ties and wins on name.
+	require.NoError(t, centralClient.Create(context.Background(), memberClusterCR("dup-a", "cluster-dup", "mck-credential-dup")))
+	require.NoError(t, centralClient.Create(context.Background(), memberClusterCR("dup-b", "cluster-dup", "mck-credential-dup")))
+
+	owner := func() string { return provider.Entries()["cluster-dup"].ResourceName }
+	require.Eventually(t, func() bool { return owner() == "dup-a" }, 10*time.Second, 50*time.Millisecond)
+	assert.Never(t, func() bool { return owner() != "dup-a" }, time.Second, 50*time.Millisecond)
+
+	require.NoError(t, centralClient.Delete(context.Background(), memberClusterCR("dup-a", "", "")))
+	require.Eventually(t, func() bool { return owner() == "dup-b" }, 10*time.Second, 50*time.Millisecond)
+
+	require.NoError(t, centralClient.Delete(context.Background(), memberClusterCR("dup-b", "", "")))
+	require.Eventually(t, func() bool { return len(provider.Entries()) == 0 }, 10*time.Second, 50*time.Millisecond)
 }
 
 // envtestKubeconfig builds a kubeconfig pointing at the envtest API server. The user
