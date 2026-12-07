@@ -9,7 +9,9 @@ import (
 const (
 	// MongodbProxyAddress is the Unix socket the agent uses to reach the proxy. The socket is created mode 0666
 	// because a Pod under managedSecurityContext can run the two containers as different UIDs with no shared
-	// group. The socket volume is mounted only in the Agent and database containers.
+	// group. ValidateStaticGAPod requires the same UID in every other case, so different UIDs are possible only
+	// with X.509 internal cluster authentication, which reads no keyfile.
+	// The socket volume is mounted only in the Agent and database containers.
 	// Authors who can override the Pod template are trusted to control the database process.
 	MongodbProxyAddress = "unix://" + mongodbProxySocketPath
 

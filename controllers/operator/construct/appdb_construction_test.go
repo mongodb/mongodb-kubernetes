@@ -620,11 +620,9 @@ func TestAppDbStatefulSet_ImagePullPolicy(t *testing.T) {
 
 	for _, arch := range []architectures.DefaultArchitecture{architectures.NonStatic, architectures.Static} {
 		t.Run(string(arch), func(t *testing.T) {
-			t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
-
 			om := omv1.NewOpsManagerBuilderDefault().Build()
 			sts, err := AppDbStatefulSet(*om, &env.PodEnvVars{ProjectID: "abcd"},
-				AppDBStatefulSetOptions{},
+				AppDBStatefulSetOptions{ImagePullPolicy: corev1.PullIfNotPresent},
 				scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
 				appsv1.OnDeleteStatefulSetStrategyType, arch, zap.S())
 			require.NoError(t, err)
