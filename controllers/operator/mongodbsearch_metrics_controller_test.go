@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1218,6 +1219,11 @@ func TestReconcile_DeletionFinalizerLifecycle(t *testing.T) {
 				objects = append(objects, existingDep)
 			}
 			r, fakeClient := newMetricsForwarderReconciler(tc.image, objects...)
+			if tc.invalidSpec {
+				// The case proves deletion ignores the invalid spec, not that
+				// unregistered clusters may be skipped: give each cluster a client.
+				r.memberClients = map[string]kubernetesClient.Client{"cluster-a": r.kubeClient, "cluster-b": r.kubeClient}
+			}
 			var deletedHostIDs []string
 			if tc.omError {
 				r.omRequester = stubOMAgentRequester{fn: func(mdbv1.ProjectConfig, string, string, string, any) ([]byte, error) {
@@ -1283,6 +1289,430 @@ func TestReconcile_DeletionFinalizerLifecycle(t *testing.T) {
 			} else {
 				assert.True(t, apierrors.IsNotFound(err), "expected MongoDBSearch to be deleted after finalizer removal, got err=%v", err)
 			}
+		})
+	}
+}
+
+func TestReconcile_MetricsFinalizerMetadataPreservesUnlocalizedSpecAndOtherFinalizers(t *testing.T) {
+	search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
+	search.Spec.Source = &searchv1.MongoDBSource{
+		ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{HostAndPorts: []string{"mongo-0.example.com:27017"}},
+	}
+	search.Spec.Observability = searchv1.ObservabilityConfig{
+		MetricsForwarder: searchv1.MetricsForwarderConfig{
+			Mode: searchv1.MetricsForwarderModeEnabled,
+			OpsManager: &searchv1.MetricsForwarderOpsManagerConfig{
+				AgentCredentials:    corev1.LocalObjectReference{Name: testGroupID + "-group-secret"},
+				ProjectConfigMapRef: corev1.LocalObjectReference{Name: testProjectCMName},
+			},
+		},
+	}
+	search.Spec.Clusters = []searchv1.ClusterSpec{
+		{Name: "cluster-a", Index: new(int32(0)), LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-cluster-a.example.com"}}},
+		{Name: "cluster-b", Index: new(int32(1)), LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-cluster-b.example.com"}}},
+	}
+	search.Finalizers = []string{"example.com/unrelated", util.SearchFinalizer}
+	projectCM := newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL)
+	agentKey := newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace)
+	central := mock.NewEmptyFakeClientBuilder().WithObjects(search, projectCM, agentKey).Build()
+	r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, nil, "cluster-b")
+	r.omRequester = newStubOMAgentRequester(testGroupID)
+
+	reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+
+	updated := getMongoDBSearch(t, central, testNamespace, testSearchName)
+	assert.Equal(t, []searchv1.ClusterSpec{
+		{Name: "cluster-a", Index: new(int32(0)), LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-cluster-a.example.com"}}},
+		{Name: "cluster-b", Index: new(int32(1)), LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-cluster-b.example.com"}}},
+	}, updated.Spec.Clusters, "finalizer metadata writes must not persist the localized spec")
+	assert.Contains(t, updated.Finalizers, "example.com/unrelated")
+	assert.Contains(t, updated.Finalizers, util.SearchFinalizer)
+	assert.Contains(t, updated.Finalizers, util.SearchMetricsForwarderFinalizer)
+}
+
+func TestReconcile_MetricsDeletionRetainsFinalizerWhenCleanupCannotFinish(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("missing member client keeps the finalizer and recovers when registered", func(t *testing.T) {
+		search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
+		search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "cluster-a", Index: new(int32(0))}, {Name: "cluster-b", Index: new(int32(1))}}
+		search.Finalizers = []string{util.SearchMetricsForwarderFinalizer}
+		stateCM := newTestTopologyStateConfigMap(t, search, clusterTopologyState{})
+		stateJSON, err := json.Marshal(searchTopologyState{Clusters: map[string]clusterTopologyState{
+			"cluster-a": {ClusterIndex: new(0), Replicas: 1},
+			"cluster-b": {ClusterIndex: new(1), Replicas: 1},
+		}})
+		require.NoError(t, err)
+		stateCM.Data[stateKey] = string(stateJSON)
+		memberA := mock.NewEmptyFakeClientBuilder().Build()
+		collectorA := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Name: search.MetricsForwarderDeploymentNameForCluster(0), Namespace: testNamespace,
+			Labels: metricsForwarderLabelsForCluster(search, 0),
+		}}
+		require.NoError(t, memberA.Create(ctx, collectorA))
+		r, fakeClient := newMetricsForwarderReconciler(testDefaultImage,
+			newTestMongoDB(testMDBName, testNamespace, testProjectCMName, testGroupID), search, stateCM,
+			newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL),
+			newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace))
+		r.memberClients = map[string]kubernetesClient.Client{"cluster-a": kubernetesClient.NewClient(memberA)}
+		var deletedHosts []string
+		r.omRequester = recordingDeleteHostsRequester(&deletedHosts)
+		require.NoError(t, fakeClient.Delete(ctx, search))
+
+		_ = reconcileMetricsForwarder(t, r, testNamespace, testSearchName) // drains reachable collector
+		result := reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+		assert.True(t, result.RequeueAfter > 0)
+		assert.Contains(t, getMongoDBSearch(t, fakeClient, testNamespace, testSearchName).Finalizers, util.SearchMetricsForwarderFinalizer,
+			"a missing cluster client must not release the finalizer")
+		assert.True(t, apierrors.IsNotFound(memberA.Get(ctx, client.ObjectKeyFromObject(collectorA), &appsv1.Deployment{})))
+		stsNameA := search.StatefulSetNamespacedNameForCluster(0).Name
+		assert.ElementsMatch(t, []string{mongotHostID(testGroupID, testNamespace, stsNameA+"-0")}, deletedHosts,
+			"reachable clusters are still cleaned while the unreachable one retains the finalizer")
+
+		// Register the missing client; cleanup then completes.
+		memberB := mock.NewEmptyFakeClientBuilder().Build()
+		r.memberClients["cluster-b"] = kubernetesClient.NewClient(memberB)
+		reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+		assert.True(t, apierrors.IsNotFound(fakeClient.Get(ctx, client.ObjectKeyFromObject(search), &searchv1.MongoDBSearch{})),
+			"cleanup must finish once every required client is registered")
+	})
+
+	t.Run("unsupported source waits for collector termination before deleting config and credentials", func(t *testing.T) {
+		mdbc := newTestMongoDBCommunity(testMDBName, testNamespace)
+		search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
+		search.Finalizers = []string{util.SearchMetricsForwarderFinalizer}
+		collector := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Name: search.MetricsForwarderDeploymentNameForCluster(0), Namespace: testNamespace,
+			Labels: metricsForwarderLabelsForCluster(search, 0),
+		}}
+		forwarderCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: search.MetricsForwarderConfigMapNameForCluster(0), Namespace: testNamespace,
+			Labels: metricsForwarderLabelsForCluster(search, 0),
+		}}
+		agentKeyCopy := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name: search.MetricsForwarderAgentKeySecretNameForCluster(0), Namespace: testNamespace,
+			Labels: metricsForwarderLabelsForCluster(search, 0),
+		}}
+		r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, mdbc, search, collector, forwarderCM, agentKeyCopy)
+		fakeWithWatch, ok := fakeClient.(client.WithWatch)
+		require.True(t, ok)
+		holdCollector := true
+		r.kubeClient = kubernetesClient.NewClient(interceptor.NewClient(fakeWithWatch, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*appsv1.Deployment); ok && holdCollector {
+					return nil // foreground deletion in flight: object still present
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		}))
+		require.NoError(t, fakeClient.Delete(ctx, search))
+
+		result := reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+		assert.True(t, result.RequeueAfter > 0, "a terminating collector is still pending")
+		require.NoError(t, fakeClient.Get(ctx, client.ObjectKeyFromObject(forwarderCM), &corev1.ConfigMap{}),
+			"collector configuration must survive while the collector is terminating")
+		require.NoError(t, fakeClient.Get(ctx, client.ObjectKeyFromObject(agentKeyCopy), &corev1.Secret{}),
+			"collector credentials must survive while the collector is terminating")
+		assert.Contains(t, getMongoDBSearch(t, fakeClient, testNamespace, testSearchName).Finalizers, util.SearchMetricsForwarderFinalizer)
+
+		holdCollector = false
+		require.NoError(t, fakeClient.Delete(ctx, collector))
+		result = reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+		assert.Equal(t, reconcile.Result{}, result)
+		assert.True(t, apierrors.IsNotFound(fakeClient.Get(ctx, client.ObjectKeyFromObject(forwarderCM), &corev1.ConfigMap{})))
+		assert.True(t, apierrors.IsNotFound(fakeClient.Get(ctx, client.ObjectKeyFromObject(agentKeyCopy), &corev1.Secret{})))
+		assert.True(t, apierrors.IsNotFound(fakeClient.Get(ctx, client.ObjectKeyFromObject(search), &searchv1.MongoDBSearch{})),
+			"finalizer is released only after collector termination and resource cleanup")
+	})
+
+	t.Run("unsupported source treats a finalizer-held owned resource as pending", func(t *testing.T) {
+		mdbc := newTestMongoDBCommunity(testMDBName, testNamespace)
+		search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
+		search.Finalizers = []string{util.SearchMetricsForwarderFinalizer}
+		forwarderCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name: search.MetricsForwarderConfigMapNameForCluster(0), Namespace: testNamespace,
+			Labels: metricsForwarderLabelsForCluster(search, 0),
+		}}
+		r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, mdbc, search, forwarderCM)
+		fakeWithWatch, ok := fakeClient.(client.WithWatch)
+		require.True(t, ok)
+		holdCM := true
+		r.kubeClient = kubernetesClient.NewClient(interceptor.NewClient(fakeWithWatch, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.ConfigMap); ok && holdCM {
+					return nil // finalizer-held resource: delete request accepted, object remains
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		}))
+		require.NoError(t, fakeClient.Delete(ctx, search))
+
+		result := reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+		assert.True(t, result.RequeueAfter > 0, "a remaining owned resource is pending")
+		require.NoError(t, fakeClient.Get(ctx, client.ObjectKeyFromObject(forwarderCM), &corev1.ConfigMap{}))
+		assert.Contains(t, getMongoDBSearch(t, fakeClient, testNamespace, testSearchName).Finalizers, util.SearchMetricsForwarderFinalizer,
+			"a successful delete request is not completed cleanup while the object remains")
+
+		holdCM = false
+		require.NoError(t, fakeClient.Delete(ctx, forwarderCM))
+		reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+		assert.True(t, apierrors.IsNotFound(fakeClient.Get(ctx, client.ObjectKeyFromObject(search), &searchv1.MongoDBSearch{})))
+	})
+}
+
+func TestReconcile_MetricsUnsupportedSourceDeletionContinuesHealthyClusters(t *testing.T) {
+	ctx := context.Background()
+	mdbc := newTestMongoDBCommunity(testMDBName, testNamespace)
+	search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
+	search.Finalizers = []string{util.SearchMetricsForwarderFinalizer}
+	search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "cluster-a", Index: new(int32(0))}, {Name: "cluster-b", Index: new(int32(1))}}
+	cmA := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: search.MetricsForwarderConfigMapNameForCluster(0), Namespace: testNamespace, Labels: metricsForwarderLabelsForCluster(search, 0),
+	}}
+	cmB := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: search.MetricsForwarderConfigMapNameForCluster(1), Namespace: testNamespace, Labels: metricsForwarderLabelsForCluster(search, 1),
+	}}
+	memberA := mock.NewEmptyFakeClientBuilder().WithObjects(cmA).Build()
+	memberB := mock.NewEmptyFakeClientBuilder().WithObjects(cmB).Build()
+	r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, mdbc, search)
+	r.memberClients = map[string]kubernetesClient.Client{
+		"cluster-a": kubernetesClient.NewClient(interceptor.NewClient(memberA, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.ConfigMap); ok {
+					return fmt.Errorf("injected cluster-a delete failure")
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})),
+		"cluster-b": kubernetesClient.NewClient(memberB),
+	}
+	require.NoError(t, fakeClient.Delete(ctx, search))
+
+	result := reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+	assert.True(t, result.RequeueAfter > 0)
+	require.NoError(t, memberA.Get(ctx, client.ObjectKeyFromObject(cmA), &corev1.ConfigMap{}),
+		"the failing cluster's resource survives for retry")
+	assert.True(t, apierrors.IsNotFound(memberB.Get(ctx, client.ObjectKeyFromObject(cmB), &corev1.ConfigMap{})),
+		"the healthy cluster is cleaned despite the other cluster's failure")
+	assert.Contains(t, getMongoDBSearch(t, fakeClient, testNamespace, testSearchName).Finalizers, util.SearchMetricsForwarderFinalizer)
+}
+
+func TestReconcile_MetricsDeletionContinuesHealthyClusters(t *testing.T) {
+	type errorMode string
+	const (
+		deployError errorMode = "deployment delete error"
+		hostError   errorMode = "host deregistration error"
+	)
+	for _, mode := range []errorMode{deployError, hostError} {
+		t.Run(string(mode), func(t *testing.T) {
+			ctx := context.Background()
+			search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
+			search.Finalizers = []string{util.SearchMetricsForwarderFinalizer}
+			search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "cluster-a", Index: new(int32(0))}, {Name: "cluster-b", Index: new(int32(1))}}
+			stateCM := newTestTopologyStateConfigMap(t, search, clusterTopologyState{})
+			stateJSON, err := json.Marshal(searchTopologyState{Clusters: map[string]clusterTopologyState{
+				"cluster-a": {ClusterIndex: new(0), Replicas: 1},
+				"cluster-b": {ClusterIndex: new(1), Replicas: 1},
+			}})
+			require.NoError(t, err)
+			stateCM.Data[stateKey] = string(stateJSON)
+
+			memberA := mock.NewEmptyFakeClientBuilder().Build()
+			memberB := mock.NewEmptyFakeClientBuilder().Build()
+			collectorA := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+				Name: search.MetricsForwarderDeploymentNameForCluster(0), Namespace: testNamespace, Labels: metricsForwarderLabelsForCluster(search, 0),
+			}}
+			collectorB := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+				Name: search.MetricsForwarderDeploymentNameForCluster(1), Namespace: testNamespace, Labels: metricsForwarderLabelsForCluster(search, 1),
+			}}
+			cmA := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name: search.MetricsForwarderConfigMapNameForCluster(0), Namespace: testNamespace, Labels: metricsForwarderLabelsForCluster(search, 0),
+			}}
+			cmB := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name: search.MetricsForwarderConfigMapNameForCluster(1), Namespace: testNamespace, Labels: metricsForwarderLabelsForCluster(search, 1),
+			}}
+			require.NoError(t, memberA.Create(ctx, collectorA))
+			require.NoError(t, memberA.Create(ctx, cmA))
+			require.NoError(t, memberB.Create(ctx, collectorB))
+			require.NoError(t, memberB.Create(ctx, cmB))
+
+			r, fakeClient := newMetricsForwarderReconciler(testDefaultImage,
+				newTestMongoDB(testMDBName, testNamespace, testProjectCMName, testGroupID), search, stateCM,
+				newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL),
+				newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace))
+			memberAClient := kubernetesClient.NewClient(memberA)
+			if mode == deployError {
+				memberAClient = kubernetesClient.NewClient(interceptor.NewClient(memberA, interceptor.Funcs{
+					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+						if _, ok := obj.(*appsv1.Deployment); ok {
+							return fmt.Errorf("injected cluster-a collector delete failure")
+						}
+						return c.Delete(ctx, obj, opts...)
+					},
+				}))
+			}
+			r.memberClients = map[string]kubernetesClient.Client{"cluster-a": memberAClient, "cluster-b": kubernetesClient.NewClient(memberB)}
+			hostA := mongotHostID(testGroupID, testNamespace, search.StatefulSetNamespacedNameForCluster(0).Name+"-0")
+			hostB := mongotHostID(testGroupID, testNamespace, search.StatefulSetNamespacedNameForCluster(1).Name+"-0")
+			var deletedHosts []string
+			recording := recordingDeleteHostsRequester(&deletedHosts)
+			if mode == hostError {
+				r.omRequester = stubOMAgentRequester{fn: func(_ mdbv1.ProjectConfig, method, path, _ string, body any) ([]byte, error) {
+					if method == "POST" && strings.HasSuffix(path, "/v1/delete") {
+						if slices.Contains(body.(deleteHostsRequest).HostIds, hostA) {
+							return nil, fmt.Errorf("injected cluster-a host delete failure")
+						}
+						deletedHosts = append(deletedHosts, body.(deleteHostsRequest).HostIds...)
+						return []byte(`{"results":[]}`), nil
+					}
+					return recording.fn(mdbv1.ProjectConfig{}, method, path, "", body)
+				}}
+			} else {
+				r.omRequester = recording
+			}
+			require.NoError(t, fakeClient.Delete(ctx, search))
+
+			result := reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+			assert.True(t, result.RequeueAfter > 0)
+			// First pass terminates the collectors; the second makes independent
+			// host/resource progress for the healthy cluster while the other's
+			// failure keeps the finalizer.
+			result = reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+			assert.True(t, result.RequeueAfter > 0)
+			assert.Contains(t, getMongoDBSearch(t, fakeClient, testNamespace, testSearchName).Finalizers, util.SearchMetricsForwarderFinalizer)
+			assert.ElementsMatch(t, []string{hostB}, deletedHosts,
+				"only the healthy cluster's hosts may be deregistered in this pass")
+
+			require.NoError(t, memberA.Get(ctx, client.ObjectKeyFromObject(cmA), &corev1.ConfigMap{}),
+				"config/credentials stay while cluster-a's collector may still run or its hosts are not deregistered")
+			assert.True(t, apierrors.IsNotFound(memberB.Get(ctx, client.ObjectKeyFromObject(collectorB), &appsv1.Deployment{})))
+			assert.True(t, apierrors.IsNotFound(memberB.Get(ctx, client.ObjectKeyFromObject(cmB), &corev1.ConfigMap{})),
+				"the healthy cluster completes collector→host→resource cleanup")
+			if mode == deployError {
+				require.NoError(t, memberA.Get(ctx, client.ObjectKeyFromObject(collectorA), &appsv1.Deployment{}))
+			} else {
+				assert.True(t, apierrors.IsNotFound(memberA.Get(ctx, client.ObjectKeyFromObject(collectorA), &appsv1.Deployment{})),
+					"cluster-a's collector was already gone; only its host deregistration failed")
+			}
+		})
+	}
+}
+
+func TestReconcile_MetricsDeletionPreservesCentralStateUntilHostDeregistration(t *testing.T) {
+	ctx := context.Background()
+	search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
+	search.UID = "search-uid"
+	search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "hub", Index: new(int32(0))}}
+	search.Finalizers = []string{util.SearchMetricsForwarderFinalizer}
+	stateCM := newTestTopologyStateConfigMap(t, search, clusterTopologyState{})
+	stateJSON, err := json.Marshal(searchTopologyState{Clusters: map[string]clusterTopologyState{
+		"hub": {ClusterIndex: new(0), Replicas: 1},
+	}})
+	require.NoError(t, err)
+	stateCM.Data[stateKey] = string(stateJSON)
+	collector := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: search.MetricsForwarderDeploymentNameForCluster(0), Namespace: testNamespace,
+		Labels: metricsForwarderLabelsForCluster(search, 0),
+	}}
+	mdb := newTestMongoDB(testMDBName, testNamespace, testProjectCMName, testGroupID)
+	central := mock.NewEmptyFakeClientBuilder().WithObjects(
+		mdb, search, stateCM, collector,
+		newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL),
+		newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace),
+	).Build()
+	r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, map[string]client.Client{"hub": central}, "")
+	var deletedHosts []string
+	r.omRequester = recordingDeleteHostsRequester(&deletedHosts)
+	require.NoError(t, central.Delete(ctx, search))
+
+	// First pass foreground-deletes the collector; the central state ConfigMap
+	// survives because host deregistration has not run yet.
+	reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+	assert.Empty(t, deletedHosts)
+	stateBefore := &corev1.ConfigMap{}
+	require.NoError(t, central.Get(ctx, client.ObjectKeyFromObject(stateCM), stateBefore))
+	assert.Equal(t, stateCM.Data, stateBefore.Data)
+
+	// Second pass deregisters the host and releases the finalizer; the state
+	// ConfigMap is still present for the CR's owner-reference GC.
+	reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+	stsName := search.StatefulSetNamespacedNameForCluster(0).Name
+	assert.Equal(t, []string{mongotHostID(testGroupID, testNamespace, stsName+"-0")}, deletedHosts)
+	stateAfter := &corev1.ConfigMap{}
+	require.NoError(t, central.Get(ctx, client.ObjectKeyFromObject(stateCM), stateAfter))
+	assert.Equal(t, stateCM.Data, stateAfter.Data)
+	assert.True(t, apierrors.IsNotFound(central.Get(ctx, search.NamespacedName(), &searchv1.MongoDBSearch{})),
+		"finalizer is released only after host deregistration")
+}
+
+func TestSearchDeletion_MetricsAndMainFinalizerInterleavings(t *testing.T) {
+	newFixture := func(t *testing.T) (*searchv1.MongoDBSearch, client.Client, client.Client, *MongoDBSearchMetricsForwarderReconciler, *MongoDBSearchReconciler, *appsv1.Deployment, *appsv1.StatefulSet) {
+		t.Helper()
+		search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
+		search.UID = "search-uid"
+		search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}
+		search.Finalizers = []string{util.SearchFinalizer, util.SearchMetricsForwarderFinalizer}
+		stateCM := newTestTopologyStateConfigMap(t, search, clusterTopologyState{})
+		stateJSON, err := json.Marshal(searchTopologyState{Clusters: map[string]clusterTopologyState{
+			"member-a": {ClusterIndex: new(0), Replicas: 1},
+		}})
+		require.NoError(t, err)
+		stateCM.Data[stateKey] = string(stateJSON)
+		mdb := newTestMongoDB(testMDBName, testNamespace, testProjectCMName, testGroupID)
+		projectCM := newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL)
+		agentKey := newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace)
+		member := mock.NewEmptyFakeClientBuilder().Build()
+		collector := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Name: search.MetricsForwarderDeploymentNameForCluster(0), Namespace: testNamespace,
+			Labels: metricsForwarderLabelsForCluster(search, 0),
+		}}
+		searchOwned := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			Name: "member-search-sts", Namespace: testNamespace, Labels: khandler.SearchOwnershipLabels(search, "", ""),
+		}}
+		require.NoError(t, member.Create(t.Context(), collector))
+		require.NoError(t, member.Create(t.Context(), searchOwned))
+		central := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).
+			WithObjects(search, mdb, projectCM, agentKey, stateCM).Build()
+		members := map[string]client.Client{"member-a": member}
+		metricsReconciler := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, members, "")
+		var deletedHosts []string
+		metricsReconciler.omRequester = recordingDeleteHostsRequester(&deletedHosts)
+		mainReconciler := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, members, "")
+		require.NoError(t, central.Delete(t.Context(), search))
+		return search, central, member, metricsReconciler, mainReconciler, collector, searchOwned
+	}
+
+	for _, order := range []string{"main first waits then metrics releases", "metrics releases before main"} {
+		t.Run(order, func(t *testing.T) {
+			ctx := t.Context()
+			search, central, member, metricsReconciler, mainReconciler, collector, searchOwned := newFixture(t)
+			request := reconcile.Request{NamespacedName: search.NamespacedName()}
+
+			if order == "main first waits then metrics releases" {
+				res, err := mainReconciler.Reconcile(ctx, request)
+				require.NoError(t, err)
+				assert.Equal(t, 10*time.Second, res.RequeueAfter)
+				require.NoError(t, member.Get(ctx, client.ObjectKeyFromObject(searchOwned), &appsv1.StatefulSet{}),
+					"main must not sweep while metrics still holds its finalizer")
+			}
+
+			for range 2 {
+				reconcileMetricsForwarder(t, metricsReconciler, testNamespace, testSearchName)
+			}
+			assert.Contains(t, getMongoDBSearch(t, central, testNamespace, testSearchName).Finalizers, util.SearchFinalizer,
+				"metrics must never remove the main finalizer")
+			assert.True(t, apierrors.IsNotFound(member.Get(ctx, client.ObjectKeyFromObject(collector), &appsv1.Deployment{})),
+				"metrics must foreground-delete its collector before releasing its finalizer")
+			// A further pass is a no-op once metrics has released its finalizer.
+			reconcileMetricsForwarder(t, metricsReconciler, testNamespace, testSearchName)
+			assert.NotContains(t, getMongoDBSearch(t, central, testNamespace, testSearchName).Finalizers, util.SearchMetricsForwarderFinalizer)
+
+			_, err := mainReconciler.Reconcile(ctx, request)
+			require.NoError(t, err)
+			assert.True(t, apierrors.IsNotFound(central.Get(ctx, search.NamespacedName(), &searchv1.MongoDBSearch{})),
+				"main finalization completes after metrics cleanup")
+			assert.True(t, apierrors.IsNotFound(member.Get(ctx, client.ObjectKeyFromObject(searchOwned), &appsv1.StatefulSet{})))
+			assert.True(t, apierrors.IsNotFound(member.Get(ctx, client.ObjectKeyFromObject(collector), &appsv1.Deployment{})))
 		})
 	}
 }

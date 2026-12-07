@@ -159,7 +159,7 @@ func NewAppDBReconcilerHelper(ctx context.Context, opsManager *omv1.MongoDBOpsMa
 }
 
 // NewReadOnlyAppDBReconcilerHelper builds the helper without writing any state back to the cluster,
-// for callers that only need the member cluster topology (e.g. OnDelete cleanup).
+// for callers that only need the member cluster topology (e.g. Ops Manager finalization cleanup).
 func NewReadOnlyAppDBReconcilerHelper(ctx context.Context, opsManager *omv1.MongoDBOpsManager, commonController *ReconcileCommonController, globalMemberClustersMap map[string]client.Client, log *zap.SugaredLogger) (*AppDBReconcilerHelper, error) {
 	return newAppDBReconcilerHelper(ctx, opsManager, commonController, globalMemberClustersMap, true, log)
 }
@@ -355,12 +355,16 @@ func (r *AppDBReconcilerHelper) initializeStateStore(ctx context.Context, appDBS
 //   - cluster-5, idx=4, members=5 (assigns a new index that is the next available index (0,1,2,3 are taken))
 func (r *AppDBReconcilerHelper) initializeMemberClusters(ctx context.Context, appDBSpec omv1.AppDBSpec, globalMemberClustersMap map[string]client.Client, log *zap.SugaredLogger) error {
 	if appDBSpec.IsMultiCluster() {
-		if len(globalMemberClustersMap) == 0 {
-			return xerrors.Errorf("member clusters have to be initialized for MultiCluster AppDB topology")
-		}
-		// here we access ClusterSpecList directly, as we have to check what's been defined in yaml
-		if len(appDBSpec.ClusterSpecList) == 0 {
-			return xerrors.Errorf("for appDBSpec.Topology = MultiCluster, clusterSpecList have to be non empty")
+		// Deletion cleanup must still be able to build the historical topology from persisted
+		// state when the CR is being deleted with an invalid/empty spec.
+		if !r.readOnly {
+			if len(globalMemberClustersMap) == 0 {
+				return xerrors.Errorf("member clusters have to be initialized for MultiCluster AppDB topology")
+			}
+			// here we access ClusterSpecList directly, as we have to check what's been defined in yaml
+			if len(appDBSpec.ClusterSpecList) == 0 {
+				return xerrors.Errorf("for appDBSpec.Topology = MultiCluster, clusterSpecList have to be non empty")
+			}
 		}
 
 		r.updateMemberClusterMapping(appDBSpec)
