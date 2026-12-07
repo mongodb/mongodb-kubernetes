@@ -3,7 +3,20 @@ package utils
 import (
 	"fmt"
 	"runtime/debug"
+
+	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 )
+
+// GetVersionString returns the operator version stamped at build time via
+// ldflags (-X github.com/mongodb/mongodb-kubernetes/pkg/util.OperatorVersion=<version>),
+// or "latest" for builds without the stamp. This is the same variable and
+// fallback the migrate-to-mck generators use for the MigrateToolVersionAnnotation.
+func GetVersionString() string {
+	if util.OperatorVersion == "" {
+		return "latest"
+	}
+	return util.OperatorVersion
+}
 
 func GetBuildInfoString(buildInfo *debug.BuildInfo) string {
 	var vcsHash string
@@ -17,6 +30,6 @@ func GetBuildInfoString(buildInfo *debug.BuildInfo) string {
 		}
 	}
 
-	buildInfoStr := fmt.Sprintf("\nBuild: %s, %s", vcsHash, vcsTime)
+	buildInfoStr := fmt.Sprintf("\nVersion: %s\nBuild: %s, %s", GetVersionString(), vcsHash, vcsTime)
 	return buildInfoStr
 }

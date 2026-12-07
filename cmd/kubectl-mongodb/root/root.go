@@ -44,6 +44,7 @@ func Execute(ctx context.Context) {
 	if ok {
 		rootCmd.Long += utils.GetBuildInfoString(buildInfo)
 	}
+	rootCmd.Version = utils.GetVersionString()
 	err := rootCmd.ExecuteContext(ctx)
 	if err != nil {
 		os.Exit(1)
