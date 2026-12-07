@@ -672,8 +672,9 @@ func NewReadOnlyClusterReconcilerHelper(
 	backupEnableDelay time.Duration,
 ) (*ShardedClusterReconcileHelper, error) {
 	// This helper only reads the deployment state, it never issues certificates, so the readiness
-	// stays not ready.
-	return newShardedClusterReconcilerHelper(ctx, reconciler, nil, "", "", false, false, false, "",
+	// stays not ready. It never renders a StatefulSet either, so it carries no proxy image and no
+	// pull policy.
+	return newShardedClusterReconcilerHelper(ctx, reconciler, nil, "", "", false, false, false, "", "", "",
 		architectures.NonStatic, "", sc, globalMemberClustersMap, nil, log, true, backupEnableDelay, certs.CertManagerReadiness{})
 }
 
@@ -687,6 +688,8 @@ func NewShardedClusterReconcilerHelper(
 	enableClusterMongoDBRoles bool,
 	agentDebug bool,
 	agentDebugImage string,
+	mongodbProxyImage string,
+	imagePullPolicy corev1.PullPolicy,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
 	sc *mdbv1.MongoDB,
@@ -697,7 +700,7 @@ func NewShardedClusterReconcilerHelper(
 	certManagerReadiness certs.CertManagerReadiness,
 ) (*ShardedClusterReconcileHelper, error) {
 	return newShardedClusterReconcilerHelper(ctx, reconciler, imageUrls, initDatabaseNonStaticImageVersion,
-		databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, defaultImageType, sc, globalMemberClustersMap, omConnectionFactory, log, false, backupEnableDelay, certManagerReadiness)
+		databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, sc, globalMemberClustersMap, omConnectionFactory, log, false, backupEnableDelay, certManagerReadiness)
 }
 
 func newShardedClusterReconcilerHelper(
@@ -710,6 +713,8 @@ func newShardedClusterReconcilerHelper(
 	enableClusterMongoDBRoles bool,
 	agentDebug bool,
 	agentDebugImage string,
+	mongodbProxyImage string,
+	imagePullPolicy corev1.PullPolicy,
 	defaultArchitecture architectures.DefaultArchitecture,
 	defaultImageType architectures.ImageType,
 	sc *mdbv1.MongoDB,
@@ -739,6 +744,8 @@ func newShardedClusterReconcilerHelper(
 
 		agentDebug:          agentDebug,
 		agentDebugImage:     agentDebugImage,
+		mongodbProxyImage:   mongodbProxyImage,
+		imagePullPolicy:     imagePullPolicy,
 		backupEnableDelay:   backupEnableDelay,
 		defaultArchitecture: defaultArchitecture,
 		defaultImageType:    defaultImageType,
@@ -890,12 +897,10 @@ func (r *ReconcileMongoDbShardedCluster) Reconcile(ctx context.Context, request 
 	// warn if managedCertificate.client is set but not really required/used by the operator
 	sc.SetWarnings(certs.UnusedClientConfigured(sc))
 
-	reconcilerHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.enableClusterMongoDBRoles, r.agentDebug, r.agentDebugImage, r.defaultArchitecture, r.defaultImageType, sc, r.memberClustersMap, r.omConnectionFactory, log, r.backupEnableDelay, r.certManagerReadiness)
+	reconcilerHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.enableClusterMongoDBRoles, r.agentDebug, r.agentDebugImage, r.mongodbProxyImage, r.imagePullPolicy, r.defaultArchitecture, r.defaultImageType, sc, r.memberClustersMap, r.omConnectionFactory, log, r.backupEnableDelay, r.certManagerReadiness)
 	if err != nil {
 		return r.updateStatus(ctx, sc, workflow.Failed(xerrors.Errorf("Failed to initialize sharded cluster reconciler: %w", err)), log)
 	}
-	reconcilerHelper.mongodbProxyImage = r.mongodbProxyImage
-	reconcilerHelper.imagePullPolicy = r.imagePullPolicy
 	return reconcilerHelper.Reconcile(ctx, log)
 }
 
@@ -911,12 +916,10 @@ func (r *ReconcileMongoDbShardedCluster) OnDelete(ctx context.Context, obj runti
 	// The deletion path reads the deployment state without writing it. A write
 	// would recreate the <name>-state ConfigMap. Kubernetes rejects that create
 	// in a terminating namespace and the finalizer would never complete.
-	reconcilerHelper, err := newShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.enableClusterMongoDBRoles, r.agentDebug, r.agentDebugImage, r.defaultArchitecture, r.defaultImageType, sc, r.memberClustersMap, r.omConnectionFactory, log, true, r.backupEnableDelay, r.certManagerReadiness)
+	reconcilerHelper, err := newShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.enableClusterMongoDBRoles, r.agentDebug, r.agentDebugImage, r.mongodbProxyImage, r.imagePullPolicy, r.defaultArchitecture, r.defaultImageType, sc, r.memberClustersMap, r.omConnectionFactory, log, true, r.backupEnableDelay, r.certManagerReadiness)
 	if err != nil {
 		return err
 	}
-	reconcilerHelper.mongodbProxyImage = r.mongodbProxyImage
-	reconcilerHelper.imagePullPolicy = r.imagePullPolicy
 	return reconcilerHelper.OnDelete(ctx, sc, log)
 }
 

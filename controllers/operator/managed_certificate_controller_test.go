@@ -577,7 +577,7 @@ func TestReplicaSetManagedCertificate_CAFilePathFollowsBundleHash(t *testing.T) 
 	}).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
 	// the first reconcile creates the Certificates, then cert-manager issues them
@@ -698,7 +698,7 @@ func TestReplicaSetManagedCertificate_ClientPrunePublishesPEMBeforeAgentWait(t *
 		Authentication:     &mdbv1.Authentication{Enabled: true, Modes: []mdbv1.AuthMode{mdbv1.AuthMode(util.X509)}, InternalCluster: util.X509},
 	}).Build()
 	c, factory := mock.NewDefaultFakeClient(rs)
-	r := newReplicaSetReconciler(ctx, c, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, factory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
+	r := newReplicaSetReconciler(ctx, c, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, factory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
 	addKubernetesTlsResources(ctx, c, rs)
 	reconcile := func() {
 		_, err := r.Reconcile(ctx, requestFromObject(rs))
@@ -952,7 +952,7 @@ func TestReplicaSetManagedCertificate_ReissuesLeavesOnCARotation(t *testing.T) {
 	}).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
 	memberSecretName := rs.Name + "-managed-cert"
@@ -1099,7 +1099,7 @@ func TestReplicaSetManagedCertificate_StatusReportsRenewal(t *testing.T) {
 	}).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
 
 	_, err := reconciler.Reconcile(ctx, requestFromObject(rs))
 	require.NoError(t, err)
@@ -1180,7 +1180,7 @@ func TestReplicaSetManagedCertificate_DisallowedIssuerFailsReconcile(t *testing.
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
 	readiness := certs.CertManagerReadiness{Ready: true, AllowedIssuers: certs.ParseAllowedIssuers("Issuer/mdb-certs")}
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, readiness)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, readiness)
 
 	_, err := reconciler.Reconcile(ctx, requestFromObject(rs))
 	require.NoError(t, err)
@@ -1260,7 +1260,7 @@ func TestReplicaSetManagedCertificate_RollbackToLegacyRemovesTheClientCAPath(t *
 	}).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
 	_, err := reconciler.Reconcile(ctx, requestFromObject(rs))
@@ -1298,7 +1298,7 @@ func halfMigratedReplicaSet(ctx context.Context, t *testing.T, memberPEM func(le
 	rs := DefaultReplicaSetBuilder().EnableTLS().EnableX509().SetTLSCA("custom-ca").Build()
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
 	addKubernetesTlsResources(ctx, kubeClient, rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{Ready: true})
 	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
 
 	legacyPEM, err := kubeClient.GetSecret(ctx, kube.ObjectKey(rs.Namespace, rs.Name+"-cert-pem"))
