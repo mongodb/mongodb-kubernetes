@@ -9,7 +9,9 @@ rules:
   - apiGroups:
       - mongodb.com
     verbs:
-      - '*'
+      - get
+      - list
+      - watch
     resources:
       - clustermongodbroles
 ---
