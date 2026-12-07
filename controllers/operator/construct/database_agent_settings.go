@@ -29,6 +29,9 @@ func defaultAgentParameters() mdbv1.StartupParameters {
 	return map[string]string{"logFile": path.Join(util.PvcMountPathLogs, "automation-agent.log")}
 }
 
+// agentServeStatusPort is the port the agent's local status server listens on.
+const agentServeStatusPort = "5000"
+
 // agentRuntime holds the agent container environment values that shape the settings file. The
 // operator never sets MMS_HOME or MMS_LOG_DIR, so they are only known from the pod template env
 // after merging, which is why they are read from the container and not from the options.
@@ -53,6 +56,8 @@ func databaseAgentSettings(opts DatabaseStatefulSetOptions, runtime agentRuntime
 	if runtime.architecture == string(architectures.StaticGA) {
 		settings[mongodbToolsPathFlag] = agentToolsPath
 		settings[mongodProxyAddressFlag] = MongodbProxyAddress
+		// A health probe calls the status API, so static-ga serves it with or without Ops Manager.
+		settings["serveStatusPort"] = agentServeStatusPort
 	}
 	return settings
 }
@@ -74,7 +79,7 @@ func databaseAgentBaseSettings(opts DatabaseStatefulSetOptions, runtime agentRun
 		settings["mmsBaseUrl"] = baseURL
 	} else {
 		settings["cluster"] = "/var/lib/mongodb-automation/cluster-config.json"
-		settings["serveStatusPort"] = "5000"
+		settings["serveStatusPort"] = agentServeStatusPort
 	}
 	if runtime.architecture != "" {
 		settings["operatorMode"] = strconv.FormatBool(true)

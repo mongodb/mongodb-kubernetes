@@ -316,9 +316,16 @@ func TestDatabaseAgentSettings(t *testing.T) {
 		{
 			name:       "static-ga uses agent image tools",
 			variables:  map[string]string{StaticContainersArchitectureEnv: "static-ga"},
-			parameters: mdbv1.StartupParameters{"mongodbToolsPath": "/other/tools"},
-			want:       mdbv1.StartupParameters{"operatorMode": "true", "mongodbToolsPath": "/tools", "mongodProxyAddress": MongodbProxyAddress},
+			parameters: mdbv1.StartupParameters{"mongodbToolsPath": "/other/tools", "serveStatusPort": "6000"},
+			want:       mdbv1.StartupParameters{"operatorMode": "true", "mongodbToolsPath": "/tools", "mongodProxyAddress": MongodbProxyAddress, "serveStatusPort": "5000"},
 			absent:     []string{"binariesFixedPath", "useLocalMongoDbTools"},
+		},
+		{
+			// The status port is not mode selection, so headless static-ga keeps the cluster file too.
+			name:      "headless static-ga serves the status port",
+			variables: map[string]string{util.EnvVarBaseUrl: "", StaticContainersArchitectureEnv: "static-ga"},
+			want:      mdbv1.StartupParameters{"cluster": "/var/lib/mongodb-automation/cluster-config.json", "serveStatusPort": "5000", "operatorMode": "true", "mongodbToolsPath": "/tools", "mongodProxyAddress": MongodbProxyAddress},
+			absent:    []string{"mmsBaseUrl", "mmsApiKeyExec", "binariesFixedPath", "useLocalMongoDbTools"},
 		},
 		{
 			name:       "customer settings win including unknown keys",
@@ -474,6 +481,19 @@ func TestDatabaseAgentSettingsConfigMap(t *testing.T) {
 			}
 		})
 	}
+	t.Run("static-ga with Ops Manager serves the status port", func(t *testing.T) {
+		t.Setenv(util.MongodbProxyImageEnv, testProxyImage)
+		mdb := mdbv1.NewReplicaSetBuilder().Build()
+		options := proxyTestOptions(architectures.StaticGA, func(o *DatabaseStatefulSetOptions) {
+			o.PodVars.BaseURL = "https://ops-manager.example.com"
+		})
+		sts := DatabaseStatefulSet(*mdb, options, zap.S())
+		cm, err := DatabaseAgentSettingsConfigMap(sts, *AgentContainer(sts), options(*mdb))
+		require.NoError(t, err)
+		content := cm.Data[util.AgentSettingsFileName]
+		assert.Contains(t, content, "mmsBaseUrl=https://ops-manager.example.com\n")
+		assert.Contains(t, content, "serveStatusPort=5000\n")
+	})
 	t.Run("invalid merged settings return no ConfigMap", func(t *testing.T) {
 		mdb := mdbv1.NewReplicaSetBuilder().SetAgentConfig(mdbv1.AgentConfig{
 			StartupParameters: mdbv1.StartupParameters{"logLevel": "INFO\nmmsApiKey=secret-api-key-value"},
