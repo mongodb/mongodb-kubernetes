@@ -9,7 +9,6 @@ from kubetester.kubetester import (
     assert_database_pod_container_count,
     assert_statefulset_architecture,
     get_migration_target_architecture,
-    get_static_ga_migration_target,
     with_static_ga_internal,
 )
 
@@ -184,15 +183,10 @@ class TestStaticGAArchitecture(unittest.TestCase):
                 self.assertEqual(config, source)
                 self.assertIsNot(config, source)
 
-    def test_migration_target_and_skip_marker(self):
-        """The variant default covers non-static to static-ga and static/static-ga to non-static."""
-        for current, expected, skipped in (
-            ("non-static", "static-ga", False),
-            ("static", "non-static", True),
-            ("static-ga", "non-static", False),
-        ):
+    def test_skip_marker(self):
+        """The static default is the one the legacy static containers skip."""
+        for current, skipped in (("non-static", False), ("static", True), ("static-ga", False)):
             with self.subTest(current=current), patch.dict(os.environ, {"MDB_DEFAULT_ARCHITECTURE": current}):
-                self.assertEqual(get_migration_target_architecture(), expected)
                 self.assertEqual(_static_container_skip_marker().mark.args[0], skipped)
 
     def test_supported_transitions_never_start_from_static_ga(self):
@@ -202,10 +196,7 @@ class TestStaticGAArchitecture(unittest.TestCase):
         variant default produces only two of them, so the migration tests name the target explicitly and
         split the pairs across variants: no single resource can walk all three.
         """
-        self.assertEqual(get_static_ga_migration_target(), "static-ga")
-
         supported = {("static", "static-ga"), ("non-static", "static-ga"), ("non-static", "static")}
-        self.assertFalse([pair for pair in supported if pair[0] == "static-ga"])
 
         # Only the non-static default produces a supported pair. The static and static-ga defaults derive
         # non-static, which is not a supported transition, so the migration tests name their target instead

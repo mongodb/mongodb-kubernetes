@@ -2,7 +2,7 @@ import pytest
 from kubetester import try_load
 from kubetester.kubetester import assert_statefulset_architecture, ensure_ent_version
 from kubetester.kubetester import fixture as load_fixture
-from kubetester.kubetester import get_default_architecture, get_static_ga_migration_target, run_periodically
+from kubetester.kubetester import get_default_architecture, run_periodically
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_proxy import query_proxy, wait_until
 from kubetester.mongotester import MongoDBBackgroundTester
@@ -31,12 +31,10 @@ def _assert_proxies_serve_mongod(mdb: MongoDB, namespace: str) -> None:
     migration recreates the pods, so the assertion waits for the state instead of reading it once.
     """
     pods = [f"{mdb.name}-{member}" for member in range(mdb.get_members())]
-    states = {}
 
     def all_running() -> bool:
         for pod in pods:
             status = query_proxy(pod, namespace)
-            states[pod] = status["state"]
             if status["state"] != "running":
                 return False
             if status["role"] != "main":
@@ -44,7 +42,6 @@ def _assert_proxies_serve_mongod(mdb: MongoDB, namespace: str) -> None:
         return True
 
     wait_until("every proxy to serve mongod", all_running)
-    assert all(state == "running" for state in states.values()), states
 
 
 def _new_cluster(namespace: str, version: str, architecture: str) -> MongoDB:
@@ -122,7 +119,7 @@ class TestReplicaSetMigrationNonStaticToStaticGA:
         non_static_to_static_ga_health_checker.start()
 
     def test_migrate_to_static_ga(self, non_static_to_static_ga_mdb: MongoDB):
-        _migrate(non_static_to_static_ga_mdb, get_static_ga_migration_target())
+        _migrate(non_static_to_static_ga_mdb, "static-ga")
 
     def test_proxy_serves_the_process(self, non_static_to_static_ga_mdb: MongoDB, namespace: str):
         _assert_proxies_serve_mongod(non_static_to_static_ga_mdb, namespace)
@@ -178,7 +175,7 @@ class TestReplicaSetMigrationStaticToStaticGA:
         static_to_static_ga_health_checker.start()
 
     def test_migrate_to_static_ga(self, static_to_static_ga_mdb: MongoDB):
-        _migrate(static_to_static_ga_mdb, get_static_ga_migration_target())
+        _migrate(static_to_static_ga_mdb, "static-ga")
 
     def test_proxy_serves_the_process(self, static_to_static_ga_mdb: MongoDB, namespace: str):
         _assert_proxies_serve_mongod(static_to_static_ga_mdb, namespace)
