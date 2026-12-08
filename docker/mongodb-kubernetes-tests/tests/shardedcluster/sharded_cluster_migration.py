@@ -5,12 +5,7 @@ from kubetester.kubetester import (
     ensure_ent_version,
 )
 from kubetester.kubetester import fixture as load_fixture
-from kubetester.kubetester import (
-    get_default_architecture,
-    get_static_ga_migration_target,
-    is_multi_cluster,
-    run_periodically,
-)
+from kubetester.kubetester import get_default_architecture, is_multi_cluster, run_periodically
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_proxy import query_proxy, wait_until
 from kubetester.mongotester import MongoDBBackgroundTester, MongoTester
@@ -134,7 +129,7 @@ class TestShardedClusterMigrationNonStaticToStaticGA:
         non_static_to_static_ga_health_checker.start()
 
     def test_migrate_to_static_ga(self, non_static_to_static_ga_mdb: MongoDB):
-        _migrate(non_static_to_static_ga_mdb, get_static_ga_migration_target())
+        _migrate(non_static_to_static_ga_mdb, "static-ga")
 
     def test_proxy_serves_the_mongod_processes(self, non_static_to_static_ga_mdb: MongoDB, namespace: str):
         _assert_proxies_serve_mongod(non_static_to_static_ga_mdb, namespace)
@@ -192,7 +187,7 @@ class TestShardedClusterMigrationStaticToStaticGA:
         static_to_static_ga_health_checker.start()
 
     def test_migrate_to_static_ga(self, static_to_static_ga_mdb: MongoDB):
-        _migrate(static_to_static_ga_mdb, get_static_ga_migration_target())
+        _migrate(static_to_static_ga_mdb, "static-ga")
 
     def test_proxy_serves_the_mongod_processes(self, static_to_static_ga_mdb: MongoDB, namespace: str):
         _assert_proxies_serve_mongod(static_to_static_ga_mdb, namespace)
@@ -212,18 +207,15 @@ def _assert_proxies_serve_mongod(mdb: MongoDB, namespace: str) -> None:
     migration recreates the pods, so the assertion waits for the state instead of reading it once.
     """
     pods = get_all_shards_pod_names(mdb) + get_config_server_pod_names(mdb)
-    states = {}
 
     def all_running() -> bool:
         for pod in pods:
             status = query_proxy(pod, namespace)
-            states[pod] = status["state"]
             if status["state"] != "running":
                 return False
         return True
 
     wait_until("every proxy to serve mongod", all_running)
-    assert all(state == "running" for state in states.values()), states
 
 
 def _statefulsets(mdb: MongoDB) -> list:
@@ -231,18 +223,7 @@ def _statefulsets(mdb: MongoDB) -> list:
     statefulsets = []
     for cluster_member_client in get_member_cluster_clients_using_cluster_mapping(mdb.name, mdb.namespace):
         cluster_idx = cluster_member_client.cluster_index
-        for shard_idx in range(mdb["spec"]["shardCount"]):
-            statefulsets.append(
-                cluster_member_client.read_namespaced_stateful_set(
-                    mdb.shard_statefulset_name(shard_idx, cluster_idx), mdb.namespace
-                )
-            )
-        statefulsets.append(
-            cluster_member_client.read_namespaced_stateful_set(
-                mdb.config_srv_statefulset_name(cluster_idx), mdb.namespace
-            )
-        )
-        statefulsets.append(
-            cluster_member_client.read_namespaced_stateful_set(mdb.mongos_statefulset_name(cluster_idx), mdb.namespace)
-        )
+        names = [mdb.shard_statefulset_name(shard_idx, cluster_idx) for shard_idx in range(mdb["spec"]["shardCount"])]
+        names += [mdb.config_srv_statefulset_name(cluster_idx), mdb.mongos_statefulset_name(cluster_idx)]
+        statefulsets += [cluster_member_client.read_namespaced_stateful_set(name, mdb.namespace) for name in names]
     return statefulsets
