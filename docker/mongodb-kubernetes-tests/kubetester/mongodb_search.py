@@ -31,7 +31,14 @@ class MongoDBSearch(MongoDB, CustomObject):
         return resource
 
     @TRACER.start_as_current_span("assert_reaches_phase")
-    def assert_reaches_phase(self, phase: Phase, msg_regexp=None, timeout=None, ignore_errors=False):
+    def assert_reaches_phase(
+        self,
+        phase: Phase,
+        msg_regexp=None,
+        timeout=None,
+        ignore_errors=False,
+        allow_tls_warnings=False,
+    ):
         start_time = time.time()
 
         self.wait_for(
@@ -57,6 +64,17 @@ class MongoDBSearch(MongoDB, CustomObject):
         logger.debug(
             f"Reaching phase {phase.name} for resource {self.__class__.__name__} took {end_time - start_time}s"
         )
+
+        if phase == Phase.Running and not allow_tls_warnings:
+            tls = [w for w in self.get_status_warnings() if w.startswith("TLS:")]
+            assert not tls, f"unexpected TLS warnings: {tls}"
+
+    def get_status_warnings(self) -> list[str]:
+        """Returns status.warnings with trailing ';' separators stripped, or [] if absent."""
+        try:
+            return [w.rstrip(";") for w in self["status"].get("warnings", [])]
+        except KeyError:
+            return []
 
     def get_lb_status(self) -> Optional[dict]:
         """Returns the status.loadBalancer substatus dict, or None if absent."""
