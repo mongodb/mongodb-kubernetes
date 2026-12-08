@@ -3,6 +3,7 @@ package mdbmulti
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/blang/semver"
@@ -403,13 +404,17 @@ func (m *MongoDBMultiCluster) GetClusterSpecItems() (mdbv1.ClusterSpecList, erro
 			}
 			return append(specsForThisReconciliation, item), nil
 		}
+		// specsForThisReconciliation follows the order of the previous spec, so the item is looked up by name.
+		idx := slices.IndexFunc(specsForThisReconciliation, func(s mdbv1.ClusterSpecItem) bool {
+			return s.ClusterName == item.ClusterName
+		})
 		// can only scale one member at a time, so we return early on each increment.
 		if item.Members > prevItem.Members {
-			specsForThisReconciliation[m.ClusterNum(item.ClusterName)].Members += 1
+			specsForThisReconciliation[idx].Members += 1
 			return specsForThisReconciliation, nil
 		}
 		if item.Members < prevItem.Members {
-			specsForThisReconciliation[m.ClusterNum(item.ClusterName)].Members -= 1
+			specsForThisReconciliation[idx].Members -= 1
 			return specsForThisReconciliation, nil
 		}
 	}

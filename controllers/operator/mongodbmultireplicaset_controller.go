@@ -566,22 +566,28 @@ func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx con
 
 // isScalingDown returns true if the MongoDBMultiCluster is attempting to scale down.
 func isScalingDown(mrs *mdbmultiv1.MongoDBMultiCluster) (bool, error) {
-	desiredSpec := mrs.Spec.GetClusterSpecList()
+	desiredMembers := map[string]int{}
+	for _, item := range mrs.Spec.GetClusterSpecList() {
+		desiredMembers[item.ClusterName] = item.Members
+	}
 
 	specThisReconciliation, err := mrs.GetClusterSpecItems()
 	if err != nil {
 		return false, err
 	}
 
-	if len(desiredSpec) < len(specThisReconciliation) {
-		return true, nil
-	}
-
-	for i := range specThisReconciliation {
-		specItem := desiredSpec[i]
-		reconciliationItem := specThisReconciliation[i]
-
-		if specItem.Members < reconciliationItem.Members {
+	// The specs for this reconciliation follow the order of the last achieved spec, and keep removed clusters with 0
+	// members, so they are compared to the desired spec by cluster name.
+	for _, reconciliationItem := range specThisReconciliation {
+		desired, ok := desiredMembers[reconciliationItem.ClusterName]
+		if !ok {
+			// the cluster was removed from the spec and still has members to scale down
+			if reconciliationItem.Members > 0 {
+				return true, nil
+			}
+			continue
+		}
+		if desired < reconciliationItem.Members {
 			// when failover is happening, the clusterspec list will always have fewer members
 			// than the specs for the reconcile.
 			if _, ok := mdbmultiv1.HasClustersToFailOver(mrs.Annotations); ok {
