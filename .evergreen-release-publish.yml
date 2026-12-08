@@ -121,6 +121,15 @@ buildvariants:
     tasks:
       - name: prepare_and_upload_openshift_bundles
 
+  # Manually prepare and upload the OpenShift bundle alone.
+  - name: prepare_openshift_bundles_task_only
+    display_name: prepare_openshift_bundles_task_only
+    run_on:
+      - ubuntu2404-small
+    allowed_requesters: [ "patch" ]
+    tasks:
+      - name: prepare_and_upload_openshift_bundles
+
   # Opens a PR against the Red Hat forks with the bundle prepared above. The
   # code only pushes branches to forks; the PR to Red Hat is manually created by the release operator.
   - name: prepare_openshift_bundles_to_rh

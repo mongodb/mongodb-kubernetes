@@ -85,6 +85,32 @@ func TestIsRunningStaticArchitecture(t *testing.T) {
 	}
 }
 
+func TestResolveDefaultArchitecture(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		enabled bool
+		want    DefaultArchitecture
+	}{
+		{name: "static", value: string(Static), want: Static},
+		{name: "static with the internal switch", value: string(Static), enabled: true, want: StaticGA},
+		{name: "non-static", value: string(NonStatic), want: NonStatic},
+		{name: "non-static with the internal switch", value: string(NonStatic), enabled: true, want: NonStatic},
+		{name: "static-ga is not public", value: string(StaticGA), want: NonStatic},
+		{name: "static-ga with the internal switch", value: string(StaticGA), enabled: true, want: NonStatic},
+		{name: "unknown falls back", value: "broken", want: NonStatic},
+		{name: "empty falls back", value: "", want: NonStatic},
+	}
+	for _, tt := range tests {
+		testConfig := tt
+		t.Run(testConfig.name, func(t *testing.T) {
+			if got := ResolveDefaultArchitecture(testConfig.value, testConfig.enabled); got != testConfig.want {
+				t.Errorf("ResolveDefaultArchitecture(%q, %v) = %v, want %v", testConfig.value, testConfig.enabled, got, testConfig.want)
+			}
+		})
+	}
+}
+
 func TestGetImageType(t *testing.T) {
 	tests := []struct {
 		name                string
