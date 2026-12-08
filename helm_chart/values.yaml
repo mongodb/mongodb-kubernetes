@@ -181,7 +181,7 @@ initOpsManager:
 
 agent:
   name: mongodb-agent
-  version: 109.0.2.9380-1
+  version: 109.0.3.9449-1
 
 # This is only used by the MongoDBCommunity resource reconciler - START
 versionUpgradeHook:
@@ -232,7 +232,7 @@ community:
     imageType: ubi8
   agent:
     name: mongodb-agent
-    version: 109.0.2.9380-1
+    version: 109.0.3.9449-1
   registry:
     agent: quay.io/mongodb
   resource:
