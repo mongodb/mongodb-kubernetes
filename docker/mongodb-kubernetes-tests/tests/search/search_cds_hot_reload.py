@@ -2,11 +2,14 @@
 
 Proves that filesystem xDS CDS reload does not disrupt in-flight gRPC streams.
 The test opens a paging cursor, changes spec.clusters[].loadBalancer.managed.circuitBreaker on the
-MongoDBSearch resource, waits until Envoy has accepted a CDS load newer than the
-mounted cds.json, then verifies the cursor still works.
+MongoDBSearch resource, waits until Envoy has applied a changed CDS newer than the
+mounted cds.json and finished warming the updated clusters, then verifies the cursor still works.
 """
 
 from __future__ import annotations
+
+import re
+from urllib.parse import quote
 
 import pytest
 from kubetester.kubetester import KubernetesTester, run_periodically
@@ -38,6 +41,12 @@ NAMESPACE = get_namespace()
 MDB = MongoDBDeploymentConfig(mdb_resource_name="mdb-sh-cds-reload", shard_count=2)
 SEARCH = SearchDeploymentConfig()
 MDBS_NAME = MDB.mdb_resource_name
+
+# update_success/update_time also advance on refreshes that change nothing; config_reload only on a changed CDS.
+CDS_CONFIG_RELOAD = "cluster_manager.cds.config_reload"
+CDS_CONFIG_RELOAD_TIME = "cluster_manager.cds.config_reload_time_ms"
+CDS_UPDATE_REJECTED = "cluster_manager.cds.update_rejected"
+WARMING_CLUSTERS = "cluster_manager.warming_clusters"
 
 
 def _user_tool(namespace: str) -> SearchConnectivityTool:
@@ -108,10 +117,7 @@ class TestSearchCDSHotReload:
             pre_restart_count = _get_envoy_restart_count(envoy_pod)
             envoy_pod_ip = envoy_pod.status.pod_ip
 
-            initial_cds_success = _get_envoy_stat(search_tools_pod, envoy_pod_ip, "cluster_manager.cds.update_success")
-            initial_cds_rejected = _get_envoy_stat(
-                search_tools_pod, envoy_pod_ip, "cluster_manager.cds.update_rejected"
-            )
+            initial = _get_envoy_stats(search_tools_pod, envoy_pod_ip, [CDS_CONFIG_RELOAD, CDS_UPDATE_REJECTED])
             # Differ from the current limit so a rerun against the same CR still changes the CDS.
             target = max(_get_mounted_max_connections(namespace, pre_pod_name)) + 1
 
@@ -124,11 +130,13 @@ class TestSearchCDSHotReload:
                 mdbs.update()
 
                 _wait_for_mounted_max_connections(namespace, pre_pod_name, target)
-                # Any CDS load Envoy accepts after the file changed has read the new limit.
+                # Any changed CDS Envoy applies after the file changed carries the new limit.
                 mounted_at_ms = _get_mounted_cds_mtime_ms(namespace, pre_pod_name)
-                _wait_for_cds_loaded_since(search_tools_pod, envoy_pod_ip, mounted_at_ms, initial_cds_success)
-                cds_rejected = _get_envoy_stat(search_tools_pod, envoy_pod_ip, "cluster_manager.cds.update_rejected")
-                assert cds_rejected == initial_cds_rejected, f"Envoy rejected a CDS update: {cds_rejected}"
+                _wait_for_cds_applied(search_tools_pod, envoy_pod_ip, mounted_at_ms, initial[CDS_CONFIG_RELOAD])
+                rejected = _get_envoy_stats(search_tools_pod, envoy_pod_ip, [CDS_UPDATE_REJECTED])[CDS_UPDATE_REJECTED]
+                assert rejected == initial[CDS_UPDATE_REJECTED], f"Envoy rejected a CDS update: {rejected}"
+                # Keep reading while worker threads switch to the updated clusters.
+                bg.wait_for_operations(50)
 
                 # Verify envoy pod was NOT restarted or replaced
                 post_pod = _get_envoy_pod(namespace, mdbs.name)
@@ -177,13 +185,18 @@ def _get_envoy_restart_count(pod) -> int:
     return sum(cs.restart_count for cs in (pod.status.container_statuses or []))
 
 
-def _get_envoy_stat(tools_pod: mongodb_tools_pod.ToolsPod, envoy_pod_ip: str, name: str) -> int:
-    """Read one counter from the Envoy admin /stats endpoint via the tools pod."""
-    output = tools_pod.run_command(["wget", "-qO-", f"http://{envoy_pod_ip}:9901/stats?filter={name}"])
+def _get_envoy_stats(tools_pod: mongodb_tools_pod.ToolsPod, envoy_pod_ip: str, names: list[str]) -> dict[str, int]:
+    """Read counters and gauges from the Envoy admin /stats endpoint via the tools pod. Fails if one is missing."""
+    pattern = quote("^(" + "|".join(re.escape(n) for n in names) + ")$")
+    output = tools_pod.run_command(["wget", "-qO-", f"http://{envoy_pod_ip}:9901/stats?filter={pattern}"])
+    stats = {}
     for line in output.splitlines():
-        if line.startswith(f"{name}:"):
-            return int(line.split(":")[1].strip())
-    return 0
+        name, _, value = line.partition(":")
+        if name in names:
+            stats[name] = int(value.strip())
+    missing = set(names) - stats.keys()
+    assert not missing, f"Envoy stats missing {missing}: {output}"
+    return stats
 
 
 def _get_mounted_max_connections(namespace: str, envoy_pod_name: str) -> set[int]:
@@ -213,22 +226,25 @@ def _wait_for_mounted_max_connections(namespace: str, envoy_pod_name: str, expec
     run_periodically(check, timeout=timeout, sleep_time=5, msg=f"mounted cds.json max_connections={expected}")
 
 
-def _wait_for_cds_loaded_since(
+def _wait_for_cds_applied(
     tools_pod: mongodb_tools_pod.ToolsPod,
     envoy_pod_ip: str,
     since_ms: int,
-    initial_success: int,
+    initial_reloads: int,
     timeout: float = 120.0,
 ) -> None:
-    """Wait until Envoy has accepted a CDS update at or after since_ms (update_time is the last accepted load)."""
+    """Wait until Envoy applied a changed CDS at or after since_ms and finished warming the updated clusters.
+
+    An updated STRICT_DNS cluster replaces the active one only after its DNS resolution completes.
+    """
 
     def check():
-        update_time = _get_envoy_stat(tools_pod, envoy_pod_ip, "cluster_manager.cds.update_time")
-        success = _get_envoy_stat(tools_pod, envoy_pod_ip, "cluster_manager.cds.update_success")
-        ok = update_time >= since_ms and success > initial_success
-        return (
-            ok,
-            f"CDS update_time={update_time} (want >= {since_ms}), update_success={success} (was {initial_success})",
+        stats = _get_envoy_stats(tools_pod, envoy_pod_ip, [CDS_CONFIG_RELOAD, CDS_CONFIG_RELOAD_TIME, WARMING_CLUSTERS])
+        ok = (
+            stats[CDS_CONFIG_RELOAD] > initial_reloads
+            and stats[CDS_CONFIG_RELOAD_TIME] >= since_ms
+            and stats[WARMING_CLUSTERS] == 0
         )
+        return ok, f"{stats} (want config_reload > {initial_reloads}, reload time >= {since_ms}, no warming clusters)"
 
-    run_periodically(check, timeout=timeout, sleep_time=5, msg="Envoy loaded the new cds.json")
+    run_periodically(check, timeout=timeout, sleep_time=5, msg="Envoy applied the new cds.json")
