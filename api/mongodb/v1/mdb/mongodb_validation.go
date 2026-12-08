@@ -664,6 +664,8 @@ func noExternalDomainChanges(newObj, oldObj MongoDbSpec) v1.ValidationResult {
 		case oldDomain == nil && newDomain == nil:
 		case oldDomain == nil:
 			return v1.ValidationError("Cannot add externalDomain%s to an existing MongoDB resource.", loc.describe())
+		case newDomain == nil && *oldDomain == "":
+			// The CRD rejects "", but CRD validation ratcheting lets older resources keep it, so they must always be able to drop it.
 		case newDomain == nil:
 			return v1.ValidationError("Cannot remove externalDomain%s from an existing MongoDB resource.", loc.describe())
 		case *oldDomain != *newDomain:

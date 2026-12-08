@@ -110,6 +110,11 @@ func TestOpsManagerCRDSchemaValidation(t *testing.T) {
 			errorContains: "spec.applicationDatabase.members in body should be greater than or equal to 3",
 		},
 		{
+			name:          "empty applicationDatabase externalDomain is rejected",
+			mutate:        withField("", "spec", "applicationDatabase", "externalAccess", "externalDomain"),
+			errorContains: "spec.applicationDatabase.externalAccess.externalDomain in body should be at least 1 chars long",
+		},
+		{
 			name:          "backup without enabled is rejected",
 			mutate:        withoutField("spec", "backup", "enabled"),
 			errorContains: "spec.backup.enabled: Required value",

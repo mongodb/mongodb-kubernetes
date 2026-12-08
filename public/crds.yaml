@@ -1744,6 +1744,7 @@ spec:
                             externalDomain:
                               description: An external domain that is used for exposing
                                 MongoDB to the outside world.
+                              minLength: 1
                               type: string
                             externalService:
                               description: Provides a way to override the default
@@ -1876,6 +1877,7 @@ spec:
                       externalDomain:
                         description: An external domain that is used for exposing
                           MongoDB to the outside world.
+                        minLength: 1
                         type: string
                       externalService:
                         description: Provides a way to override the default (NodePort)
@@ -2002,6 +2004,7 @@ spec:
                   externalDomain:
                     description: An external domain that is used for exposing MongoDB
                       to the outside world.
+                    minLength: 1
                     type: string
                   externalService:
                     description: Provides a way to override the default (NodePort)
@@ -2301,6 +2304,7 @@ spec:
                             externalDomain:
                               description: An external domain that is used for exposing
                                 MongoDB to the outside world.
+                              minLength: 1
                               type: string
                             externalService:
                               description: Provides a way to override the default
@@ -2433,6 +2437,7 @@ spec:
                       externalDomain:
                         description: An external domain that is used for exposing
                           MongoDB to the outside world.
+                        minLength: 1
                         type: string
                       externalService:
                         description: Provides a way to override the default (NodePort)
@@ -3487,6 +3492,7 @@ spec:
                             externalDomain:
                               description: An external domain that is used for exposing
                                 MongoDB to the outside world.
+                              minLength: 1
                               type: string
                             externalService:
                               description: Provides a way to override the default
@@ -3619,6 +3625,7 @@ spec:
                       externalDomain:
                         description: An external domain that is used for exposing
                           MongoDB to the outside world.
+                        minLength: 1
                         type: string
                       externalService:
                         description: Provides a way to override the default (NodePort)
@@ -4953,6 +4960,7 @@ spec:
                         externalDomain:
                           description: An external domain that is used for exposing
                             MongoDB to the outside world.
+                          minLength: 1
                           type: string
                         externalService:
                           description: Provides a way to override the default (NodePort)
@@ -5127,6 +5135,7 @@ spec:
                   externalDomain:
                     description: An external domain that is used for exposing MongoDB
                       to the outside world.
+                    minLength: 1
                     type: string
                   externalService:
                     description: Provides a way to override the default (NodePort)
@@ -8643,6 +8652,7 @@ spec:
                             externalDomain:
                               description: An external domain that is used for exposing
                                 MongoDB to the outside world.
+                              minLength: 1
                               type: string
                             externalService:
                               description: Provides a way to override the default
@@ -8801,6 +8811,7 @@ spec:
                       externalDomain:
                         description: An external domain that is used for exposing
                           MongoDB to the outside world.
+                        minLength: 1
                         type: string
                       externalService:
                         description: Provides a way to override the default (NodePort)
