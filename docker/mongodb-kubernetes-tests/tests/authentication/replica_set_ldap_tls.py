@@ -1,11 +1,23 @@
+import time
 from typing import Dict
 
 from kubetester import create_or_update_secret, find_fixture, try_load, wait_until
+from kubetester.kubetester import KubernetesTester, automation_process_name, get_default_architecture
 from kubetester.ldap import LDAP_AUTHENTICATION_MECHANISM, LDAPUser, OpenLDAP
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_user import MongoDBUser, Role, generic_user
 from kubetester.phase import Phase
 from pytest import fixture, mark
+from tests.replicaset.replica_set_mongodb_proxy import (
+    AGENT_CONTAINER,
+    DATABASE_CONTAINER,
+    mongod_identity,
+    pod_members,
+    pod_uids,
+    query_proxy,
+    restart_agent_container,
+    restart_counts,
+)
 
 
 @fixture(scope="module")
@@ -136,6 +148,59 @@ def test_new_ldap_users_can_authenticate(replica_set: MongoDB, ldap_user_mongodb
     tester = replica_set.tester()
 
     tester.assert_ldap_authentication(ldap_user_mongodb["spec"]["username"], ldap_user_mongodb.password, attempts=10)
+
+
+@mark.e2e_replica_set_ldap_tls
+@mark.skipif(get_default_architecture() != "static-ga", reason="Agent-only restart requires the static-ga proxy")
+def test_agent_restart_retains_ldap_launch_environment(replica_set: MongoDB, namespace: str):
+    """Restarting the agent must not restart mongod in static-ga.
+
+    The proxy owns the mongod child in the database container, and the agent reaches it over HTTP.
+    The restart must keep the mongod PID and its launch environment, including the LDAP CA path.
+    Legacy static shares the process namespace, so the agent restart would restart the child there.
+    """
+    replica_set.assert_reaches_phase(Phase.Running, timeout=600)
+    pods = pod_members(replica_set)
+    assert pods, "the LDAP replica set has no members"
+    identities = {pod: mongod_identity(pod, namespace) for pod in pods}
+    assert all(identities.values()), "a database child is not running"
+    uids = pod_uids(replica_set, namespace)
+    restarts = {pod: restart_counts(pod, namespace) for pod in pods}
+    snapshots = {pod: query_proxy(pod, namespace) for pod in pods}
+    for pod, status in snapshots.items():
+        assert status["state"] == "running", f"{pod}: proxy does not report running"
+        assert status["pid"] == int(identities[pod].split(":")[0]), f"{pod}: child PID does not match proxy status"
+        assert status["launchEnvironment"].get("ldapCaPath"), f"{pod}: proxy did not retain the LDAP CA path"
+        assert set(status["launchEnvironment"]) <= {"ldapCaPath", "kerberosKeytab"}
+
+    restarted_pod = pods[0]
+    restart_agent_container(restarted_pod, namespace)
+    time.sleep(60)
+
+    def agents_converged() -> bool:
+        status = KubernetesTester.get_automation_status(group_id=replica_set.get_om_tester().context.project_id)
+        goal = replica_set.get_automation_config_tester().automation_config["version"]
+        # Ops Manager names a process "k8s/<namespace>/<pod>", not by the pod name alone.
+        processes = {process["name"]: process for process in status["processes"]}
+        return status["goalVersion"] == goal and all(
+            automation_process_name(namespace, pod) in processes
+            and processes[automation_process_name(namespace, pod)]["lastGoalVersionAchieved"] == goal
+            for pod in pods
+        )
+
+    wait_until(agents_converged, timeout=600)
+    replica_set.assert_reaches_phase(Phase.Running, timeout=600)
+    assert pod_uids(replica_set, namespace) == uids, "a pod was replaced"
+    for pod in pods:
+        after = restart_counts(pod, namespace)
+        assert after[DATABASE_CONTAINER] == restarts[pod][DATABASE_CONTAINER], f"{pod}: database container restarted"
+        if pod == restarted_pod:
+            assert after[AGENT_CONTAINER] > restarts[pod][AGENT_CONTAINER]
+        assert mongod_identity(pod, namespace) == identities[pod], f"{pod}: database child restarted"
+        current = query_proxy(pod, namespace)
+        assert current["state"] == "running", f"{pod}: proxy does not report running"
+        assert current["pid"] == snapshots[pod]["pid"], f"{pod}: proxy child PID changed"
+        assert current["launchEnvironment"] == snapshots[pod]["launchEnvironment"], f"{pod}: launch environment changed"
 
 
 @mark.e2e_replica_set_ldap_tls
