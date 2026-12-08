@@ -2,7 +2,12 @@ package tls
 
 import (
 	"bytes"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -134,5 +139,166 @@ func TestCheckKeyPair_EmptyValues(t *testing.T) {
 			{ProblemNoCertificate, "no PEM CERTIFICATE block found"},
 			{ProblemNoPrivateKey, "no PEM private key block found"},
 		}, problems)
+	}
+}
+
+func TestCheckKeyPair_LegacyWrongPasswordAlwaysReported(t *testing.T) {
+	ca := certtest.NewCA(t)
+	leaf := ca.IssueRSA(t)
+	legacy := certtest.EncryptKeyLegacy(t, leaf.KeyPEM, "secret")
+	for i := 0; i < 2000; i++ {
+		opts := KeyPairOptions{Password: []byte(fmt.Sprintf("wrong-%d", i)), HasPassword: true, AllowEncryptedKey: true}
+		kp, problems := CheckKeyPair(leaf.CertPEM, legacy, opts)
+		require.Nil(t, kp)
+		require.Equal(t, []Problem{wrongPassword()}, problems, "password %d", i)
+	}
+}
+
+var testNow = time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+
+func TestCheckValidity(t *testing.T) {
+	ca := certtest.NewCA(t)
+	expired := ca.Issue(t, certtest.WithValidity(testNow.Add(-48*time.Hour), testNow.Add(-24*time.Hour)))
+	future := ca.Issue(t, certtest.WithValidity(testNow.Add(24*time.Hour), testNow.Add(48*time.Hour)))
+	valid := ca.Issue(t, certtest.WithValidity(testNow.Add(-24*time.Hour), testNow.Add(24*time.Hour)))
+
+	assert.Equal(t, []Problem{{ProblemExpired, "certificate expired at 2026-11-28T00:00:00Z"}}, CheckValidity(expired.Cert, testNow))
+	assert.Equal(t, []Problem{{ProblemNotYetValid, "certificate is not valid until 2026-11-30T00:00:00Z"}}, CheckValidity(future.Cert, testNow))
+	assert.Nil(t, CheckValidity(valid.Cert, testNow))
+}
+
+func TestCheckChain(t *testing.T) {
+	ca := certtest.NewCA(t)
+	otherCA := certtest.NewCA(t)
+	inter := ca.NewIntermediate(t, certtest.WithCommonName("test-intermediate"))
+	leaf := ca.Issue(t)
+	viaInter := inter.Issue(t)
+
+	pool := func(cas ...*certtest.CA) *x509.CertPool {
+		p := x509.NewCertPool()
+		for _, c := range cas {
+			p.AddCert(c.Cert)
+		}
+		return p
+	}
+
+	assert.Nil(t, CheckChain(&KeyPair{Leaf: leaf.Cert}, pool(ca), time.Now()))
+
+	problems := CheckChain(&KeyPair{Leaf: leaf.Cert}, pool(otherCA), time.Now())
+	assert.Equal(t, []Problem{{
+		ProblemUnknownAuthority,
+		"certificate is not signed by any CA in the trusted CA bundle (issuer: CN=test-ca)",
+	}}, problems)
+
+	assert.Nil(t, CheckChain(&KeyPair{Leaf: viaInter.Cert, Intermediates: []*x509.Certificate{inter.Cert}}, pool(ca), time.Now()))
+
+	// An expired leaf is reported by CheckValidity only.
+	expired := ca.Issue(t, certtest.WithValidity(testNow.Add(-48*time.Hour), testNow.Add(-24*time.Hour)))
+	assert.Nil(t, CheckChain(&KeyPair{Leaf: expired.Cert}, pool(ca), testNow))
+}
+
+func TestCheckExtKeyUsage(t *testing.T) {
+	ca := certtest.NewCA(t)
+	none := ca.Issue(t, certtest.WithExtKeyUsage())
+	serverOnly := ca.Issue(t, certtest.WithExtKeyUsage(x509.ExtKeyUsageServerAuth))
+	both := ca.Issue(t)
+	anyEKU := ca.Issue(t, certtest.WithExtKeyUsage(x509.ExtKeyUsageAny))
+	other := ca.Issue(t, certtest.WithExtKeyUsage(x509.ExtKeyUsageCodeSigning))
+
+	assert.Nil(t, CheckExtKeyUsage(none.Cert, x509.ExtKeyUsageClientAuth))
+	assert.Nil(t, CheckExtKeyUsage(both.Cert, x509.ExtKeyUsageClientAuth))
+	assert.Nil(t, CheckExtKeyUsage(anyEKU.Cert, x509.ExtKeyUsageClientAuth))
+	assert.Equal(t, []Problem{{ProblemMissingEKU, "certificate extended key usage (serverAuth) does not include clientAuth"}},
+		CheckExtKeyUsage(serverOnly.Cert, x509.ExtKeyUsageClientAuth))
+	assert.Equal(t, []Problem{{ProblemMissingEKU, fmt.Sprintf("certificate extended key usage (eku(%d)) does not include serverAuth", x509.ExtKeyUsageCodeSigning)}},
+		CheckExtKeyUsage(other.Cert, x509.ExtKeyUsageServerAuth))
+}
+
+func TestCheckHostname(t *testing.T) {
+	ca := certtest.NewCA(t)
+	leaf := ca.Issue(t, certtest.WithDNSNames("a.example.com", "b.example.com"))
+	noSANs := ca.Issue(t, certtest.WithDNSNames())
+
+	assert.Nil(t, CheckHostname(leaf.Cert, "a.example.com"))
+	assert.Equal(t, []Problem{{ProblemMissingName, `missing name "c.example.com" (certificate has: a.example.com, b.example.com)`}},
+		CheckHostname(leaf.Cert, "c.example.com"))
+	assert.Equal(t, []Problem{{ProblemNoDNSNames, "certificate has no DNS or IP subject alternative names"}},
+		CheckHostname(noSANs.Cert, "a.example.com"))
+}
+
+func TestCheckHostname_Normalisation(t *testing.T) {
+	ca := certtest.NewCA(t)
+	wild := ca.Issue(t, certtest.WithDNSNames("*.mdb-search-search-0-svc.ns.svc.cluster.local"))
+	assert.Nil(t, CheckHostname(wild.Cert, "mdb-search-search-0-0.mdb-search-search-0-svc.ns.svc.cluster.local:27028"))
+
+	lower := ca.Issue(t, certtest.WithDNSNames("mdb.example.com"))
+	assert.Nil(t, CheckHostname(lower.Cert, "MDB.Example.COM"))
+
+	plain := ca.Issue(t, certtest.WithDNSNames("host.example.com"))
+	assert.Nil(t, CheckHostname(plain.Cert, "host.example.com."))
+}
+
+func TestStripPort(t *testing.T) {
+	assert.Equal(t, "a.b", StripPort("a.b:27028"))
+	assert.Equal(t, "a.b", StripPort("a.b"))
+	assert.Equal(t, "::1", StripPort("[::1]:1"))
+}
+
+func TestCheckCABundle(t *testing.T) {
+	ca := certtest.NewCA(t)
+	now := time.Now()
+	expiredCA := certtest.NewCA(t, certtest.WithValidity(now.Add(-48*time.Hour), now.Add(-24*time.Hour)))
+	leaf := ca.Issue(t)
+	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+
+	t.Run("good", func(t *testing.T) {
+		b, problems := CheckCABundle(ca.CertPEM, time.Now())
+		assert.Nil(t, problems)
+		require.NotNil(t, b)
+		assert.Len(t, b.Usable, 1)
+	})
+
+	t.Run("mixed", func(t *testing.T) {
+		b, problems := CheckCABundle(join(ca.CertPEM, expiredCA.CertPEM, leaf.CertPEM), now)
+		require.NotNil(t, b)
+		assert.Len(t, b.Usable, 1)
+		require.Len(t, problems, 2)
+		for _, p := range problems {
+			assert.Equal(t, ProblemCAIgnoredCert, p.Code)
+		}
+		assert.Contains(t, problems[0].Detail+problems[1].Detail, "expired at "+formatTime(expiredCA.Cert.NotAfter))
+		assert.Contains(t, problems[0].Detail+problems[1].Detail, "not a CA")
+	})
+
+	t.Run("only expired", func(t *testing.T) {
+		_, problems := CheckCABundle(expiredCA.CertPEM, now)
+		require.Len(t, problems, 2)
+		assert.Equal(t, ProblemCAIgnoredCert, problems[0].Code)
+		assert.Equal(t, ProblemCANoUsable, problems[1].Code)
+		assert.Equal(t, "contains no certificate that is both a CA and currently valid", problems[1].Detail)
+	})
+
+	t.Run("private key", func(t *testing.T) {
+		b, problems := CheckCABundle(join(ca.CertPEM, leaf.KeyPEM), time.Now())
+		require.NotNil(t, b)
+		assert.Equal(t, []Problem{{ProblemCAContainsPrivateKey, "contains a private key; remove it (a CA bundle must only contain certificates)"}}, problems)
+	})
+
+	t.Run("garbage", func(t *testing.T) {
+		_, problems := CheckCABundle([]byte("garbage"), time.Now())
+		assert.Equal(t, []Problem{{ProblemCANoCertificate, "no PEM CERTIFICATE block found"}}, problems)
+	})
+}
+
+func TestCheckCABundle_E2EFixture(t *testing.T) {
+	data, err := os.ReadFile("../../docker/mongodb-kubernetes-tests/tests/opsmanager/fixtures/ca-tls-full-chain.crt")
+	require.NoError(t, err)
+	block, _ := pem.Decode(data)
+	require.NotNil(t, block)
+	b, problems := CheckCABundle(data, testNow)
+	require.NotNil(t, b)
+	assert.NotEmpty(t, b.Usable)
+	for _, p := range problems {
+		assert.Equal(t, ProblemCAIgnoredCert, p.Code, p.Detail)
 	}
 }
