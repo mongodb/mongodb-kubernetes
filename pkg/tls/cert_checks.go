@@ -135,11 +135,11 @@ func parsePrivateKey(data []byte, opts KeyPairOptions) (crypto.Signer, []Problem
 	legacyEncrypted := x509.IsEncryptedPEMBlock(block)
 	pkcs8Encrypted := block.Type == encryptedPKCS8BlockType
 	if legacyEncrypted || pkcs8Encrypted {
-		if !opts.HasPassword {
-			return nil, []Problem{{ProblemEncryptedKeyNoPassword, "private key is encrypted but no key password is configured"}}
-		}
 		if !opts.AllowEncryptedKey {
 			return nil, []Problem{{ProblemEncryptedKeyUnsupported, "private key is encrypted, which is not supported for this certificate"}}
+		}
+		if !opts.HasPassword {
+			return nil, []Problem{{ProblemEncryptedKeyNoPassword, "private key is encrypted but no key password is configured"}}
 		}
 		var err error
 		if legacyEncrypted {

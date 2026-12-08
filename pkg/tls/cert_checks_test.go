@@ -68,6 +68,10 @@ func TestCheckKeyPair(t *testing.T) {
 			problems: []Problem{{ProblemEncryptedKeyUnsupported, "private key is encrypted, which is not supported for this certificate"}},
 		},
 		{
+			name: "encrypted not allowed and no password", cert: ecLeaf.CertPEM, key: pk8,
+			problems: []Problem{{ProblemEncryptedKeyUnsupported, "private key is encrypted, which is not supported for this certificate"}},
+		},
+		{
 			name: "key mismatch", cert: ecLeaf.CertPEM, key: other.KeyPEM,
 			problems: []Problem{{ProblemKeyMismatch, "private key does not match any certificate in the Secret"}},
 		},
