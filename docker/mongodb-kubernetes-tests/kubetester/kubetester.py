@@ -79,11 +79,79 @@ def is_multi_cluster():
 
 
 def is_default_architecture_static() -> bool:
-    return os.getenv("MDB_DEFAULT_ARCHITECTURE", "non-static") == "static"
+    return get_default_architecture() in {"static", "static-ga"}
+
+
+def assert_database_pod_container_count(current_container_count: int):
+    """Database pod containers per architecture: legacy static 3, static-ga 3, non-static 2.
+
+    The init-database image is an OCI image volume in both static architectures, so neither adds a container.
+    Static-ga passes the proxy as an image volume too.
+    """
+    architecture = get_default_architecture()
+    expected = 3 if architecture in {"static", "static-ga"} else 2
+    assert current_container_count == expected, (current_container_count, expected, architecture)
 
 
 def get_default_architecture() -> str:
-    return "static" if is_default_architecture_static() else "non-static"
+    return os.getenv("MDB_DEFAULT_ARCHITECTURE", "non-static")
+
+
+def configured_proxy_image(config: dict[str, str]) -> str:
+    # The operator installation config carries the full reference, which keeps a digest or a registry port.
+    return config["mongodbProxy.image"]
+
+
+CUSTOM_ENV_VARS_SEPARATOR = r"\&"
+
+
+def with_custom_env_var(config: dict[str, str], name: str, value: str) -> dict[str, str]:
+    """Add one operator custom environment variable and keep the ones the config already carries.
+
+    The Helm value ``customEnvVars`` holds the whole list in one string, separated by "\\&". A caller that wants one
+    extra variable must merge instead of replacing the list, or it silently drops markers another fixture set.
+    """
+    separator = CUSTOM_ENV_VARS_SEPARATOR
+    entries = [entry for entry in (config.get("customEnvVars") or "").split(separator) if entry]
+    entries = [entry for entry in entries if entry.split("=", 1)[0] != name]
+    entries.append(f"{name}={value}")
+    config["customEnvVars"] = separator.join(entries)
+    return config
+
+
+def released_agent_config(config: dict[str, str]) -> dict[str, str]:
+    """Start official-operator upgrade tests on the released agent and legacy static.
+
+    The last released chart predates static-ga and may predate the proxy-capable agent.
+    """
+    config = config.copy()
+    config["agent.customAgentUrl"] = ""
+    if config.get("operator.mdbDefaultArchitecture") == "static-ga":
+        config["operator.mdbDefaultArchitecture"] = "static"
+    return config
+
+
+def with_static_ga_internal(config: dict[str, str]) -> dict[str, str]:
+    """Select static-ga through the internal operator switch.
+
+    The test vocabulary keeps ``operator.mdbDefaultArchitecture=static-ga``. The operator accepts only
+    ``static`` and ``non-static`` for that public value. It promotes ``static`` to static-ga when
+    ``MDB_STATIC_GA_INTERNAL`` is true.
+    """
+    config = config.copy()
+    if config.get("operator.mdbDefaultArchitecture") != "static-ga":
+        return config
+    config["operator.mdbDefaultArchitecture"] = "static"
+    return with_custom_env_var(config, "MDB_STATIC_GA_INTERNAL", "true")
+
+
+def get_migration_target_architecture() -> str:
+    architecture = get_default_architecture()
+    if architecture == "non-static":
+        return "static-ga"
+    if architecture in {"static", "static-ga"}:
+        return "non-static"
+    raise ValueError(f"unsupported default architecture: {architecture}")
 
 
 def get_default_image_type() -> str:
@@ -96,28 +164,31 @@ def get_default_appdb_image_type() -> str:
     return os.getenv("MDB_DEFAULT_IMAGE_TYPE") or ("ubi9" if is_default_architecture_static() else "ubi8")
 
 
-def assert_statefulset_architecture(statefulset: client.V1StatefulSet, architecture: str):
+def assert_statefulset_architecture(statefulset: client.V1StatefulSet | client.V1Pod, architecture: str):
+    """Assert that the statefulset is configured with the expected architecture.
+
+    The pod shape per architecture is asserted by the operator's own unit tests. This helper checks the label the
+    operator puts on the Agent container, which is what tells the two static architectures apart.
     """
-    Asserts that the statefulset is configured with the expected architecture.
-    """
-    agent_container = next((c for c in statefulset.spec.template.spec.containers if c.name == "mongodb-agent"), None)
+    pod_spec = statefulset.spec if isinstance(statefulset, client.V1Pod) else statefulset.spec.template.spec
+    agent_container = next((c for c in pod_spec.containers if c.name == "mongodb-agent"), None)
     if architecture == "non-static":
-        # In non-static architecture expect agent container to not be present
+        # The non-static pod runs the agent from the database container.
         assert agent_container is None
-    else:
-        # In static architecture we expect agent container to be present
-        # and contain static environment variable which
-        # instructs the agent launcher script to not download binaries
-        assert agent_container is not None
-        static_env_var = next(
-            (env for env in agent_container.env if env.name == "MDB_STATIC_CONTAINERS_ARCHITECTURE"), None
-        )
-        assert static_env_var is not None and static_env_var.value == "true"
+        return
+
+    assert agent_container is not None
+    static_env_var = next(
+        (env for env in agent_container.env if env.name == "MDB_STATIC_CONTAINERS_ARCHITECTURE"), None
+    )
+    assert static_env_var is not None
+    # The released operator labels its resources "static", the static-ga operator labels them "static-ga".
+    assert static_env_var.value == ("true" if architecture == "static" else "static-ga")
 
 
 skip_if_static_containers = pytest.mark.skipif(
-    is_default_architecture_static(),
-    reason="Skip if this test is executed using the Static Containers architecture",
+    get_default_architecture() == "static",
+    reason="Skip if this test is executed using the legacy Static Containers architecture",
 )
 
 skip_if_local = pytest.mark.skipif(running_locally(), reason="Only run in Kubernetes cluster")
@@ -1694,6 +1765,11 @@ def ensure_ent_version(mdb_version: str) -> str:
 
 
 @TRACER.start_as_current_span("wait_processes_ready")
+def automation_process_name(namespace: str, pod: str) -> str:
+    """The process name Ops Manager and the agent use for a pod: ``k8s/<namespace>/<pod>``."""
+    return f"k8s/{namespace}/{pod}"
+
+
 def wait_processes_ready():
     # Get current automation status
     def processes_are_ready():
