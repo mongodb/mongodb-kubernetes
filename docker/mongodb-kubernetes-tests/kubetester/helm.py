@@ -37,6 +37,7 @@ TRANSIENT_HELM_ERRORS = (
     "i/o timeout",
     "connection reset",
     "unexpected EOF",
+    "failed to fetch",
 )
 
 
@@ -64,10 +65,24 @@ def helm_template(
     logger.info(" ".join(args))
 
     _, yaml_file_name = tempfile.mkstemp(suffix=".yaml")
-    with open(yaml_file_name, "w") as output:
-        process_run_and_check(" ".join(args), stdout=output, check=True, shell=True)
-
-    return yaml_file_name
+    attempt = 1
+    while True:
+        try:
+            with open(yaml_file_name, "w") as output:
+                process_run_and_check(" ".join(args), stdout=output, stderr=subprocess.PIPE, check=True, shell=True)
+            return yaml_file_name
+        except subprocess.CalledProcessError as exc:
+            stderr = (exc.stderr or b"").decode("utf-8")
+            # A chart served from a remote repo is downloaded during rendering, so
+            # the same transient network errors helm install retries apply here.
+            if attempt >= HELM_INSTALL_ATTEMPTS or not any(e in stderr for e in TRANSIENT_HELM_ERRORS):
+                raise
+            logger.warning(
+                f"Helm template of '{helm_chart_path}' hit a transient error, retrying "
+                f"({attempt}/{HELM_INSTALL_ATTEMPTS})"
+            )
+            time.sleep(HELM_INSTALL_RETRY_DELAY_SECONDS * attempt)
+            attempt += 1
 
 
 def helm_install(

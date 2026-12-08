@@ -12,6 +12,7 @@ REPO_UNREACHABLE_STDERR = (
 PERMANENT_STDERR = b"Error: chart version not found"
 REPO_NOT_FOUND_STDERR = b"Error: 404 Not Found"
 ALREADY_EXISTS_STDERR = b"Error: cannot re-use a name: release: already exists"
+FETCH_FAILED_STDERR = b"Error: failed to fetch enterprise-operator.tgz : 618"
 
 
 def helm_failure(stderr: bytes) -> subprocess.CalledProcessError:
@@ -69,5 +70,34 @@ def test_helm_repo_add_retries(monkeypatch, effects, expected_calls, expected_er
             helm.helm_repo_add("jetstack", "https://charts.jetstack.io")
     else:
         helm.helm_repo_add("jetstack", "https://charts.jetstack.io")
+
+    assert run.call_count == expected_calls
+
+
+@pytest.mark.parametrize(
+    "effects,expected_calls,expected_error",
+    [
+        pytest.param([None], 1, False, id="renders on first attempt"),
+        pytest.param([helm_failure(FETCH_FAILED_STDERR), None], 2, False, id="retries a failed chart fetch"),
+        pytest.param([helm_failure(TRANSIENT_STDERR), None], 2, False, id="retries a transient timeout"),
+        pytest.param(
+            [helm_failure(FETCH_FAILED_STDERR)] * helm.HELM_INSTALL_ATTEMPTS,
+            helm.HELM_INSTALL_ATTEMPTS,
+            True,
+            id="gives up after the max attempts",
+        ),
+        pytest.param([helm_failure(PERMANENT_STDERR)], 1, True, id="does not retry a permanent error"),
+    ],
+)
+def test_helm_template_retries_transient_fetch(monkeypatch, effects, expected_calls, expected_error):
+    run = MagicMock(side_effect=effects)
+    monkeypatch.setattr(helm, "process_run_and_check", run)
+    monkeypatch.setattr(helm.time, "sleep", MagicMock())
+
+    if expected_error:
+        with pytest.raises(subprocess.CalledProcessError):
+            helm.helm_template({"namespace": "ns"})
+    else:
+        assert helm.helm_template({"namespace": "ns"}).endswith(".yaml")
 
     assert run.call_count == expected_calls

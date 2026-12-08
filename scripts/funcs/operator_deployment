@@ -90,6 +90,13 @@ get_operator_helm_values() {
     config+=("operator.resources.limits.memory=4Gi")
   fi
 
+  # The operator's CPU request is a scheduling reservation, and every concurrent
+  # e2e test on a shared cluster pays it. Variants that share a contended cluster
+  # lower it so the pod still schedules; the limit is unchanged.
+  if [[ "${MDB_OPERATOR_CPU_REQUEST:-}" != "" ]]; then
+    config+=("operator.resources.requests.cpu=${MDB_OPERATOR_CPU_REQUEST}")
+  fi
+
   if [[ "${MDB_MAX_CONCURRENT_RECONCILES:-}" != "" ]]; then
     config+=("operator.maxConcurrentReconciles=${MDB_MAX_CONCURRENT_RECONCILES}")
   fi
