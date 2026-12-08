@@ -190,6 +190,10 @@ func (r *ReconcileMongoDbMultiReplicaSet) Reconcile(ctx context.Context, request
 		log.Warn(warning)
 		mrs.AddWarningIfNotExists(mdbstatus.Warning(warning))
 	}
+	if warning, ok := unregisteredMemberClustersWarning([]clusterSpecListRef{{"spec.clusterSpecList", clusterNamesOf(mrs.Spec.ClusterSpecList)}}, memberClusterEntries); ok {
+		log.Warn(warning)
+		mrs.AddWarningIfNotExists(warning)
+	}
 
 	projectConfig, credsConfig, err := project.ReadConfigAndCredentials(ctx, r.client, r.SecretClient, &mrs, log)
 	if err != nil {

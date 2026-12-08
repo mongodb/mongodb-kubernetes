@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 	"testing/synctest"
@@ -506,6 +507,19 @@ func TestMultiReplicaSetContainerImageTypeAnnotationWarning(t *testing.T) {
 			assert.Equal(t, test.wantWarning, hasContainerImageTypeWarning(mrs.Status.Warnings), "status warnings: %v", mrs.Status.Warnings)
 		})
 	}
+}
+
+func TestMultiReplicaSetWarnsAboutUnregisteredMemberCluster(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(append([]string{"unregistered.kube.com"}, clusters...)).Build()
+	reconciler, kubeClient, _, _ := defaultMultiReplicaSetReconciler(ctx, images.ImageUrls{}, "", "", mrs, architectures.NonStatic)
+
+	_, err := reconciler.Reconcile(ctx, requestFromObject(mrs))
+	require.NoError(t, err)
+
+	require.NoError(t, kubeClient.Get(ctx, mock.ObjectKeyFromApiObject(mrs), mrs))
+	expected := fmt.Sprintf("spec.clusterSpecList contains clusters not registered with the operator: [unregistered.kube.com]. Registered member clusters: %v. Register the missing clusters with a MemberCluster resource or remove them from the clusterSpecList.", slices.Sorted(slices.Values(clusters)))
+	assert.Equal(t, []status.Warning{status.Warning(expected)}, mrs.Status.Warnings)
 }
 
 func TestReconcilePVCResizeMultiCluster(t *testing.T) {

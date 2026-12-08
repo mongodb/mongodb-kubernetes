@@ -642,6 +642,9 @@ type ShardedClusterReconcileHelper struct {
 	// sc is the resource being reconciled
 	sc *mdbv1.MongoDB
 
+	// registeredMemberClusters is the snapshot of registered member clusters the helper was built with.
+	registeredMemberClusters map[string]multicluster.Entry
+
 	// desired Configurations structs contain the target state - they reflect applying all the override rules to render the final, desired configuration
 	desiredShardsConfiguration       map[int]*mdbv1.ShardedClusterComponentSpec
 	desiredConfigServerConfiguration *mdbv1.ShardedClusterComponentSpec
@@ -732,6 +735,10 @@ func newShardedClusterReconcilerHelper(
 	backupEnableDelay time.Duration,
 	certManagerReadiness certs.CertManagerReadiness,
 ) (*ShardedClusterReconcileHelper, error) {
+	// Clone because InitializeGlobalMemberClusterMapForSingleCluster adds __default to the map in place,
+	// and __default must not show up in the registered member clusters.
+	registeredMemberClusters := maps.Clone(globalMemberClustersMap)
+
 	// It's a workaround for single cluster topology to add there __default cluster.
 	// With the multi-cluster sharded refactor, we went so far with the multi-cluster first approach so we have very few places with conditional single/multi logic.
 	// Therefore, some parts of the reconciler logic uses that globalMemberClusterMap even in single-cluster mode (look for usages of createShardsMemberClusterLists) and expect
@@ -761,6 +768,8 @@ func newShardedClusterReconcilerHelper(
 
 		readOnly:             readOnly,
 		certManagerReadiness: certManagerReadiness,
+
+		registeredMemberClusters: registeredMemberClusters,
 	}
 
 	helper.sc = sc
@@ -943,6 +952,12 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 	if warning := databaseContainerImageTypeAnnotationWarning(sc.GetAnnotations(), r.defaultArchitecture); warning != "" {
 		log.Warn(warning)
 		sc.AddWarningIfNotExists(mdbstatus.Warning(warning))
+	}
+	if sc.Spec.IsMultiCluster() {
+		if warning, ok := unregisteredMemberClustersWarning(shardedClusterSpecListRefs(&sc.Spec), r.registeredMemberClusters); ok {
+			log.Warn(warning)
+			sc.AddWarningIfNotExists(warning)
+		}
 	}
 
 	log.Info("-> ShardedCluster.Reconcile")
