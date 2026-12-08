@@ -2,7 +2,7 @@ from kubetester import list_matching_pods, read_configmap, try_load, wait_for_po
 from kubetester.custom_podspec import assert_stateful_set_podspec
 from kubetester.kubetester import KubernetesTester
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import skip_if_static_containers
+from kubetester.kubetester import get_default_architecture, skip_if_static_containers
 from kubetester.mongodb import MongoDB
 from kubetester.phase import Phase
 from pytest import fixture, mark
@@ -28,6 +28,34 @@ def test_replica_set_reaches_running_phase(replica_set):
 def test_stateful_set_spec_updated(replica_set, namespace):
     appsv1 = KubernetesTester.clients("appsv1")
     sts = appsv1.read_namespaced_stateful_set(replica_set.name, namespace)
+    # In static-ga the database container runs the proxy and holds the proxy socket. In the other architectures the
+    # database container is the agent, so it holds the agent settings instead.
+    static_ga = get_default_architecture() == "static-ga"
+    architecture_mounts = (
+        [
+            {
+                "name": "mongodb-proxy-socket",
+                "mount_path": "/var/run/mongodb-proxy",
+                "sub_path": None,
+                "sub_path_expr": None,
+                "mount_propagation": None,
+                "read_only": None,
+                "recursive_read_only": None,
+            }
+        ]
+        if static_ga
+        else [
+            {
+                "name": "agent-settings",
+                "mount_path": "/etc/mongodb-agent",
+                "sub_path": None,
+                "sub_path_expr": None,
+                "mount_propagation": None,
+                "read_only": True,
+                "recursive_read_only": None,
+            }
+        ]
+    )
     containers_spec = [
         {
             "name": "mongodb-enterprise-database",
@@ -42,14 +70,15 @@ def test_stateful_set_spec_updated(replica_set, namespace):
             },
             "volume_mounts": [
                 {
-                    "name": "database-scripts",
-                    "mount_path": "/opt/scripts",
+                    "name": "mongodb-proxy" if static_ga else "database-scripts",
+                    "mount_path": "/mnt/proxy" if static_ga else "/opt/scripts",
                     "sub_path": None,
                     "sub_path_expr": None,
                     "mount_propagation": None,
                     "read_only": True,
                     "recursive_read_only": None,
                 },
+                *architecture_mounts,
                 {
                     "name": "test-volume",
                     "mount_path": "/somewhere",
@@ -66,15 +95,6 @@ def test_stateful_set_spec_updated(replica_set, namespace):
                     "sub_path_expr": None,
                     "mount_propagation": None,
                     "read_only": None,
-                    "recursive_read_only": None,
-                },
-                {
-                    "name": "agent-settings",
-                    "mount_path": "/etc/mongodb-agent",
-                    "sub_path": None,
-                    "sub_path_expr": None,
-                    "mount_propagation": None,
-                    "read_only": True,
                     "recursive_read_only": None,
                 },
                 {
