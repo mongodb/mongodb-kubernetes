@@ -14,11 +14,6 @@ source scripts/funcs/operator_deployment
 # The Agent 110 candidate URL is set by the static-ga and non-static migration
 # contexts. Tests that must use the released Agent clear it in their helpers.
 
-# A task can select another architecture than the variant context sets. The context is
-# sourced above, so the override wins. The operator installation and the test container
-# both read MDB_DEFAULT_ARCHITECTURE, so one variable moves both.
-apply_architecture_override
-
 # Validate candidate inputs before namespace cleanup or other Kubernetes mutations.
 get_operator_helm_values >/dev/null
 

@@ -83,3 +83,25 @@ architecture_in_helm_values() {
 
   [ "$(architecture_in_helm_values)" = "non-static" ]
 }
+
+@test "loading the variant context keeps the task's architecture selection" {
+  export MDB_ARCHITECTURE_OVERRIDE="static"
+
+  repo_root="$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd)"
+  tmp_dir="$(mktemp -d "$BATS_TEST_TMPDIR/architecture-override.XXXXXX")"
+  mkdir -p "${tmp_dir}/scripts/dev" "${tmp_dir}/scripts/funcs" "${tmp_dir}/.generated"
+  cp "${repo_root}/scripts/dev/set_env_context.sh" "${tmp_dir}/scripts/dev/"
+  cp "${repo_root}/scripts/funcs/operator_deployment" "${tmp_dir}/scripts/funcs/"
+  printf 'export PROJECT_DIR="%s"\nexport MDB_DEFAULT_ARCHITECTURE="static-ga"\n' \
+    "${tmp_dir}" >"${tmp_dir}/.generated/context.export.env"
+
+  # A task loads the variant context more than once, for example when the Honeycomb
+  # install sources it. The selection must survive every load.
+  run bash -c "cd '${repo_root}' && \
+    source '${tmp_dir}/scripts/dev/set_env_context.sh' && \
+    source '${tmp_dir}/scripts/dev/set_env_context.sh' && \
+    printf '%s' \"\${MDB_DEFAULT_ARCHITECTURE}\" >'${tmp_dir}/architecture'"
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "${tmp_dir}/architecture")" = "static" ]
+}
