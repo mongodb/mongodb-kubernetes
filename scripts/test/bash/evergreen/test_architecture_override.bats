@@ -92,7 +92,8 @@ architecture_in_helm_values() {
   repo_root="$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd)"
   tmp_dir="$(mktemp -d "$BATS_TEST_TMPDIR/architecture-override.XXXXXX")"
   mkdir -p "${tmp_dir}/scripts/dev" "${tmp_dir}/scripts/funcs" "${tmp_dir}/.generated"
-  cp "${repo_root}/scripts/dev/set_env_context.sh" "${tmp_dir}/scripts/dev/"
+  cp "${repo_root}/scripts/dev/set_env_context.sh" "${repo_root}/scripts/dev/devenv" \
+    "${tmp_dir}/scripts/dev/"
   cp "${repo_root}/scripts/funcs/operator_deployment" "${tmp_dir}/scripts/funcs/"
   printf 'export PROJECT_DIR="%s"\nexport MDB_DEFAULT_ARCHITECTURE="static-ga"\n' \
     "${tmp_dir}" >"${tmp_dir}/.generated/context.export.env"
@@ -114,7 +115,8 @@ architecture_in_helm_values() {
   repo_root="$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd)"
   tmp_dir="$(mktemp -d "$BATS_TEST_TMPDIR/architecture-override.XXXXXX")"
   mkdir -p "${tmp_dir}/scripts/dev" "${tmp_dir}/scripts/funcs" "${tmp_dir}/.generated"
-  cp "${repo_root}/scripts/dev/set_env_context.sh" "${tmp_dir}/scripts/dev/"
+  cp "${repo_root}/scripts/dev/set_env_context.sh" "${repo_root}/scripts/dev/devenv" \
+    "${tmp_dir}/scripts/dev/"
   cp "${repo_root}/scripts/funcs/operator_deployment" "${tmp_dir}/scripts/funcs/"
   printf 'export PROJECT_DIR="%s"\nexport MDB_DEFAULT_ARCHITECTURE="static-ga"\n' \
     "${tmp_dir}" >"${tmp_dir}/.generated/context.export.env"
