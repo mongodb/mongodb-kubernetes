@@ -2,6 +2,7 @@ package tls
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -142,16 +143,20 @@ func TestCheckKeyPair_EmptyValues(t *testing.T) {
 	}
 }
 
-func TestCheckKeyPair_LegacyWrongPasswordAlwaysReported(t *testing.T) {
+func TestCheckKeyPair_LegacyUndecodablePlaintextReportsWrongPassword(t *testing.T) {
 	ca := certtest.NewCA(t)
 	leaf := ca.IssueRSA(t)
-	legacy := certtest.EncryptKeyLegacy(t, leaf.KeyPEM, "secret")
-	for i := 0; i < 2000; i++ {
-		opts := KeyPairOptions{Password: []byte(fmt.Sprintf("wrong-%d", i)), HasPassword: true, AllowEncryptedKey: true}
-		kp, problems := CheckKeyPair(leaf.CertPEM, legacy, opts)
-		require.Nil(t, kp)
-		require.Equal(t, []Problem{wrongPassword()}, problems, "password %d", i)
-	}
+	// Valid padding but a plaintext that is not a key: the same outcome as a
+	// wrong password that happens to pass the padding check.
+	//nolint:staticcheck // SA1019: legacy OpenSSL PEM encryption is still used by customers and CI
+	block, err := x509.EncryptPEMBlock(rand.Reader, "RSA PRIVATE KEY", []byte("not a private key"), []byte("secret"), x509.PEMCipherAES256)
+	require.NoError(t, err)
+	keyPEM := pem.EncodeToMemory(block)
+
+	opts := KeyPairOptions{Password: []byte("secret"), HasPassword: true, AllowEncryptedKey: true}
+	kp, problems := CheckKeyPair(leaf.CertPEM, keyPEM, opts)
+	require.Nil(t, kp)
+	require.Equal(t, []Problem{wrongPassword()}, problems)
 }
 
 var testNow = time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
