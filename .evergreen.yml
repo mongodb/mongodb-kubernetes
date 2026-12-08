@@ -358,11 +358,6 @@ patch_aliases:
     description: "Run the amd64 static suite"
     variant_tags: [ "static_amd64" ]
     task: ".*"
-  # The surviving static variants. The alias name is historical: they span Ops Manager 7, 8 and 9.
-  - alias: "static_om9"
-    description: "Run the surviving static variants. They span Ops Manager 7, 8 and 9."
-    variant: "^e2e_static_(mdb_kind_ubi_cloudqa|mdb_kind_ubi9_slim_cloudqa|custom_domain_mdb_kind_ubi_cloudqa|mdb_kind_ubi_cloudqa_large|openshift_mdb_ubi_cloudqa|openshift_mdb_ubi9_slim_cloudqa|om90_kind_ubi|om90_kind_ubi_large|om90_kind_ubi9_slim|multi_cluster_kind|multi_cluster_kind_ubi9_slim|multi_cluster_2_clusters|multi_cluster_2_clusters_ubi9_slim|multi_cluster_om_appdb|multi_cluster_om_appdb_ubi9_slim|operator_kind_ubi_cloudqa|kind_olm_ubi)$"
-    task: ".*"
   - alias: "non_static"
     description: "Run all non-static container variants"
     variant_tags: [ "non_static" ]

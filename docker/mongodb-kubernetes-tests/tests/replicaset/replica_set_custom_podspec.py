@@ -31,31 +31,17 @@ def test_stateful_set_spec_updated(replica_set, namespace):
     # In static-ga the database container runs the proxy and holds the proxy socket. In the other architectures the
     # database container is the agent, so it holds the agent settings instead.
     static_ga = get_default_architecture() == "static-ga"
-    architecture_mounts = (
-        [
-            {
-                "name": "mongodb-proxy-socket",
-                "mount_path": "/var/run/mongodb-proxy",
-                "sub_path": None,
-                "sub_path_expr": None,
-                "mount_propagation": None,
-                "read_only": None,
-                "recursive_read_only": None,
-            }
-        ]
-        if static_ga
-        else [
-            {
-                "name": "agent-settings",
-                "mount_path": "/etc/mongodb-agent",
-                "sub_path": None,
-                "sub_path_expr": None,
-                "mount_propagation": None,
-                "read_only": True,
-                "recursive_read_only": None,
-            }
-        ]
-    )
+    architecture_mounts = [
+        {
+            "name": "mongodb-proxy-socket" if static_ga else "agent-settings",
+            "mount_path": "/var/run/mongodb-proxy" if static_ga else "/etc/mongodb-agent",
+            "sub_path": None,
+            "sub_path_expr": None,
+            "mount_propagation": None,
+            "read_only": None if static_ga else True,
+            "recursive_read_only": None,
+        }
+    ]
     containers_spec = [
         {
             "name": "mongodb-enterprise-database",

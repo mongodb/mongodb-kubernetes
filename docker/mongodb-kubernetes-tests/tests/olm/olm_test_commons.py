@@ -9,7 +9,7 @@ import requests
 from kubeobject import CustomObject
 from kubernetes import client
 from kubetester import run_periodically
-from kubetester.kubetester import configured_proxy_image, get_default_architecture
+from kubetester.kubetester import get_default_architecture
 
 
 def get_initial_olm_architecture() -> str:
@@ -235,7 +235,7 @@ def get_candidate_env_vars_for_subscription(config: dict[str, str]) -> list[dict
     env = {
         "MDB_DEFAULT_ARCHITECTURE": "static",
         "MDB_STATIC_GA_INTERNAL": "true",
-        "MDB_MONGODB_PROXY_IMAGE": configured_proxy_image(config),
+        "MDB_MONGODB_PROXY_IMAGE": config["mongodbProxy.image"],
     }
     if custom_agent_url := config.get("agent.customAgentUrl"):
         env["MDB_CUSTOM_AGENT_URL"] = custom_agent_url
@@ -245,6 +245,5 @@ def get_candidate_env_vars_for_subscription(config: dict[str, str]) -> list[dict
 def activate_candidate_subscription(subscription: CustomObject, config: dict[str, str]):
     candidate = get_candidate_env_vars_for_subscription(config)
     current = subscription["spec"].setdefault("config", {}).get("env", [])
-    env = {item["name"]: item for item in current}
-    env.update({item["name"]: item for item in candidate})
+    env = {item["name"]: item for item in current + candidate}
     subscription["spec"]["config"]["env"] = list(env.values())

@@ -218,9 +218,7 @@ class MongoDB(CustomObject, MongoDBCommon):
         return self.tester(ca_path=ca_path).assert_connectivity()
 
     def set_architecture_annotation(self):
-        if "annotations" not in self["metadata"]:
-            self["metadata"]["annotations"] = {}
-        self["metadata"]["annotations"].update({"mongodb.com/v1.architecture": get_default_architecture()})
+        self["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = get_default_architecture()
 
     def trigger_architecture_migration(self):
         self.load()

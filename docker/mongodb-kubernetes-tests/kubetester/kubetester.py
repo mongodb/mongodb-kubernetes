@@ -97,21 +97,13 @@ def get_default_architecture() -> str:
     return os.getenv("MDB_DEFAULT_ARCHITECTURE", "non-static")
 
 
-def configured_proxy_image(config: dict[str, str]) -> str:
-    # The operator installation config carries the full reference, which keeps a digest or a registry port.
-    return config["mongodbProxy.image"]
-
-
-CUSTOM_ENV_VARS_SEPARATOR = r"\&"
-
-
 def with_custom_env_var(config: dict[str, str], name: str, value: str) -> dict[str, str]:
     """Add one operator custom environment variable and keep the ones the config already carries.
 
     The Helm value ``customEnvVars`` holds the whole list in one string, separated by "\\&". A caller that wants one
     extra variable must merge instead of replacing the list, or it silently drops markers another fixture set.
     """
-    separator = CUSTOM_ENV_VARS_SEPARATOR
+    separator = r"\&"
     entries = [entry for entry in (config.get("customEnvVars") or "").split(separator) if entry]
     entries = [entry for entry in entries if entry.split("=", 1)[0] != name]
     entries.append(f"{name}={value}")
@@ -164,13 +156,13 @@ def get_default_appdb_image_type() -> str:
     return os.getenv("MDB_DEFAULT_IMAGE_TYPE") or ("ubi9" if is_default_architecture_static() else "ubi8")
 
 
-def assert_statefulset_architecture(statefulset: client.V1StatefulSet | client.V1Pod, architecture: str):
+def assert_statefulset_architecture(statefulset: client.V1StatefulSet, architecture: str):
     """Assert that the statefulset is configured with the expected architecture.
 
     The pod shape per architecture is asserted by the operator's own unit tests. This helper checks the label the
     operator puts on the Agent container, which is what tells the two static architectures apart.
     """
-    pod_spec = statefulset.spec if isinstance(statefulset, client.V1Pod) else statefulset.spec.template.spec
+    pod_spec = statefulset.spec.template.spec
     agent_container = next((c for c in pod_spec.containers if c.name == "mongodb-agent"), None)
     if architecture == "non-static":
         # The non-static pod runs the agent from the database container.
@@ -178,12 +170,9 @@ def assert_statefulset_architecture(statefulset: client.V1StatefulSet | client.V
         return
 
     assert agent_container is not None
-    static_env_var = next(
-        (env for env in agent_container.env if env.name == "MDB_STATIC_CONTAINERS_ARCHITECTURE"), None
-    )
-    assert static_env_var is not None
+    env = {item.name: item.value for item in agent_container.env}
     # The released operator labels its resources "static", the static-ga operator labels them "static-ga".
-    assert static_env_var.value == ("true" if architecture == "static" else "static-ga")
+    assert env.get("MDB_STATIC_CONTAINERS_ARCHITECTURE") == ("true" if architecture == "static" else "static-ga")
 
 
 def _static_container_skip_marker():
@@ -1770,11 +1759,6 @@ def ensure_ent_version(mdb_version: str) -> str:
 
 
 @TRACER.start_as_current_span("wait_processes_ready")
-def automation_process_name(namespace: str, pod: str) -> str:
-    """The process name Ops Manager and the agent use for a pod: ``k8s/<namespace>/<pod>``."""
-    return f"k8s/{namespace}/{pod}"
-
-
 def wait_processes_ready():
     # Get current automation status
     def processes_are_ready():

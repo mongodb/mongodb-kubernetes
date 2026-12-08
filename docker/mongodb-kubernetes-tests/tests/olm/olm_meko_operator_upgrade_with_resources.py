@@ -111,8 +111,8 @@ def get_mck_subscription_object(
     ]
     # Add registry env vars for patch builds (ECR registries for unreleased images)
     registry_env_vars = get_registry_env_vars_for_subscription(operator_installation_config)
-    env = {item["name"]: item for item in base_env_vars + registry_env_vars}
-    env.update({item["name"]: item for item in get_candidate_env_vars_for_subscription(operator_installation_config)})
+    candidate = get_candidate_env_vars_for_subscription(operator_installation_config)
+    env = {item["name"]: item for item in base_env_vars + registry_env_vars + candidate}
     all_env_vars = list(env.values())
 
     return get_subscription_custom_object(
