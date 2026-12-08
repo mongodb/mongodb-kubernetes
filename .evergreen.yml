@@ -1817,6 +1817,24 @@ task_groups:
     tasks:
       - e2e_legacy_static_appdb
 
+  # The operator of the OLM lane comes from an OLM Subscription, so the group installs
+  # OLM before the test runs. The test sets the default architecture in the Subscription
+  # environment, because the Helm value does not reach an operator that OLM installs.
+  - name: e2e_legacy_static_olm_task_group
+    max_hosts: -1
+    <<: [ *setup_group, *setup_and_teardown_task, *teardown_group ]
+    setup_task_can_fail_task: true
+    setup_task:
+      # Even if the two first tasks are already part of setup_and_teardown_task,
+      # we need to repeat them because we are overriding the setup_task variable of the YAML anchor
+      - func: cleanup_exec_environment
+      - func: configure_docker_auth
+      - func: setup_kubernetes_environment
+      - func: setup_prepare_openshift_bundles
+      - func: install_olm
+    tasks:
+      - e2e_legacy_static_olm
+
 buildvariants:
   ## OCP version drift check — opens a PR if the cluster version has changed
   ## and kubernetes-versions.json is out of date.
@@ -2564,6 +2582,7 @@ buildvariants:
         variant: init_test_run
     tasks:
       - name: e2e_kind_olm_group
+      - name: e2e_legacy_static_olm_task_group
 
     # This variants runs the tests from MCO with the MEKO operator binary
   - name: e2e_mco_tests

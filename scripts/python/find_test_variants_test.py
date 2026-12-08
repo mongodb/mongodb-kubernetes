@@ -75,6 +75,11 @@ def test_find_legacy_static_task_variants():
         "e2e_static_om90_kind_ubi_large",
     ]
 
+    result = find_task_variants(evergreen_file, "e2e_legacy_static_olm")
+    assert sorted(result) == [
+        "e2e_static_kind_olm_ubi",
+    ]
+
 
 def test_main_output(monkeypatch):
     project_dir = os.environ.get("PROJECT_DIR", ".")

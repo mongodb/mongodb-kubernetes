@@ -252,6 +252,11 @@ tasks:
     commands:
       - func: "e2e_test_legacy_static"
 
+  - name: e2e_legacy_static_olm
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test_legacy_static"
+
   - name: e2e_replica_set_container_image_type
     tags: [ "patch-run" ]
     commands:
