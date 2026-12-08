@@ -9,7 +9,9 @@ set -Eeou pipefail
 apply_architecture_override() {
   if [[ -n "${MDB_ARCHITECTURE_OVERRIDE:-}" ]]; then
     export MDB_DEFAULT_ARCHITECTURE="${MDB_ARCHITECTURE_OVERRIDE}"
-    echo "Architecture override: MDB_DEFAULT_ARCHITECTURE=${MDB_DEFAULT_ARCHITECTURE}"
+    # The message goes to stderr, because a script that loads the variant context can run
+    # inside a command substitution that captures stdout.
+    echo "Architecture override: MDB_DEFAULT_ARCHITECTURE=${MDB_DEFAULT_ARCHITECTURE}" >&2
   fi
 }
 

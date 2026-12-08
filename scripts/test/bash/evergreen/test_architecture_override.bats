@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+bats_require_minimum_version 1.5.0
+
 # The legacy static smoke selects the legacy static architecture for one task.
 # The selection must reach the operator installation, because that is what decides
 # whether the operator renders the legacy static pods.
@@ -104,4 +106,24 @@ architecture_in_helm_values() {
 
   [ "$status" -eq 0 ]
   [ "$(cat "${tmp_dir}/architecture")" = "static" ]
+}
+
+@test "loading the variant context keeps stdout clean" {
+  export MDB_ARCHITECTURE_OVERRIDE="static"
+
+  repo_root="$(cd "$BATS_TEST_DIRNAME/../../../.." && pwd)"
+  tmp_dir="$(mktemp -d "$BATS_TEST_TMPDIR/architecture-override.XXXXXX")"
+  mkdir -p "${tmp_dir}/scripts/dev" "${tmp_dir}/scripts/funcs" "${tmp_dir}/.generated"
+  cp "${repo_root}/scripts/dev/set_env_context.sh" "${tmp_dir}/scripts/dev/"
+  cp "${repo_root}/scripts/funcs/operator_deployment" "${tmp_dir}/scripts/funcs/"
+  printf 'export PROJECT_DIR="%s"\nexport MDB_DEFAULT_ARCHITECTURE="static-ga"\n' \
+    "${tmp_dir}" >"${tmp_dir}/.generated/context.export.env"
+
+  # A script that loads the variant context can run inside a command substitution, so
+  # the override message must not end up in the captured output.
+  run --separate-stderr bash -c "cd '${repo_root}' && source '${tmp_dir}/scripts/dev/set_env_context.sh'"
+
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"Architecture override"* ]]
 }
