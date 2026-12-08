@@ -186,10 +186,15 @@ def assert_statefulset_architecture(statefulset: client.V1StatefulSet | client.V
     assert static_env_var.value == ("true" if architecture == "static" else "static-ga")
 
 
-skip_if_static_containers = pytest.mark.skipif(
-    get_default_architecture() == "static",
-    reason="Skip if this test is executed using the legacy Static Containers architecture",
-)
+def _static_container_skip_marker():
+    """The marker is a function so a test can evaluate it under a given architecture."""
+    return pytest.mark.skipif(
+        get_default_architecture() == "static",
+        reason="Skip if this test is executed using the legacy Static Containers architecture",
+    )
+
+
+skip_if_static_containers = _static_container_skip_marker()
 
 skip_if_local = pytest.mark.skipif(running_locally(), reason="Only run in Kubernetes cluster")
 skip_if_multi_cluster = pytest.mark.skipif(is_multi_cluster(), reason="Only run in Kubernetes single cluster")
