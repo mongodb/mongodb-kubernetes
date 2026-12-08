@@ -45,18 +45,22 @@ func (r *CommunitySearchSource) TLSConfig() *TLSSourceConfig {
 	}
 
 	var volume corev1.Volume
+	var caRef SourceCARef
 	watchedResources := make(map[watch.Type][]types.NamespacedName)
 
 	if r.Spec.Security.TLS.CaCertificateSecret != nil {
 		volume = statefulset.CreateVolumeFromSecret("ca", r.Spec.Security.TLS.CaCertificateSecret.Name)
-		watchedResources[watch.Secret] = []types.NamespacedName{r.TLSCaCertificateSecretNamespacedName()}
+		caRef = SourceCARef{Kind: watch.Secret, Name: r.TLSCaCertificateSecretNamespacedName(), Key: tlsCACertName}
+		watchedResources[watch.Secret] = []types.NamespacedName{caRef.Name}
 	} else {
 		volume = statefulset.CreateVolumeFromConfigMap("ca", r.Spec.Security.TLS.CaConfigMap.Name)
-		watchedResources[watch.ConfigMap] = []types.NamespacedName{r.TLSConfigMapNamespacedName()}
+		caRef = SourceCARef{Kind: watch.ConfigMap, Name: r.TLSConfigMapNamespacedName(), Key: tlsCACertName}
+		watchedResources[watch.ConfigMap] = []types.NamespacedName{caRef.Name}
 	}
 
 	return &TLSSourceConfig{
 		CAFileName:       tlsCACertName,
+		CA:               caRef,
 		CAVolume:         volume,
 		ResourcesToWatch: watchedResources,
 	}
@@ -75,4 +79,8 @@ func (r *CommunitySearchSource) Validate() error {
 	}
 
 	return nil
+}
+
+func (r *CommunitySearchSource) ClusterDomain() string {
+	return r.Spec.GetClusterDomain()
 }

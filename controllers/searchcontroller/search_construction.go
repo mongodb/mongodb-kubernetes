@@ -113,8 +113,21 @@ func validateSearchSourceExternalDomain(spec *mdb.MongoDbSpec) error {
 	return nil
 }
 
+// SourceCARef identifies the object and key holding the source's CA bundle.
+type SourceCARef struct {
+	Kind watch.Type
+	Name types.NamespacedName
+	Key  string
+}
+
+// ClusterDomainSource is implemented by sources that know their Kubernetes cluster domain.
+type ClusterDomainSource interface {
+	ClusterDomain() string
+}
+
 type TLSSourceConfig struct {
 	CAFileName       string
+	CA               SourceCARef
 	CAVolume         corev1.Volume
 	ResourcesToWatch map[watch.Type][]types.NamespacedName
 }
