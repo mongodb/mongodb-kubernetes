@@ -113,12 +113,6 @@ func TestMultiReplicaSetScalingDoesNotDependOnClusterSpecListOrder(t *testing.T)
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			defer func() {
-				if r := recover(); r != nil {
-					t.Errorf("panic: %v", r)
-				}
-			}()
-
 			mrs := scalingOrderResource(t, tc.mapping, tc.lastAchieved, tc.desired)
 
 			effective, err := mrs.GetClusterSpecItems()
@@ -169,10 +163,17 @@ func TestIsScalingDownMatchesClustersByName(t *testing.T) {
 		},
 		{
 			name:                "failover moves members out of a cluster",
-			lastAchieved:        scalingOrderItems("c1", 2, "c2", 2),
+			lastAchieved:        scalingOrderItems("c1", 3, "c2", 2),
 			desired:             scalingOrderItems("c1", 2, "c2", 2),
 			clusterSpecOverride: scalingOrderItems("c1", 3),
 			expected:            false,
+		},
+		{
+			name:                "removed cluster still has members during failover",
+			lastAchieved:        scalingOrderItems("c1", 3, "c2", 2),
+			desired:             scalingOrderItems("c1", 2),
+			clusterSpecOverride: scalingOrderItems("c1", 3),
+			expected:            true,
 		},
 	}
 
@@ -311,9 +312,7 @@ func TestMultiReplicaSetReconcileScalingDoesNotDependOnClusterSpecListOrder(t *t
 			}
 
 			assert.Equal(t, status.PhaseRunning, mrs.Status.Phase, mrs.Status.Message)
-			for clusterName, members := range tc.expected {
-				assert.Equal(t, members, replicas[clusterName], "members of cluster %s", clusterName)
-			}
+			assert.Equal(t, tc.expected, replicas, "members of every StatefulSet by cluster name")
 		})
 	}
 }
