@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/ghodss/yaml"
@@ -109,6 +110,10 @@ type MongoDBSearchReconcileHelper struct {
 	// state is the per-CR persisted state from the search state ConfigMap: the
 	// routing-ready switch. Refreshed after every successful switch write.
 	state *SearchDeploymentState
+
+	now func() time.Time
+	// tlsResult is set once reconcile has checked the TLS certificates; nil means status warnings are left as stored.
+	tlsResult *tlsCheckResult
 }
 
 // NewMongoDBSearchReconcileHelper constructs a reconcile helper. Nil state is
@@ -133,6 +138,7 @@ func NewMongoDBSearchReconcileHelper(
 		memberClients:        memberClients,
 		operatorClusterName:  operatorClusterName,
 		state:                state,
+		now:                  time.Now,
 	}
 }
 
@@ -479,10 +485,24 @@ func (r *MongoDBSearchReconcileHelper) buildShardedPlan(shardedSource SearchSour
 func (r *MongoDBSearchReconcileHelper) Reconcile(ctx context.Context, log *zap.SugaredLogger) workflow.Status {
 	workflowStatus := r.reconcile(ctx, log)
 
+	if r.tlsResult != nil {
+		r.mdbSearch.SetWarnings(r.tlsResult.Warnings)
+	}
 	if _, err := commoncontroller.UpdateStatus(ctx, r.client, r.mdbSearch, workflowStatus, log); err != nil {
 		return workflow.Failed(err)
 	}
 	return workflowStatus
+}
+
+// okRequeueSeconds is the requeue after an OK reconcile: 24h, or a minute after the earliest
+// certificate expiry when that is sooner, so the expiry shows up in status.warnings.
+func (r *MongoDBSearchReconcileHelper) okRequeueSeconds() int {
+	seconds := int(util.TWENTY_FOUR_HOURS.Seconds())
+	if r.tlsResult == nil || r.tlsResult.EarliestNotAfter.IsZero() {
+		return seconds
+	}
+	untilExpiry := int(r.tlsResult.EarliestNotAfter.Sub(r.now()).Seconds()) + 60
+	return min(seconds, max(60, untilExpiry))
 }
 
 // MessageFromStatus extracts the user-visible message from a workflow.Status.
@@ -543,6 +563,8 @@ func (r *MongoDBSearchReconcileHelper) reconcile(ctx context.Context, log *zap.S
 	if err != nil {
 		return workflow.Failed(err)
 	}
+	tlsResult := r.computeTLSWarnings(ctx, log, plan, r.now())
+	r.tlsResult = &tlsResult
 
 	// Clusters named in spec.clusters with no registered client are skipped
 	// coherently below (TLS preflight, unit fan-out, cluster-level Services):
@@ -692,7 +714,7 @@ func (r *MongoDBSearchReconcileHelper) reconcile(ctx context.Context, log *zap.S
 		return workflow.Pending("Waiting for managed load balancer to be ready").
 			WithAdditionalOptions(versionOption, clusterStatusesOption)
 	}
-	return workflow.OK().WithAdditionalOptions(versionOption, clusterStatusesOption)
+	return workflow.OK().WithRetry(r.okRequeueSeconds()).WithAdditionalOptions(versionOption, clusterStatusesOption)
 }
 
 // reconcileUnitMods bundles the topology-agnostic modifications applied to

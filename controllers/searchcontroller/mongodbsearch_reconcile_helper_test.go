@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ghodss/yaml"
 	"github.com/stretchr/testify/assert"
@@ -5325,6 +5326,7 @@ func TestReconcileShardedMC_AllUnitsAppliedBeforeReadinessCheck(t *testing.T) {
 		},
 		state:                NewSearchDeploymentState(),
 		operatorSearchConfig: newTestOperatorSearchConfig(),
+		now:                  time.Now,
 	}
 
 	st := r.reconcile(t.Context(), zap.S())
@@ -5457,6 +5459,7 @@ func (f *mcShardedFixture) newHelper() *MongoDBSearchReconcileHelper {
 		memberClients:        f.members,
 		state:                NewSearchDeploymentState(),
 		operatorSearchConfig: newTestOperatorSearchConfig(),
+		now:                  time.Now,
 	}
 }
 
@@ -5938,6 +5941,7 @@ func TestReconcileSharded_EmptyShardNames(t *testing.T) {
 		client:               central,
 		operatorSearchConfig: newTestOperatorSearchConfig(),
 		state:                NewSearchDeploymentState(),
+		now:                  time.Now,
 	}
 
 	plan, err := r.buildShardedPlan(src)
@@ -5993,6 +5997,7 @@ func TestReconcileSharded_StaleCleanupErrorDoesNotFailReconcile(t *testing.T) {
 		client:               fakeClient,
 		operatorSearchConfig: newTestOperatorSearchConfig(),
 		state:                NewSearchDeploymentState(),
+		now:                  time.Now,
 	}
 
 	core, logs := observer.New(zap.WarnLevel)
@@ -6358,6 +6363,7 @@ func newMCReplicaSetHelper(members map[string]kubernetesClient.Client, central k
 		memberClients:        members,
 		state:                NewSearchDeploymentState(),
 		operatorSearchConfig: newTestOperatorSearchConfig(),
+		now:                  time.Now,
 	}
 }
 
