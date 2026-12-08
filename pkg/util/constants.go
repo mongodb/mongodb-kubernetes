@@ -128,6 +128,12 @@ const (
 	// AgentCertMountPath defines where in the Pod the ca cert will be mounted.
 	AgentCertMountPath = PvcMmsHomeMountPath + "/" + AgentSecretName
 
+	// Agent startup settings file, shared by the Enterprise and Community operators.
+	AgentSettingsFileName = "automation-agent.conf"
+	AgentSettingsVolume   = "agent-settings"
+	AgentSettingsPath     = "/etc/mongodb-agent"
+	AgentSettingsHash     = "mongodb.com/agent-startup-config-hash"
+
 	// Key used in concatenated pem secrets to denote the hash of the latest certificate
 	LatestHashSecretKey   = "latestHash"
 	PreviousHashSecretKey = "previousHash"
@@ -136,8 +142,9 @@ const (
 	FsGroup   = 2000
 
 	// Service accounts
-	OpsManagerServiceAccount = "mongodb-kubernetes-ops-manager"
-	MongoDBServiceAccount    = "mongodb-kubernetes-database-pods"
+	OpsManagerServiceAccount       = "mongodb-kubernetes-ops-manager"
+	MongoDBServiceAccount          = "mongodb-kubernetes-database-pods"
+	MetricsForwarderServiceAccount = "mongodb-kubernetes-metrics-forwarder"
 
 	// Authentication
 	AgentSecretName                   = "agent-certs"
@@ -214,6 +221,10 @@ const (
 	AgentImageUrlEnv              = "MDB_AGENT_IMAGE_REPOSITORY"
 	AgentImageUrlDefault          = "quay.io/mongodb/mongodb-agent"
 	AgentImageEnv                 = "AGENT_IMAGE"
+
+	// MongodbProxyImageEnv is the full reference (registry/name:tag or digest) of the mongodb-proxy image.
+	// The image is mounted as an OCI image volume into the container that runs mongod/mongos.
+	MongodbProxyImageEnv = "MDB_MONGODB_PROXY_IMAGE"
 
 	MdbWebhookRegisterConfigurationEnv = "MDB_WEBHOOK_REGISTER_CONFIGURATION"
 	MdbWebhookPortEnv                  = "MDB_WEBHOOK_PORT"

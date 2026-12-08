@@ -6,6 +6,7 @@ get_operator_helm_values() {
   # shellcheck disable=SC2153
   local database_registry=${DATABASE_REGISTRY}
   local database_name=${DATABASE_NAME:=mongodb-kubernetes-database}
+  local proxy_image="${MDB_MONGODB_PROXY_IMAGE:-}"
 
   declare -a config=(
     "managedSecurityContext=${MANAGED_SECURITY_CONTEXT:-false}"
@@ -45,6 +46,11 @@ get_operator_helm_values() {
     "search.metricsForwarderImage=${MDB_SEARCH_METRICS_FORWARDER_IMAGE}"
     "community.registry.agent=${MDB_AGENT_REGISTRY}"
   )
+
+  if [[ -n "${proxy_image}" ]]; then
+    # Pass the reference unchanged: splitting it by hand loses a digest and can move a registry port into the name.
+    config+=("mongodbProxy.image=${proxy_image}")
+  fi
 
   if [[ "${MDB_OPERATOR_TELEMETRY_INSTALL_CLUSTER_ROLE_INSTALLATION:-}" != "" ]]; then
     config+=("operator.telemetry.installClusterRole=${MDB_OPERATOR_TELEMETRY_INSTALL_CLUSTER_ROLE_INSTALLATION}")
@@ -88,6 +94,13 @@ get_operator_helm_values() {
     config+=("operator.build=-race")
     # the race detector multiplies memory usage; the chart's default 1Gi limit gets the operator OOMKilled
     config+=("operator.resources.limits.memory=4Gi")
+  fi
+
+  # The operator's CPU request is a scheduling reservation, and every concurrent
+  # e2e test on a shared cluster pays it. Variants that share a contended cluster
+  # lower it so the pod still schedules; the limit is unchanged.
+  if [[ "${MDB_OPERATOR_CPU_REQUEST:-}" != "" ]]; then
+    config+=("operator.resources.requests.cpu=${MDB_OPERATOR_CPU_REQUEST}")
   fi
 
   if [[ "${MDB_MAX_CONCURRENT_RECONCILES:-}" != "" ]]; then

@@ -1,16 +1,17 @@
 package construct
 
 import (
-	"fmt"
 	"strconv"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 )
 
 const (
 	appdbClusterFilePath                = "/var/lib/automation/config/cluster-config.json"
 	appdbAgentHealthStatusFilePathValue = "/var/log/mongodb-mms-automation/healthstatus/agent-health-status.json"
 	appdbAutomationAgentOptions         = " -skipMongoStart -noDaemonize -useLocalMongoDbTools"
+	appdbAutomationAgentProxyOptions    = " -operatorMode -" + mongodProxyAddressFlag + "=" + MongodbProxyAddress + " -" + mongodbToolsPathFlag + "=" + agentToolsPath
 
 	appdbReadinessProbeLoggerBackups  = "READINESS_PROBE_LOGGER_BACKUPS"
 	appdbReadinessProbeLoggerMaxSize  = "READINESS_PROBE_LOGGER_MAX_SIZE"
@@ -55,9 +56,7 @@ fi
 }
 
 // AutomationAgentCommand returns the full command array for the automation agent container.
-// withAgentAPIKeyExport selects the preamble that exports AGENT_API_KEY from the mounted
-// agent-api-key secret, which the agent uses to register with Ops Manager for monitoring.
-func AutomationAgentCommand(withStatic bool, withAgentAPIKeyExport bool, logLevel v1.LogLevel, logFile string, maxLogFileDurationHours int) []string {
+func AutomationAgentCommand(architecture architectures.DefaultArchitecture, logLevel v1.LogLevel, logFile string, maxLogFileDurationHours int) []string {
 	// This is somewhat undocumented at https://www.mongodb.com/docs/ops-manager/current/reference/mongodb-agent-settings/
 	// Not setting the -logFile option make the mongodb-agent log to stdout. Setting -logFile /dev/stdout will result in
 	// an error by the agent trying to open /dev/stdout-verbose and still trying to do log rotation.
@@ -75,27 +74,26 @@ func AutomationAgentCommand(withStatic bool, withAgentAPIKeyExport bool, logLeve
 	downloadSnippet := ""
 	// Without image volume support the readiness probe is missing and Pods never become Ready, so fail with the cause.
 	imageVolumeCheck := ""
-	if !withStatic {
+	if architecture == architectures.NonStatic {
 		downloadSnippet = downloadCustomAgentIfSet()
 	} else {
 		imageVolumeCheck = initDatabaseImageVolumeCheck(staticDatabaseReadinessProbeCmd) + "\n"
 	}
 
-	return []string{"/bin/bash", "-c", imageVolumeCheck + GetMongodbUserCommand(withAgentAPIKeyExport) + downloadSnippet + BaseAgentCommand() + " -cluster=" + appdbClusterFilePath + appdbAutomationAgentOptions + agentLogOptions}
-}
-
-// GetMongodbUserCommand returns the bash preamble for the automation agent. When
-// withAgentAPIKeyExport is true it also exports AGENT_API_KEY from the mounted
-// agent-api-key secret, which the agent uses to register with Ops Manager for monitoring.
-func GetMongodbUserCommand(withAgentAPIKeyExport bool) string {
-	apiKeyExport := ""
-	if withAgentAPIKeyExport {
-		//nolint:gosec //The credentials path is hardcoded in the container.
-		apiKeyExport = "AGENT_API_KEY=\"$(cat /mongodb-automation/agent-api-key/agentApiKey)\"\n"
+	agentOptions := appdbAutomationAgentOptions
+	shellOptions := ""
+	if architecture == architectures.StaticGA {
+		shellOptions = "set -e\n"
+		agentOptions = appdbAutomationAgentProxyOptions
 	}
 
-	return fmt.Sprintf(`current_uid=$(id -u)
-%sdeclare -r current_uid
+	return []string{"/bin/bash", "-c", imageVolumeCheck + shellOptions + GetMongodbUserCommand() + downloadSnippet + BaseAgentCommand() + " -cluster=" + appdbClusterFilePath + agentOptions + agentLogOptions}
+}
+
+// GetMongodbUserCommand returns the bash preamble for the automation agent.
+func GetMongodbUserCommand() string {
+	return `current_uid=$(id -u)
+declare -r current_uid
 if ! grep -q "${current_uid}" /etc/passwd ; then
 sed -e "s/^mongodb:/builder:/" /etc/passwd > /tmp/passwd
 echo "mongodb:x:$(id -u):$(id -g):,,,:/:/bin/bash" >> /tmp/passwd
@@ -103,5 +101,5 @@ export NSS_WRAPPER_PASSWD=/tmp/passwd
 export LD_PRELOAD=libnss_wrapper.so
 export NSS_WRAPPER_GROUP=/etc/group
 fi
-`, apiKeyExport)
+`
 }

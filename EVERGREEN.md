@@ -4,10 +4,8 @@ Each variant needs to be tagged with one or more tags referencing related build 
 
 - pr_patch: for patches created by GitHub PRs
 - staging: for builds triggered when merging to master or release branch
-- deprecated-release: legacy release process (rebuilds/retests everything), triggered by "old-X.Y.Z" git tags. To be
-  removed soon — see .evergreen-release.yml.
-- release-publish: new release process (publish-only, no rebuild/retest), triggered by "new-X.Y.Z" git tags. See
-  .evergreen-release-publish.yml.
+- release-publish: publish-only release process (no rebuild/retest), triggered by matching version tags without
+  annotation-prefix selection. See .evergreen-release-publish.yml.
 
 For variants that are **only** triggered manually (patch) or by PCT we should use "manual_patch" tag.
 Examples: `migrate_all_agents`, `e2e_operator_perf` or `publish_om80_images`.
@@ -40,19 +38,10 @@ evergreen patch -p mongodb-kubernetes -a pr_patch -d "Test PR patch build" -f -y
 evergreen patch -p mongodb-kubernetes -a staging -d "Test staging build" -f -y -u --path .evergreen.yml --param BUILD_SCENARIO=staging
 ```
 
-### Legacy release scenario (deprecated, to be removed soon):
+### Release-publish scenario:
 
-Rebuilds and retests every image before publishing. Triggered when the tag annotation does NOT start with "[new]"; the
-CLI patch below runs the same variants. See .evergreen-release.yml.
-
-```shell
-evergreen patch -p mongodb-kubernetes -a deprecated-release -d "Test release build" -f -y -u --path .evergreen.yml --param BUILD_SCENARIO=release --param OPERATOR_VERSION=1.3.0-rc
-```
-
-### New release-publish scenario:
-
-Publishes already-promoted images straight to production — no rebuild, no retest. Triggered when the tag annotation
-starts with "[new]"; the CLI patch below runs the same variants. See .evergreen-release-publish.yml.
+Publishes already-promoted images straight to production — no rebuild, no retest. Matching version tags trigger this
+process without annotation-prefix selection; the CLI patch below runs the same variants. See .evergreen-release-publish.yml.
 
 ```shell
 evergreen patch -p mongodb-kubernetes -a release-publish -d "Test release-publish build" -f -y -u --path .evergreen.yml --param BUILD_SCENARIO=release --param OPERATOR_VERSION=1.3.0-rc
@@ -69,8 +58,8 @@ every major version bump.
 
 ### Release-style preflight only (no image push, no Pyxis submit)
 
-Runs the same **`preflight_release_operator_images_task_group`** as a real tag release, but **does not** run *
-*`release_images`** (nothing is built/pushed) and sets **`preflight_submit: false`** (check only).
+Runs the same **`preflight_release_operator_images_task_group`** as a real tag release, using existing published images
+without building or pushing images, and sets **`preflight_submit: false`** (check only).
 
 You must pass versions for tags that **already exist on Quay** (typically match **`release.json`** on your branch: *
 *`mongodbOperator`**, readiness hook versions, etc.).
@@ -148,31 +137,18 @@ The two tasks need the Evergreen project expansions `ea_license_secret_role_arn`
 To test a different build, point `OPS_MANAGER_DEV_TARBALL_KEY` at the commit keyed object
 `ea/<branch>/<revision>/mongodb-mms-<version>-ea-dev.tar.gz` of that build.
 
-## E2E Test Path Filtering on PRs
-
-Evergreen uses two levels of file-based filtering on PRs:
-
-- **Project-level `ignore:`** (top of `.evergreen.yml`): files that never trigger any build (e.g. `*.md`, `.github/**`,
-  `changelog/**`). Add entries here for files that are purely non-functional.
-- **Variant-level `paths:`** (`production_code_paths` anchor in `.evergreen.yml`): controls which variants run. E2e
-  variants use a denylist (`**` minus `ci/**` and the release config) so they skip CI-only changes but run for
-  everything else.
-
-If your PR only touches ignored files, Evergreen sends a synthetic green status with no builds. If it touches
-non-ignored files that don't match the e2e `paths:`, static/lint variants still run but e2e is skipped.
-
-To add a new file type that should never trigger any build, add it to `ignore:` in `.evergreen.yml`. To make it skip e2e
-but still run lint/static, add a negation to `production_code_paths` instead.
-
 ## PR Labels
 
 Automatic PR checks are gated by GitHub PR labels via `required_labels` on the `github_pr_aliases` entries
 in
 `.evergreen.yml` ([Evergreen docs](https://docs.devprod.prod.corp.mongodb.com/evergreen/Project-Configuration/Project-and-Distro-Settings#label-based-pr-testing)).
-Without any label only the always-on checks run: unit tests, pre-commit, and the OCP version drift check.
+The always-on checks (unit tests, pre-commit, and the OCP version drift check) run on every PR. A required GitHub
+check fails unless the PR has one of `evergreen:e2e-skip`, `evergreen:e2e-all`, `evergreen:e2e-default`,
+`evergreen:e2e-medium` or `evergreen:e2e-light`.
 
 | Label                      | Variant tag(s)       | What runs                                                                                                      |
 |----------------------------|----------------------|----------------------------------------------------------------------------------------------------------------|
+| `evergreen:e2e-skip`       | none                 | No e2e tasks; It **MUST** only be applied manually by a human engineer (see "Choosing a label") |
 | `evergreen:e2e-all`        | `e2e_test_suite`     | ~1320 tasks, every e2e variant; It **MUST** only be applied manually by a human engineer because it's extremely expensive (see "Choosing a label") |
 | `evergreen:e2e-default`    | `e2e_test_suite`     | ~540 tasks, e2e suite minus static, OM7 and race variants; close to the former default PR set                  |
 | `evergreen:e2e-medium`     | `e2e_test_suite`     | ~320 tasks tagged `e2e_medium` across static/non-static, OM 7/8/9, multi-cluster                               |
@@ -183,6 +159,7 @@ Without any label only the always-on checks run: unit tests, pre-commit, and the
 | `evergreen:multi-cluster`  | `multi_cluster`      | Non-static multi-cluster variants only (kind, 2 clusters, OM AppDB, OM70 upgrade, OM80 search, operator-not-in-mesh) |
 | `evergreen:e2e-cloudqa`    | `cloudqa`            | Cloud QA variants (excluding OpenShift)                                                                        |
 | `evergreen:e2e-community`  | `e2e_mco_test_suite` | Community suites (`e2e_mdb_community`, `e2e_mco_tests`)                                                        |
+| `evergreen:e2e-voyage`     | `e2e_voyage_test_suite` | Voyage tests (`e2e_voyage_kind`), without MongoDB, Ops Manager or GPU                                      |
 | `evergreen:om7`            | `om7`                | Ops Manager 7.0 variants                                                                                       |
 | `evergreen:om9`            | `om9`                | Ops Manager 9.0 variants                                                                                       |
 | `evergreen:race`           | `race`               | Race detector variant + shared init/build                                                                      |
@@ -218,6 +195,11 @@ must never apply it. A human who needs the full result before merge (for example
 library used by every resource type) applies it by hand and removes it once the run has finished, so later pushes do
 not schedule the whole set again.
 
+**`evergreen:e2e-skip`** is for PRs that need no e2e run (docs, CI, tooling, etc.). It has no `.evergreen.yml` alias
+and only satisfies the required e2e label check. It MUST only be applied manually by a human engineer who has decided
+the change needs no e2e coverage. AI agents and automation must never apply it; they should ask a human to add it
+instead.
+
 ## Manual Variant Aliases
 
 Some CI variants are excluded from the default PR run to save compute time. These variants run on master commits and
@@ -233,6 +215,7 @@ can be triggered manually via CLI aliases; most can also be pulled into a PR via
 | `om7`        | Ops Manager 7.0 variants (static and non-static)              | With `evergreen:om7` label            |
 | `om9`        | Ops Manager 9.0 variants                                      | With `evergreen:om9` label            |
 | `race`       | Race detector variant                                         | With `evergreen:race` label           |
+| `voyage`     | Voyage tests variant (`e2e_voyage_kind`)                       | With `evergreen:e2e-voyage` label     |
 | `smoke_test` | Smoke e2e suite (`patch-run` tasks)                           | No                                    |
 | `cloudqa`    | Cloud QA non-static variants                                  | With `evergreen:e2e-cloudqa` label    |
 
@@ -242,13 +225,11 @@ can be triggered manually via CLI aliases; most can also be pulled into a PR via
 |-----------------------------------|-----------------------------------------------------------------|
 | `staging`                         | Full master-merge (staging) scenario                            |
 | `preflight_release_test`          | Release-style preflight only (no image push, no Pyxis submit)   |
-| `deprecated-release`              | Legacy release process (rebuilds and retests before publishing) |
-| `release-publish`                 | New release process (publishes already-promoted images)         |
+| `release-publish`                 | Publish-only release process (publishes already-promoted images) |
 | `release_specific_agent_manually` | Release a specific agent version manually                       |
 | `release_all_agents_manually`     | Release all agent versions manually                             |
 | `release_current_agents_manually` | Release the current agent versions manually                     |
 | `public_docs_snippets`            | Public docs snippets refresh (generation + PR creation)         |
-| `smoke_test_release`              | Smoke suite against released images                             |
 | `periodic_teardowns`              | Periodic teardown variants                                      |
 
 ### Usage

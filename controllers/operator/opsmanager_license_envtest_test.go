@@ -49,7 +49,7 @@ func newLicenseEnvHarness(t *testing.T) *licenseEnvHarness {
 	k8sClient := envtestlib.Shared(t).Client
 
 	omConnectionFactory := om.NewDefaultCachedOMConnectionFactory()
-	reconciler := NewOpsManagerReconciler(ctx, k8sClient, nil, images.ImageUrls{}, "", "", architectures.NonStatic, "", omConnectionFactory.GetConnectionFunc, nil, nil)
+	reconciler := NewOpsManagerReconciler(ctx, k8sClient, nil, images.ImageUrls{}, "", "", architectures.NonStatic, "", "", corev1.PullNever, omConnectionFactory.GetConnectionFunc, nil, nil)
 	t.Cleanup(func() { api.CurrMockedAdmin = nil })
 
 	return &licenseEnvHarness{

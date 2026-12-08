@@ -20,7 +20,16 @@ import (
 )
 
 func main() {
-	listen := flag.String("listen", "unix:///var/run/mongodb-proxy/proxy.sock", "address of the process API: unix:///absolute/path.sock (mode 0600)")
+	// The process API has no authentication. Access to the Unix socket is the authorization boundary: the socket
+	// lives in a pod-local emptyDir mounted only in the Agent and database containers, and the proxy never listens
+	// on TCP.
+	//
+	// Socket access: 0600 blocks an Agent with a different UID from connecting. Mode 0666 allows the
+	// connection without requiring a shared group.
+	//
+	// Keyfile access: mongod must read the Agent-owned 0600 keyfile when using keyfile authentication,
+	// so the operator requires matching UIDs. X.509 does not use the keyfile, so it skips the UID check.
+	listen := flag.String("listen", "unix:///var/run/mongodb-proxy/proxy.sock", "address of the process API: unix:///absolute/path.sock (mode 0666)")
 	debug := flag.Bool("debug", false, "log the status requests too")
 	flag.Parse()
 
