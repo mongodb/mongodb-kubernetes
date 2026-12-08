@@ -31,7 +31,7 @@ def ops_manager(namespace: str, custom_version: Optional[str], custom_appdb_vers
     return resource
 
 
-def assert_appdb_uses_the_legacy_static_architecture(statefulset) -> None:
+def assert_appdb_uses_the_legacy_static_architecture(statefulset, cluster_name: str) -> None:
     """Assert the AppDB pod has the legacy static shape.
 
     The AppDB has no MDB_STATIC_CONTAINERS_ARCHITECTURE environment variable, so the
@@ -39,18 +39,18 @@ def assert_appdb_uses_the_legacy_static_architecture(statefulset) -> None:
     """
     pod_spec = statefulset.spec.template.spec
     agent_container = next((c for c in pod_spec.containers if c.name == "mongodb-agent"), None)
-    assert agent_container is not None, "the AppDB has no Agent container"
+    assert agent_container is not None, f"{cluster_name}: the AppDB has no Agent container"
 
     # The legacy static architecture shares the process namespace between the Agent and mongod.
-    assert pod_spec.share_process_namespace is True, "the AppDB does not share the process namespace"
+    assert pod_spec.share_process_namespace is True, f"{cluster_name}: the AppDB does not share the process namespace"
 
     # The static-ga architecture mounts the proxy image and runs mongod under the proxy.
     assert not any(
         volume.name == "mongodb-proxy" for volume in pod_spec.volumes or []
-    ), "the AppDB mounts the proxy image"
+    ), f"{cluster_name}: the AppDB mounts the proxy image"
     mongod_container = next((c for c in pod_spec.containers if c.name == "mongod"), None)
-    assert mongod_container is not None, "the AppDB has no mongod container"
-    assert mongod_container.command != ["/mnt/proxy/proxy"], "the AppDB mongod runs under the proxy"
+    assert mongod_container is not None, f"{cluster_name}: the AppDB has no mongod container"
+    assert mongod_container.command != ["/mnt/proxy/proxy"], f"{cluster_name}: the AppDB mongod runs under the proxy"
 
 
 @pytest.mark.e2e_legacy_static_appdb
@@ -66,7 +66,7 @@ class TestLegacyStaticAppDB:
     def test_appdb_uses_the_legacy_static_architecture(self, ops_manager: MongoDBOpsManager):
         for cluster_name, _ in ops_manager.get_appdb_sts_names_in_member_clusters():
             statefulset = ops_manager.read_appdb_statefulset(cluster_name)
-            assert_appdb_uses_the_legacy_static_architecture(statefulset), f"{cluster_name} is not legacy static"
+            assert_appdb_uses_the_legacy_static_architecture(statefulset, cluster_name)
 
     def test_appdb_is_connectable(self, ops_manager: MongoDBOpsManager):
         ops_manager.get_appdb_tester().assert_connectivity()

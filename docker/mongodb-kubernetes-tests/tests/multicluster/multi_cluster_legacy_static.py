@@ -57,8 +57,8 @@ class TestLegacyStaticMultiClusterReplicaSet(KubernetesTester):
     ):
         statefulsets = mongodb_multi.read_statefulsets(member_cluster_clients)
         assert statefulsets, "no member cluster reported a statefulset"
-        for cluster_name, statefulset in statefulsets.items():
-            assert_statefulset_architecture(statefulset, "static"), f"{cluster_name} is not legacy static"
+        for statefulset in statefulsets.values():
+            assert_statefulset_architecture(statefulset, "static")
 
     def test_replica_set_is_connectable(self, mongodb_multi: MongoDBMulti):
         mongodb_multi.assert_connectivity()
