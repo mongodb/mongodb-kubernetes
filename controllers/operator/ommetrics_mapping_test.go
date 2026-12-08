@@ -10,6 +10,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	corev1 "k8s.io/api/core/v1"
+
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	mdbmulti "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
@@ -259,7 +261,7 @@ func TestReplicaSetReconcile_ExportsEvenWhenLaterStepsFail(t *testing.T) {
 		Get: mock.GetFakeClientInterceptorGetFunc(omConnectionFactory, false, false),
 	})
 	recorder := &recordedMonitoringMapping{}
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, recorder, certs.CertManagerReadiness{})
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, recorder, certs.CertManagerReadiness{})
 
 	checkReconcilePending(ctx, t, reconciler, rs, "StatefulSet not ready", kubeClient, 3)
 

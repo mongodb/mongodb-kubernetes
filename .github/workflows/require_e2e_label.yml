@@ -1,0 +1,31 @@
+name: Validate E2E Label Requirement
+on:
+  pull_request:
+    branches:
+      - master
+      - release-v*
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - unlabeled
+
+permissions: {}
+
+jobs:
+  validate-e2e-label:
+    name: Check for e2e label
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail if the PR has none of the required e2e labels
+        if: >-
+          !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-skip') &&
+          !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-all') &&
+          !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-default') &&
+          !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-medium') &&
+          !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-light')
+        run: |
+          echo "::error title=Missing e2e label::Add one of: evergreen:e2e-skip, evergreen:e2e-all, evergreen:e2e-default, evergreen:e2e-medium, evergreen:e2e-light. evergreen:e2e-skip and evergreen:e2e-all MUST only be applied manually by a human engineer. See https://github.com/mongodb/mongodb-kubernetes/blob/master/EVERGREEN.md#pr-labels"
+          exit 1

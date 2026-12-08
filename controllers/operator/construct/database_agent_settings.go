@@ -20,6 +20,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 	"github.com/mongodb/mongodb-kubernetes/pkg/vault"
@@ -36,7 +37,7 @@ type agentRuntime struct {
 	home         string
 	logDirectory string
 	downloadBase string
-	static       bool
+	architecture string
 }
 
 func newAgentRuntime(variables map[string]string) agentRuntime {
@@ -44,12 +45,17 @@ func newAgentRuntime(variables map[string]string) agentRuntime {
 		home:         cmp.Or(variables[MmsHomeEnv], util.PvcMmsHomeMountPath),
 		logDirectory: cmp.Or(variables[MmsLogDirEnv], util.PvcMountPathLogs),
 		downloadBase: variables[DownloadBaseEnv],
-		static:       variables[StaticContainersArchitectureEnv] != "",
+		architecture: variables[StaticContainersArchitectureEnv],
 	}
 }
 
 func databaseAgentSettings(opts DatabaseStatefulSetOptions, runtime agentRuntime) mdbv1.StartupParameters {
-	return resolveAgentSettings(databaseAgentBaseSettings(opts, runtime), opts.AgentSettingsSource())
+	settings := resolveAgentSettings(databaseAgentBaseSettings(opts, runtime), opts.AgentSettingsSource())
+	if runtime.architecture == string(architectures.StaticGA) {
+		settings[mongodbToolsPathFlag] = agentToolsPath
+		settings[mongodProxyAddressFlag] = MongodbProxyAddress
+	}
+	return settings
 }
 
 func databaseAgentBaseSettings(opts DatabaseStatefulSetOptions, runtime agentRuntime) mdbv1.StartupParameters {
@@ -71,11 +77,13 @@ func databaseAgentBaseSettings(opts DatabaseStatefulSetOptions, runtime agentRun
 		settings["cluster"] = "/var/lib/mongodb-automation/cluster-config.json"
 		settings["serveStatusPort"] = "5000"
 	}
-	if runtime.static {
+	if runtime.architecture != "" {
 		settings["operatorMode"] = strconv.FormatBool(true)
-		settings["binariesFixedPath"] = path.Join(cmp.Or(runtime.downloadBase, opts.GetDownloadBase()), "mongod/bin")
 	} else {
 		settings["useLocalMongoDbTools"] = strconv.FormatBool(true)
+	}
+	if runtime.architecture != "" && runtime.architecture != string(architectures.StaticGA) {
+		settings["binariesFixedPath"] = path.Join(cmp.Or(runtime.downloadBase, opts.GetDownloadBase()), "mongod/bin")
 	}
 	if opts.PodVars != nil && opts.PodVars.SSLMMSCAConfigMap != "" {
 		settings["httpsCAFile"] = path.Join(caCertMountPath, util.CaCertMMS)
@@ -197,7 +205,7 @@ func agentSettingsConfigMap(sts appsv1.StatefulSet, settings mdbv1.StartupParame
 			Labels:          maps.Clone(sts.Labels),
 			OwnerReferences: append([]metav1.OwnerReference(nil), sts.OwnerReferences...),
 		},
-		Data: map[string]string{AgentSettingsFileName: content},
+		Data: map[string]string{util.AgentSettingsFileName: content},
 	}, nil
 }
 
@@ -214,16 +222,16 @@ func applyAgentSettings(sts *appsv1.StatefulSet, opts DatabaseStatefulSetOptions
 	if _, ok := opts.AgentSettingsSource().APIKeyOverride(); ok && !vault.IsVaultSecretBackend() {
 		upsertAgentAPIKeyVolume(sts, agent, AgentAPIKeyOverrideSecretName(sts.Name))
 	}
-	podtemplatespec.WithVolume(statefulset.CreateVolumeFromConfigMap(AgentSettingsVolume, AgentSettingsConfigMapName(*sts)))(&sts.Spec.Template)
-	container.WithVolumeMounts([]corev1.VolumeMount{statefulset.CreateVolumeMount(AgentSettingsVolume, AgentSettingsPath, statefulset.WithReadOnly(true))})(agent)
+	podtemplatespec.WithVolume(statefulset.CreateVolumeFromConfigMap(util.AgentSettingsVolume, AgentSettingsConfigMapName(*sts)))(&sts.Spec.Template)
+	container.WithVolumeMounts([]corev1.VolumeMount{statefulset.CreateVolumeMount(util.AgentSettingsVolume, util.AgentSettingsPath, statefulset.WithReadOnly(true))})(agent)
 	setAgentHostnameEnv(agent, opts)
 	cm, err := DatabaseAgentSettingsConfigMap(*sts, *agent, opts)
 	if err != nil {
 		// DatabaseInKubernetes renders the settings again and reports the error before writing anything.
 		return
 	}
-	digest := sha256.Sum256([]byte(cm.Data[AgentSettingsFileName] + "\x00" + opts.AgentCredentialHash))
-	sts.Spec.Template.Annotations = merge.StringToStringMap(sts.Spec.Template.Annotations, map[string]string{AgentSettingsHash: fmt.Sprintf("%x", digest)})
+	digest := sha256.Sum256([]byte(cm.Data[util.AgentSettingsFileName] + "\x00" + opts.AgentCredentialHash))
+	sts.Spec.Template.Annotations = merge.StringToStringMap(sts.Spec.Template.Annotations, map[string]string{util.AgentSettingsHash: fmt.Sprintf("%x", digest)})
 }
 
 // AgentSettingsSource is the agent config and StatefulSet override a StatefulSet's options are built from.

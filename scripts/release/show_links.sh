@@ -4,7 +4,8 @@
 #
 # Called from .github/workflows/release.yml, which exports the needed env
 # vars (VERSION, COMMIT_SHA, EVERGREEN_PROJECT for evergreen; VERSION, DRY_RUN
-# for redhat-prs). EVERGREEN_PROJECT is required in evergreen mode.
+# for redhat-prs). EVERGREEN_PROJECT is required in evergreen mode. The
+# redhat-prs summary also links to the Helm chart PR search for mck-release-${VERSION}.
 #
 # Locally testable, e.g.:
 #   VERSION=1.2.3 COMMIT_SHA=<sha> EVERGREEN_PROJECT=mongodb-kubernetes scripts/release/show_links.sh evergreen
@@ -24,9 +25,8 @@ evergreen)
     echo ""
     echo "Once the Evergreen publish pipeline completes successfully, approve the next job to continue."
     echo "In case you need to kick the patch manually:"
-    echo "  evergreen patch -p ${EVERGREEN_PROJECT} -v release_decider_patch \\"
-    echo "    -t decide_release_process -d \"Release version ${VERSION}\" \\"
-    echo "    -f -y -u --path .evergreen.yml \\"
+    echo "  evergreen patch -p ${EVERGREEN_PROJECT} -a release-publish --path .evergreen.yml \\"
+    echo "    -d \"Release version ${VERSION}\" -f -y -u \\"
     echo "    --param BUILD_SCENARIO=release --param triggered_by_git_tag=${VERSION} \\"
     echo "    --param target_commit=${COMMIT_SHA}"
     ;;
@@ -37,6 +37,8 @@ redhat-prs)
     COMMUNITY_REPO="community-operators"
     CERTIFIED_REPO="certified-operators"
     RH_BRANCH="mongodb-kubernetes-${VERSION}"
+    HELM_CHART_PR_URL="https://github.com/mongodb/helm-charts/pulls?q=is%3Apr+head%3Amck-release-${VERSION}"
+    SNIPPETS_PR_URL="https://github.com/10gen/docs-mongodb-internal/pulls?q=is%3Apr+MCK-snippets-update-mongodb_kubernetes_${VERSION}"
     COMMUNITY_PR_CREATION_URL="https://github.com/k8s-operatorhub/community-operators/compare/main...${RH_FORK_ORG}:${COMMUNITY_REPO}:${RH_BRANCH}?quick_pull=1"
     CERTIFIED_PR_CREATION_URL="https://github.com/redhat-openshift-ecosystem/certified-operators/compare/main...${RH_FORK_ORG}:${CERTIFIED_REPO}:${RH_BRANCH}?quick_pull=1"
     if [[ "${DRY_RUN}" == "true" ]]; then
@@ -47,6 +49,17 @@ redhat-prs)
     echo ""
     echo "👉 **[Click here to create the RedHat Community Operators PR](${COMMUNITY_PR_CREATION_URL})**"
     echo "👉 **[Click here to create the RedHat Certified Operators PR](${CERTIFIED_PR_CREATION_URL})**"
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "Helm chart PR was not created during this dry run."
+    else
+        echo "👉 **[Helm chart PR (search)](${HELM_CHART_PR_URL})**"
+    fi
+    echo "### Verify released images"
+    echo '```sh'
+    echo "docker pull quay.io/mongodb/mongodb-kubernetes-database:${VERSION}"
+    echo "helm pull oci://quay.io/mongodb/helm-charts/mongodb-kubernetes --version ${VERSION}"
+    echo '```'
+    echo "Docs snippets PR may appear after release at [this search link](${SNIPPETS_PR_URL})."
     ;;
 *)
     echo "Usage: show_links.sh {evergreen|redhat-prs}" >&2

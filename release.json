@@ -2,11 +2,11 @@
   "mongodbToolsBundle": {
     "ubi": "mongodb-database-tools-rhel88-x86_64-100.20.1.tgz"
   },
-  "mongodbOperator": "1.17.0",
-  "initDatabaseVersion": "1.17.0",
-  "initOpsManagerVersion": "1.17.0",
-  "databaseImageVersion": "1.17.0",
-  "agentVersion": "109.0.2.9380-1",
+  "mongodbOperator": "1.17.1",
+  "initDatabaseVersion": "1.17.1",
+  "initOpsManagerVersion": "1.17.1",
+  "databaseImageVersion": "1.17.1",
+  "agentVersion": "109.0.3.9449-1",
   "readinessProbeVersion": "1.0.24",
   "versionUpgradeHookVersion": "1.0.10",
   "openshift": {
@@ -32,14 +32,14 @@
     },
     {
       "8": {
-        "opsManagerVersion": "8.0.28",
-        "agentVersion": "108.0.28.9122-1"
+        "opsManagerVersion": "8.0.29",
+        "agentVersion": "108.0.29.9148-1"
       }
     },
     {
       "9": {
-        "opsManagerVersion": "9.0.2",
-        "agentVersion": "109.0.2.9380-1"
+        "opsManagerVersion": "9.0.3",
+        "agentVersion": "109.0.3.9449-1"
       }
     }
   ],
@@ -87,9 +87,11 @@
         "8.0.26",
         "8.0.27",
         "8.0.28",
+        "8.0.29",
         "9.0.0",
         "9.0.1",
-        "9.0.2"
+        "9.0.2",
+        "9.0.3"
       ],
       "variants": [
         "ubi"
@@ -126,7 +128,8 @@
         "1.15.1",
         "1.16.0",
         "1.16.1",
-        "1.17.0"
+        "1.17.0",
+        "1.17.1"
       ],
       "variants": [
         "ubi"
@@ -165,7 +168,7 @@
       ],
       "opsManagerMapping": {
         "Description": "These are the agents from which we start supporting static containers.",
-        "cloud_manager": "13.61.0.11478-1",
+        "cloud_manager": "13.62.0.11507-1",
         "cloud_manager_tools": "100.19.1",
         "ops_manager": {
           "6.0.27": {
@@ -327,6 +330,14 @@
           "8.0.28": {
             "agent_version": "108.0.28.9122-1",
             "tools_version": "100.20.1"
+          },
+          "8.0.29": {
+            "agent_version": "108.0.29.9148-1",
+            "tools_version": "100.20.1"
+          },
+          "9.0.3": {
+            "agent_version": "109.0.3.9449-1",
+            "tools_version": "100.20.1"
           }
         }
       },
@@ -365,7 +376,8 @@
         "1.15.1",
         "1.16.0",
         "1.16.1",
-        "1.17.0"
+        "1.17.0",
+        "1.17.1"
       ],
       "variants": [
         "ubi"
@@ -402,7 +414,8 @@
         "1.15.1",
         "1.16.0",
         "1.16.1",
-        "1.17.0"
+        "1.17.0",
+        "1.17.1"
       ],
       "variants": [
         "ubi"
@@ -439,7 +452,8 @@
         "1.15.1",
         "1.16.0",
         "1.16.1",
-        "1.17.0"
+        "1.17.0",
+        "1.17.1"
       ],
       "variants": [
         "ubi"

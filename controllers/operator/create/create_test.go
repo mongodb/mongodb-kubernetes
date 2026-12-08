@@ -63,6 +63,65 @@ func credentialSecret(namespace, name, key, value string) *corev1.Secret {
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Data: map[string][]byte{key: []byte(value)}}
 }
 
+func TestDatabaseInKubernetesValidatesStaticGABeforeWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		x509         bool
+		proxyImage   string
+		wantErrorMsg string
+	}{
+		{
+			name:         "mismatched users",
+			proxyImage:   "example.com/mongodb-proxy:release",
+			wantErrorMsg: "static-ga requires the mongodb-agent and mongodb-enterprise-database containers to run as the same user, because the keyfile is mode 0600 and mongod reads it; they are set to 2000 and 2001. Set the same securityContext.runAsUser on both containers, or remove the per-container override",
+		},
+		{
+			name:         "missing proxy image with X.509",
+			x509:         true,
+			wantErrorMsg: "static-ga requires MDB_MONGODB_PROXY_IMAGE to contain the mongodb-proxy image reference",
+		},
+		{
+			name:       "mismatched users with X.509",
+			x509:       true,
+			proxyImage: "example.com/mongodb-proxy:release",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			fakeClient, _ := mock.NewDefaultFakeClient()
+			mdb := mdbv1.NewReplicaSetBuilder().SetAgentConfig(mdbv1.AgentConfig{
+				StartupParameters: mdbv1.StartupParameters{"mmsApiKey": "customer-api-key"},
+			}).Build()
+			mdb.Annotations = map[string]string{architectures.ArchitectureAnnotation: string(architectures.StaticGA)}
+			if tc.x509 {
+				mdb.Spec.Security = &mdbv1.Security{Authentication: &mdbv1.Authentication{InternalCluster: util.X509}}
+			}
+			opts := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), construct.WithDefaultArchitecture(architectures.Static))(*mdb)
+			opts.MongodbProxyImage = tc.proxyImage
+			opts.StatefulSetSpecOverride = &appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: util.DatabaseContainerName, SecurityContext: &corev1.SecurityContext{RunAsUser: new(int64(2001))}}},
+			}}}
+			sts := construct.DatabaseStatefulSetFromOptions(*mdb, opts, zap.S())
+
+			_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, opts, zap.S())
+			_, cmErr := fakeClient.GetConfigMap(ctx, kube.ObjectKey(sts.Namespace, construct.AgentSettingsConfigMapName(sts)))
+			_, secretErr := fakeClient.GetSecret(ctx, kube.ObjectKey(sts.Namespace, construct.AgentAPIKeyOverrideSecretName(sts.Name)))
+			_, stsErr := fakeClient.GetStatefulSet(ctx, kube.ObjectKey(sts.Namespace, sts.Name))
+			if tc.wantErrorMsg != "" {
+				require.EqualError(t, err, tc.wantErrorMsg)
+				assert.True(t, errors.IsNotFound(cmErr), "agent settings ConfigMap: %v", cmErr)
+				assert.True(t, errors.IsNotFound(secretErr), "agent key Secret: %v", secretErr)
+				assert.True(t, errors.IsNotFound(stsErr), "StatefulSet: %v", stsErr)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, cmErr)
+			require.NoError(t, secretErr)
+			require.NoError(t, stsErr)
+		})
+	}
+}
+
 func TestDatabaseAgentSettingsDelivery(t *testing.T) {
 	for _, architecture := range []architectures.DefaultArchitecture{architectures.Static, architectures.NonStatic} {
 		t.Run(string(architecture), func(t *testing.T) {
@@ -80,9 +139,9 @@ func TestDatabaseAgentSettingsDelivery(t *testing.T) {
 			assert.Equal(t, sts.Spec.UpdateStrategy, created.Spec.UpdateStrategy)
 			cm, err := fakeClient.GetConfigMap(ctx, kube.ObjectKey(mdb.Namespace, sts.Name+"-agent-settings"))
 			require.NoError(t, err)
-			assert.Contains(t, cm.Data[construct.AgentSettingsFileName], "logLevel=DEBUG\n")
-			assert.NotContains(t, cm.Data[construct.AgentSettingsFileName], "customer-api-key")
-			assert.NotContains(t, cm.Data[construct.AgentSettingsFileName], "overrideLocalHost=")
+			assert.Contains(t, cm.Data[util.AgentSettingsFileName], "logLevel=DEBUG\n")
+			assert.NotContains(t, cm.Data[util.AgentSettingsFileName], "customer-api-key")
+			assert.NotContains(t, cm.Data[util.AgentSettingsFileName], "overrideLocalHost=")
 			keySecret, err := fakeClient.GetSecret(ctx, kube.ObjectKey(mdb.Namespace, sts.Name+"-agent-api-key"))
 			require.NoError(t, err)
 			assert.Equal(t, "customer-api-key", string(keySecret.Data[util.OmAgentApiKey]))
@@ -96,8 +155,8 @@ func TestDatabaseAgentSettingsDelivery(t *testing.T) {
 			for _, variable := range agent.Env {
 				assert.NotEqual(t, "AGENT_FLAGS", variable.Name)
 			}
-			assert.Contains(t, agent.VolumeMounts, corev1.VolumeMount{Name: construct.AgentSettingsVolume, MountPath: construct.AgentSettingsPath, ReadOnly: true})
-			assert.NotEmpty(t, created.Spec.Template.Annotations[construct.AgentSettingsHash])
+			assert.Contains(t, agent.VolumeMounts, corev1.VolumeMount{Name: util.AgentSettingsVolume, MountPath: util.AgentSettingsPath, ReadOnly: true})
+			assert.NotEmpty(t, created.Spec.Template.Annotations[util.AgentSettingsHash])
 			stored, err := fakeClient.GetStatefulSet(ctx, kube.ObjectKey(mdb.Namespace, sts.Name))
 			require.NoError(t, err)
 			_, err = DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, (options)(*mdb), zap.S())
@@ -223,7 +282,7 @@ func TestDatabaseAgentCredentialOverrideUsesVault(t *testing.T) {
 	assert.Contains(t, created.Spec.Template.Annotations["vault.hashicorp.com/agent-inject-template-agentApiKey"], secretPath)
 	cm, err := fakeClient.GetConfigMap(ctx, kube.ObjectKey(mdb.Namespace, mdb.Name+"-agent-settings"))
 	require.NoError(t, err)
-	assert.NotContains(t, cm.Data[construct.AgentSettingsFileName], "customer-api-key")
+	assert.NotContains(t, cm.Data[util.AgentSettingsFileName], "customer-api-key")
 }
 
 // A member cluster SecretClient carries no Vault client by design. Vault is not supported for
@@ -250,7 +309,7 @@ func TestDatabaseAgentCredentialFallsBackToKubernetesSecretWithoutVaultClient(t 
 	created, err := reconcileDatabase(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, options)
 
 	require.NoError(t, err)
-	assert.Len(t, created.Spec.Template.Annotations[construct.AgentSettingsHash], 64)
+	assert.Len(t, created.Spec.Template.Annotations[util.AgentSettingsHash], 64)
 	assert.Equal(t, keySecret.Name, construct.MountedAgentAPIKeySecretName(*created), "the member cluster key Secret must be mounted")
 }
 
@@ -276,7 +335,7 @@ func TestDatabaseAgentSettingsHashTracksConsumedCredentials(t *testing.T) {
 		t.Helper()
 		created, err := reconcileDatabase(ctx, fakeClient, secretClient, *mdb, options)
 		require.NoError(t, err)
-		hash := created.Spec.Template.Annotations[construct.AgentSettingsHash]
+		hash := created.Spec.Template.Annotations[util.AgentSettingsHash]
 		assert.Len(t, hash, 64)
 		return hash
 	}
@@ -323,7 +382,7 @@ func TestDatabaseAgentSettingsCredentialSources(t *testing.T) {
 				require.NoError(t, err)
 				cm, err := fakeClient.GetConfigMap(ctx, kube.ObjectKey(sts.Namespace, sts.Name+"-agent-settings"))
 				require.NoError(t, err)
-				assert.NotContains(t, cm.Data[construct.AgentSettingsFileName], "unused-raw-key")
+				assert.NotContains(t, cm.Data[util.AgentSettingsFileName], "unused-raw-key")
 			}
 			_, err = fakeClient.GetSecret(ctx, kube.ObjectKey(sts.Namespace, sts.Name+"-agent-api-key"))
 			assert.True(t, errors.IsNotFound(err), "do not generate credentials that the agent will not consume")
@@ -466,7 +525,7 @@ func TestDatabaseAgentEmptyBaseURLOverrideKeepsConfiguredMode(t *testing.T) {
 	require.NoError(t, err)
 	cm, err := fakeClient.GetConfigMap(ctx, kube.ObjectKey(sts.Namespace, sts.Name+"-agent-settings"))
 	require.NoError(t, err)
-	settings := cm.Data[construct.AgentSettingsFileName]
+	settings := cm.Data[util.AgentSettingsFileName]
 	assert.Contains(t, settings, "mmsBaseUrl=https://ops-manager.example.com\n")
 	assert.NotContains(t, settings, "cluster=")
 	assert.NotContains(t, settings, "serveStatusPort=")
@@ -519,7 +578,7 @@ func TestReconcileDatabaseAgentSettingsMultiCluster(t *testing.T) {
 		Data:       map[string][]byte{util.OmAgentApiKey: []byte("member-cluster-key")},
 	}))
 
-	require.NoError(t, ReconcileDatabaseAgentSettings(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, sts, options(*mdb)))
+	require.NoError(t, PrepareDatabase(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, sts, options(*mdb), mdb.GetAnnotations(), mdb.GetSecurity()))
 
 	agent := construct.AgentContainer(sts)
 	require.NotNil(t, agent)
@@ -531,10 +590,10 @@ func TestReconcileDatabaseAgentSettingsMultiCluster(t *testing.T) {
 
 	cm, err := fakeClient.GetConfigMap(ctx, kube.ObjectKey(sts.Namespace, construct.AgentSettingsConfigMapName(sts)))
 	require.NoError(t, err)
-	settings := cm.Data[construct.AgentSettingsFileName]
+	settings := cm.Data[util.AgentSettingsFileName]
 	assert.Contains(t, settings, "ephemeralPortOffset=1\n")
 	assert.NotContains(t, settings, "overrideLocalHost")
-	assert.Len(t, sts.Spec.Template.Annotations[construct.AgentSettingsHash], 64)
+	assert.Len(t, sts.Spec.Template.Annotations[util.AgentSettingsHash], 64)
 }
 
 func TestDatabaseAgentSettingsHashTracksVaultCredential(t *testing.T) {
@@ -565,19 +624,19 @@ func TestDatabaseAgentSettingsHashTracksVaultCredential(t *testing.T) {
 	secretClient := secrets.SecretClient{KubeClient: fakeClient, VaultClient: vaultClient}
 	created, err := reconcileDatabase(ctx, fakeClient, secretClient, *mdb, options)
 	require.NoError(t, err)
-	original := created.Spec.Template.Annotations[construct.AgentSettingsHash]
+	original := created.Spec.Template.Annotations[util.AgentSettingsHash]
 	dataLock.Lock()
 	data["unrelated"] = "not-consumed"
 	dataLock.Unlock()
 	created, err = reconcileDatabase(ctx, fakeClient, secretClient, *mdb, options)
 	require.NoError(t, err)
-	assert.Equal(t, original, created.Spec.Template.Annotations[construct.AgentSettingsHash])
+	assert.Equal(t, original, created.Spec.Template.Annotations[util.AgentSettingsHash])
 	dataLock.Lock()
 	data[util.OmAgentApiKey] = "vault-key-two"
 	dataLock.Unlock()
 	created, err = reconcileDatabase(ctx, fakeClient, secretClient, *mdb, options)
 	require.NoError(t, err)
-	assert.NotEqual(t, original, created.Spec.Template.Annotations[construct.AgentSettingsHash])
+	assert.NotEqual(t, original, created.Spec.Template.Annotations[util.AgentSettingsHash])
 }
 
 func TestDatabaseAgentSettingsHostname(t *testing.T) {
@@ -767,7 +826,7 @@ func TestDatabaseAgentSettingsHashTracksCustomerKeyVolume(t *testing.T) {
 		t.Helper()
 		created, err := reconcileDatabase(ctx, fakeClient, secretClient, *mdb, options)
 		require.NoError(t, err)
-		return created.Spec.Template.Annotations[construct.AgentSettingsHash]
+		return created.Spec.Template.Annotations[util.AgentSettingsHash]
 	}
 	original := apply()
 	keySecret.Data["custom-key"] = []byte("customer-key-two")

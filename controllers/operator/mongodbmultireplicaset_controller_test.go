@@ -268,7 +268,7 @@ func TestMultiReplicaSetReconcileRegistersDeploymentTelemetryMapping(t *testing.
 	ctx := context.Background()
 	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
 	mrs.SetUID(types.UID("multi-replica-set-uid"))
-	reconciler, kubeClient, _, _ := defaultMultiReplicaSetReconcilerWithConnectionFactory(ctx, nil, "", "", mrs, architectures.NonStatic, monitoringMappingConnectionFactory())
+	reconciler, kubeClient, _, _ := defaultMultiReplicaSetReconcilerWithConnectionFactory(ctx, nil, "", "", mrs, architectures.NonStatic, monitoringMappingConnectionFactory(), "")
 
 	runMultiReconcileAndRequireMonitoringMapping(ctx, t, reconciler, reconciler.ReconcileCommonController, kubeClient, mrs, mrs.GetResourceName())
 }
@@ -482,6 +482,61 @@ func TestMultiReplicaSetContainerImageTypeAnnotationWarning(t *testing.T) {
 
 			assert.Equal(t, test.wantWarning, hasContainerImageTypeWarning(mrs.Status.Warnings), "status warnings: %v", mrs.Status.Warnings)
 		})
+	}
+}
+
+func TestMultiReplicaSetStaticGAProxyCommand(t *testing.T) {
+	for _, selection := range []struct {
+		name        string
+		defaultArch architectures.DefaultArchitecture
+		annotation  string
+	}{
+		{name: "default", defaultArch: architectures.StaticGA},
+		{name: "annotation", defaultArch: architectures.Static, annotation: string(architectures.StaticGA)},
+	} {
+		for _, existing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/existing=%t", selection.name, existing), func(t *testing.T) {
+				ctx := context.Background()
+				imageURLs := images.ImageUrls{
+					util.AgentImageUrlEnv:        "registry.example/agent",
+					util.MongodbImageEnv:         "registry.example/mongodb",
+					util.InitDatabaseImageUrlEnv: "registry.example/init",
+				}
+				mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+				mrs.Annotations = map[string]string{
+					architectures.ArchitectureAnnotation: string(architectures.Static),
+				}
+				reconciler, kubeClient, memberClients, factory := defaultMultiReplicaSetReconcilerWithConnectionFactory(ctx, imageURLs, "test", "test", mrs, selection.defaultArch, om.NewCachedOMConnectionFactory(om.NewEmptyMockedOmConnection), "registry.example/proxy:test")
+				factory.SetPostCreateHook(func(connection om.Connection) {
+					connection.(*om.MockedOmConnection).SetAgentVersion("12.0.30.7791-1", "")
+				})
+				if existing {
+					checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, kubeClient, false)
+				}
+				if selection.annotation == "" {
+					delete(mrs.Annotations, architectures.ArchitectureAnnotation)
+				} else {
+					mrs.Annotations[architectures.ArchitectureAnnotation] = selection.annotation
+				}
+				require.NoError(t, kubeClient.Update(ctx, mrs))
+				checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, kubeClient, false)
+				for name, memberClient := range memberClients {
+					after := appsv1.StatefulSetList{}
+					require.NoError(t, memberClient.List(ctx, &after))
+					require.NotEmpty(t, after.Items, name)
+					for _, sts := range after.Items {
+						foundProxy := false
+						for _, c := range sts.Spec.Template.Spec.Containers {
+							if c.Name == util.DatabaseContainerName {
+								assert.Equal(t, []string{"/mnt/proxy/proxy"}, c.Command)
+								foundProxy = true
+							}
+						}
+						assert.True(t, foundProxy, name)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -1202,7 +1257,7 @@ func TestMultiReplicaSetAgentCredentialHashTracksKeySecret(t *testing.T) {
 			require.NoError(t, memberClient.List(ctx, sets))
 			require.NotEmpty(t, sets.Items)
 			for _, set := range sets.Items {
-				hash := set.Spec.Template.Annotations[operatorConstruct.AgentSettingsHash]
+				hash := set.Spec.Template.Annotations[util.AgentSettingsHash]
 				require.NotEmpty(t, hash)
 				hashes[clusterName] = append(hashes[clusterName], hash)
 			}
@@ -1355,7 +1410,7 @@ func TestMultiReplicaSetRace(t *testing.T) {
 
 	omConnectionFactory := om.NewDefaultCachedOMConnectionFactory().WithResourceToProjectMapping(resourceToProjectMapping)
 	memberClusterMap := getFakeMultiClusterMapWithConfiguredInterceptor(clusters, omConnectionFactory, true, true)
-	reconciler := newMultiClusterReplicaSetReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, memberClusterMap, nil, certs.CertManagerReadiness{})
+	reconciler := newMultiClusterReplicaSetReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, memberClusterMap, nil, certs.CertManagerReadiness{})
 
 	testConcurrentReconciles(ctx, t, fakeClient, reconciler, rs1, rs2, rs3)
 }
@@ -2717,10 +2772,10 @@ func specsAreEqual(spec1, spec2 mdbmulti.MongoDBMultiSpec) (bool, error) {
 	return bytes.Equal(spec1Bytes, spec2Bytes), nil
 }
 
-func defaultMultiReplicaSetReconcilerWithConnectionFactory(ctx context.Context, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, m *mdbmulti.MongoDBMultiCluster, arch architectures.DefaultArchitecture, omConnectionFactory *om.CachedOMConnectionFactory) (*ReconcileMongoDbMultiReplicaSet, kubernetesClient.Client, map[string]client.Client, *om.CachedOMConnectionFactory) {
+func defaultMultiReplicaSetReconcilerWithConnectionFactory(ctx context.Context, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, m *mdbmulti.MongoDBMultiCluster, arch architectures.DefaultArchitecture, omConnectionFactory *om.CachedOMConnectionFactory, mongodbProxyImage string) (*ReconcileMongoDbMultiReplicaSet, kubernetesClient.Client, map[string]client.Client, *om.CachedOMConnectionFactory) {
 	kubeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, m)
 	memberClusterMap := getFakeMultiClusterMap(omConnectionFactory)
-	multiReplicaSetController := newMultiClusterReplicaSetReconciler(ctx, kubeClient, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, false, "", arch, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, memberClusterMap, nil, certs.CertManagerReadiness{Ready: true})
+	multiReplicaSetController := newMultiClusterReplicaSetReconciler(ctx, kubeClient, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, false, "", mongodbProxyImage, corev1.PullNever, arch, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, memberClusterMap, nil, certs.CertManagerReadiness{Ready: true})
 	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
 		connection.(*om.MockedOmConnection).Hostnames = calculateHostNamesForExternalDomains(m)
 	})
@@ -2729,7 +2784,7 @@ func defaultMultiReplicaSetReconcilerWithConnectionFactory(ctx context.Context, 
 }
 
 func defaultMultiReplicaSetReconciler(ctx context.Context, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, m *mdbmulti.MongoDBMultiCluster, arch architectures.DefaultArchitecture) (*ReconcileMongoDbMultiReplicaSet, kubernetesClient.Client, map[string]client.Client, *om.CachedOMConnectionFactory) {
-	return defaultMultiReplicaSetReconcilerWithConnectionFactory(ctx, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, m, arch, om.NewCachedOMConnectionFactory(om.NewEmptyMockedOmConnection))
+	return defaultMultiReplicaSetReconcilerWithConnectionFactory(ctx, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, m, arch, om.NewCachedOMConnectionFactory(om.NewEmptyMockedOmConnection), "")
 }
 
 func calculateHostNamesForExternalDomains(m *mdbmulti.MongoDBMultiCluster) []string {
