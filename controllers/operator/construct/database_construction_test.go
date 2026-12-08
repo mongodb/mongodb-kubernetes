@@ -977,6 +977,16 @@ func TestDatabaseStatefulSet_UpdateStrategy(t *testing.T) {
 			expectedStrategy: appsv1.OnDeleteStatefulSetStrategyType,
 		},
 		{
+			name:       "static-ga via annotation AppDB role replica set",
+			mdb:        appDBRoleReplicaSet(staticGAAnnotations),
+			stsOptFunc: ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)),
+		},
+		{
+			name:       "static-ga via operator default AppDB role replica set",
+			mdb:        appDBRoleReplicaSet(nil),
+			stsOptFunc: ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.StaticGA)),
+		},
+		{
 			name:       "static replica set",
 			mdb:        *mdbv1.NewReplicaSetBuilder().SetAnnotations(map[string]string{architectures.ArchitectureAnnotation: string(architectures.Static)}).Build(),
 			stsOptFunc: ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)),
@@ -1015,6 +1025,13 @@ func TestDatabaseStatefulSet_UpdateStrategy(t *testing.T) {
 			assert.Equal(t, tt.expectedStrategy, sts.Spec.UpdateStrategy.Type)
 		})
 	}
+}
+
+// appDBRoleReplicaSet is the external Ops Manager AppDB: a replica set with spec.role: AppDB.
+func appDBRoleReplicaSet(annotations map[string]string) mdbv1.MongoDB {
+	mdb := mdbv1.NewReplicaSetBuilder().SetAnnotations(annotations).Build()
+	mdb.Spec.Role = mdbv1.RoleAppDB
+	return *mdb
 }
 
 func TestDatabaseStatefulSet_InfraRevisionEnvByDeploymentType(t *testing.T) {
@@ -1056,6 +1073,16 @@ func TestDatabaseStatefulSet_InfraRevisionEnvByDeploymentType(t *testing.T) {
 			mdb:                       *mdbv1.NewReplicaSetBuilder().Build(),
 			stsOptFunc:                ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.StaticGA)),
 			expectedInfraRevisionEnvs: []corev1.EnvVar{infraRevisionEnv},
+		},
+		{
+			name:       "static-ga via annotation AppDB role replica set",
+			mdb:        appDBRoleReplicaSet(staticGAAnnotations),
+			stsOptFunc: ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)),
+		},
+		{
+			name:       "static-ga via operator default AppDB role replica set",
+			mdb:        appDBRoleReplicaSet(nil),
+			stsOptFunc: ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.StaticGA)),
 		},
 		{
 			name:       "static-ga standalone",

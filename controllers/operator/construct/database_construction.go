@@ -1095,12 +1095,15 @@ func sharedDatabaseConfiguration(opts DatabaseStatefulSetOptions, mdb databaseSt
 	)
 }
 
-// usesInfraRevisionHandshake reports whether the agent replaces this StatefulSet's pods through the
-// infra-revision handshake: only static-ga replica sets, which the operator replaces pod by pod after
-// the agent parks.
+// UsesInfraRevisionHandshake reports whether the operator replaces the pods of this resource's StatefulSets
+// through the infra-revision handshake. The AppDB role is left out: its StatefulSet is adopted from Ops Manager.
+func UsesInfraRevisionHandshake(mdb databaseStatefulSetSource, defaultArchitecture architectures.DefaultArchitecture) bool {
+	return architectures.IsRunningStaticGAArchitecture(mdb.GetAnnotations(), defaultArchitecture) && !mdb.IsRoleAppDB()
+}
+
+// usesInfraRevisionHandshake limits the handshake to replica sets; the other StatefulSet types never use it.
 func usesInfraRevisionHandshake(mdb databaseStatefulSetSource, opts DatabaseStatefulSetOptions) bool {
-	return architectures.IsRunningStaticGAArchitecture(mdb.GetAnnotations(), opts.DefaultArchitecture) &&
-		opts.StsType == ReplicaSet
+	return UsesInfraRevisionHandshake(mdb, opts.DefaultArchitecture) && opts.StsType == ReplicaSet
 }
 
 const infraRevisionFieldPath = "metadata.labels['controller-revision-hash']"
