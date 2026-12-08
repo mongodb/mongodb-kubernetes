@@ -154,8 +154,12 @@ def create_rs_lb_certificates(
     mdbs_resource_name: str,
     tls_cert_prefix: str,
     extra_domains: list[str] | None = None,
+    server_hostnames: list[str] | None = None,
 ):
-    """Create TLS certificates for the managed load balancer (Envoy proxy) in RS topology."""
+    """Create TLS certificates for the managed load balancer (Envoy proxy) in RS topology.
+
+    ``server_hostnames`` replaces every name on the server certificate.
+    """
     logger.info("Creating managed LB certificates for RS...")
 
     lb_server_cert_name = search_resource_names.lb_server_cert_name(mdbs_resource_name, tls_cert_prefix)
@@ -171,10 +175,11 @@ def create_rs_lb_certificates(
         issuer=issuer,
         namespace=namespace,
         resource_name=search_resource_names.lb_deployment_name(mdbs_resource_name),
-        replicas=1,
+        replicas=len(server_hostnames) if server_hostnames else 1,
         service_name=proxy_svc,
-        additional_domains=server_domains,
+        additional_domains=None if server_hostnames else server_domains,
         secret_name=lb_server_cert_name,
+        process_hostnames=server_hostnames,
     )
     logger.info(f"LB server certificate created: {lb_server_cert_name}")
 

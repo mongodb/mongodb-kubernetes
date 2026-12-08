@@ -1126,6 +1126,7 @@ task_groups:
       - e2e_search_sharded_enterprise_external_mongod_managed_lb
       - e2e_search_replicaset_internal_mongodb_multi_mongot_managed_lb
       - e2e_search_replicaset_external_mongodb_multi_mongot_managed_lb
+      - e2e_search_tls_cert_warnings
       - e2e_search_replicaset_external_mongodb_proxy_service
       - e2e_search_connectivity_tool
       - e2e_search_connectivity_tool_sharded
@@ -1178,6 +1179,7 @@ task_groups:
       - e2e_search_sharded_enterprise_external_mongod_managed_lb
       - e2e_search_replicaset_internal_mongodb_multi_mongot_managed_lb
       - e2e_search_replicaset_external_mongodb_multi_mongot_managed_lb
+      - e2e_search_tls_cert_warnings
       - e2e_search_replicaset_external_mongodb_proxy_service
       - e2e_search_connectivity_tool
       - e2e_search_connectivity_tool_sharded

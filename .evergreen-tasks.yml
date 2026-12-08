@@ -1829,6 +1829,11 @@ tasks:
     commands:
       - func: "e2e_test"
 
+  - name: e2e_search_tls_cert_warnings
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
   - name: e2e_search_replicaset_external_mongodb_proxy_service
     tags: [ "patch-run" ]
     commands:
