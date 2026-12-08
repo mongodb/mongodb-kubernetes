@@ -12,7 +12,7 @@ from kubetester.kubetester import (
     run_periodically,
 )
 from kubetester.mongodb import MongoDB
-from kubetester.mongodb_proxy import query_proxy
+from kubetester.mongodb_proxy import query_proxy, wait_until
 from kubetester.mongotester import MongoDBBackgroundTester, MongoTester
 from kubetester.operator import Operator
 from kubetester.phase import Phase
@@ -137,11 +137,7 @@ class TestShardedClusterMigrationNonStaticToStaticGA:
         _migrate(non_static_to_static_ga_mdb, get_static_ga_migration_target())
 
     def test_proxy_serves_the_mongod_processes(self, non_static_to_static_ga_mdb: MongoDB, namespace: str):
-        for pod in get_all_shards_pod_names(non_static_to_static_ga_mdb) + get_config_server_pod_names(
-            non_static_to_static_ga_mdb
-        ):
-            status = query_proxy(pod, namespace)
-            assert status["state"] == "running", (pod, status)
+        _assert_proxies_serve_mongod(non_static_to_static_ga_mdb, namespace)
 
     def test_migration_data_survived(self, non_static_to_static_ga_mdb: MongoDB):
         assert_migration_data_exists(_tester(non_static_to_static_ga_mdb))
@@ -199,11 +195,7 @@ class TestShardedClusterMigrationStaticToStaticGA:
         _migrate(static_to_static_ga_mdb, get_static_ga_migration_target())
 
     def test_proxy_serves_the_mongod_processes(self, static_to_static_ga_mdb: MongoDB, namespace: str):
-        for pod in get_all_shards_pod_names(static_to_static_ga_mdb) + get_config_server_pod_names(
-            static_to_static_ga_mdb
-        ):
-            status = query_proxy(pod, namespace)
-            assert status["state"] == "running", (pod, status)
+        _assert_proxies_serve_mongod(static_to_static_ga_mdb, namespace)
 
     def test_migration_data_survived(self, static_to_static_ga_mdb: MongoDB):
         assert_migration_data_exists(_tester(static_to_static_ga_mdb))
@@ -211,6 +203,27 @@ class TestShardedClusterMigrationStaticToStaticGA:
     def test_mdb_healthy_throughout_change_version(self, static_to_static_ga_health_checker: MongoDBBackgroundTester):
         static_to_static_ga_health_checker.assert_healthiness()
         static_to_static_ga_health_checker.stop()
+
+
+def _assert_proxies_serve_mongod(mdb: MongoDB, namespace: str) -> None:
+    """Every proxy serves mongod.
+
+    The proxy starts the mongod child when the Agent asks for it, so a fresh proxy reports "idle" until then. The
+    migration recreates the pods, so the assertion waits for the state instead of reading it once.
+    """
+    pods = get_all_shards_pod_names(mdb) + get_config_server_pod_names(mdb)
+    states = {}
+
+    def all_running() -> bool:
+        for pod in pods:
+            status = query_proxy(pod, namespace)
+            states[pod] = status["state"]
+            if status["state"] != "running":
+                return False
+        return True
+
+    wait_until("every proxy to serve mongod", all_running)
+    assert all(state == "running" for state in states.values()), states
 
 
 def _statefulsets(mdb: MongoDB) -> list:
