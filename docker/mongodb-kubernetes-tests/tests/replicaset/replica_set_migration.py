@@ -4,8 +4,8 @@ from kubetester.kubetester import assert_statefulset_architecture, ensure_ent_ve
 from kubetester.kubetester import fixture as load_fixture
 from kubetester.kubetester import get_default_architecture, get_static_ga_migration_target, run_periodically
 from kubetester.mongodb import MongoDB
-from kubetester.mongodb_proxy import query_proxy
-from kubetester.mongotester import MongoDBBackgroundTester, MongoTester
+from kubetester.mongodb_proxy import query_proxy, wait_until
+from kubetester.mongotester import MongoDBBackgroundTester
 from kubetester.phase import Phase
 from pytest import fixture
 from tests.vm_migration.vm_migration_common_helper import assert_migration_data_exists, insert_migration_data
@@ -22,6 +22,29 @@ skip_unless_static_ga = pytest.mark.skipif(
     get_default_architecture() != "static-ga",
     reason="Runs only where the variant default architecture is static-ga",
 )
+
+
+def _assert_proxies_serve_mongod(mdb: MongoDB, namespace: str) -> None:
+    """Every proxy serves mongod as the main process.
+
+    The proxy starts the mongod child when the Agent asks for it, so a fresh proxy reports "idle" until then. The
+    migration recreates the pods, so the assertion waits for the state instead of reading it once.
+    """
+    pods = [f"{mdb.name}-{member}" for member in range(mdb.get_members())]
+    states = {}
+
+    def all_running() -> bool:
+        for pod in pods:
+            status = query_proxy(pod, namespace)
+            states[pod] = status["state"]
+            if status["state"] != "running":
+                return False
+            if status["role"] != "main":
+                return False
+        return True
+
+    wait_until("every proxy to serve mongod", all_running)
+    assert all(state == "running" for state in states.values()), states
 
 
 def _new_cluster(namespace: str, version: str, architecture: str) -> MongoDB:
@@ -102,10 +125,7 @@ class TestReplicaSetMigrationNonStaticToStaticGA:
         _migrate(non_static_to_static_ga_mdb, get_static_ga_migration_target())
 
     def test_proxy_serves_the_process(self, non_static_to_static_ga_mdb: MongoDB, namespace: str):
-        for member in range(non_static_to_static_ga_mdb.get_members()):
-            status = query_proxy(f"{non_static_to_static_ga_mdb.name}-{member}", namespace)
-            assert status["state"] == "running", status
-            assert status["role"] == "main", status
+        _assert_proxies_serve_mongod(non_static_to_static_ga_mdb, namespace)
 
     def test_migration_data_survived(self, non_static_to_static_ga_mdb: MongoDB):
         assert_migration_data_exists(non_static_to_static_ga_mdb.tester())
@@ -161,10 +181,7 @@ class TestReplicaSetMigrationStaticToStaticGA:
         _migrate(static_to_static_ga_mdb, get_static_ga_migration_target())
 
     def test_proxy_serves_the_process(self, static_to_static_ga_mdb: MongoDB, namespace: str):
-        for member in range(static_to_static_ga_mdb.get_members()):
-            status = query_proxy(f"{static_to_static_ga_mdb.name}-{member}", namespace)
-            assert status["state"] == "running", status
-            assert status["role"] == "main", status
+        _assert_proxies_serve_mongod(static_to_static_ga_mdb, namespace)
 
     def test_migration_data_survived(self, static_to_static_ga_mdb: MongoDB):
         assert_migration_data_exists(static_to_static_ga_mdb.tester())
