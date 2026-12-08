@@ -15,6 +15,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
+	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster/failedcluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 )
@@ -33,6 +34,26 @@ func scalingOrderSummary(list mdb.ClusterSpecList) []string {
 		summary = append(summary, fmt.Sprintf("%s:%d", item.ClusterName, item.Members))
 	}
 	return summary
+}
+
+// scalingOrderResource returns a resource with the desired cluster spec list, and annotations that record the last
+// achieved cluster spec list and the cluster index mapping.
+func scalingOrderResource(t *testing.T, mapping map[string]int, lastAchieved, desired mdb.ClusterSpecList) *mdbmulti.MongoDBMultiCluster {
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().Build()
+	mrs.Spec.ClusterSpecList = desired
+	mrs.Spec.Mapping = mapping
+
+	lastAchievedSpec := mrs.Spec.DeepCopy()
+	lastAchievedSpec.ClusterSpecList = lastAchieved
+	lastAchievedBytes, err := json.Marshal(lastAchievedSpec)
+	require.NoError(t, err)
+	mappingBytes, err := json.Marshal(mapping)
+	require.NoError(t, err)
+	mrs.Annotations = map[string]string{
+		util.LastAchievedSpec:          string(lastAchievedBytes),
+		mdbmulti.LastClusterNumMapping: string(mappingBytes),
+	}
+	return mrs
 }
 
 // TestMultiReplicaSetScalingDoesNotDependOnClusterSpecListOrder scales a single cluster up by one member and
@@ -98,20 +119,7 @@ func TestMultiReplicaSetScalingDoesNotDependOnClusterSpecListOrder(t *testing.T)
 				}
 			}()
 
-			mrs := mdbmulti.DefaultMultiReplicaSetBuilder().Build()
-			mrs.Spec.ClusterSpecList = tc.desired
-			mrs.Spec.Mapping = tc.mapping
-
-			lastAchievedSpec := mrs.Spec.DeepCopy()
-			lastAchievedSpec.ClusterSpecList = tc.lastAchieved
-			lastAchievedBytes, err := json.Marshal(lastAchievedSpec)
-			require.NoError(t, err)
-			mappingBytes, err := json.Marshal(tc.mapping)
-			require.NoError(t, err)
-			mrs.Annotations = map[string]string{
-				util.LastAchievedSpec:          string(lastAchievedBytes),
-				mdbmulti.LastClusterNumMapping: string(mappingBytes),
-			}
+			mrs := scalingOrderResource(t, tc.mapping, tc.lastAchieved, tc.desired)
 
 			effective, err := mrs.GetClusterSpecItems()
 			require.NoError(t, err)
@@ -128,6 +136,58 @@ func TestMultiReplicaSetScalingDoesNotDependOnClusterSpecListOrder(t *testing.T)
 			scalingDown, err := isScalingDown(mrs)
 			require.NoError(t, err)
 			assert.False(t, scalingDown, "isScalingDown must be false for a scale up")
+		})
+	}
+}
+
+func TestIsScalingDownMatchesClustersByName(t *testing.T) {
+	mapping := map[string]int{"c1": 0, "c2": 1, "c3": 2}
+	tests := []struct {
+		name                string
+		lastAchieved        mdb.ClusterSpecList
+		desired             mdb.ClusterSpecList
+		clusterSpecOverride mdb.ClusterSpecList
+		expected            bool
+	}{
+		{
+			name:         "scale up after a cluster was removed",
+			lastAchieved: scalingOrderItems("c1", 1, "c2", 0, "c3", 1),
+			desired:      scalingOrderItems("c1", 1, "c3", 2),
+			expected:     false,
+		},
+		{
+			name:         "removed cluster still has members",
+			lastAchieved: scalingOrderItems("c1", 1, "c2", 1, "c3", 1),
+			desired:      scalingOrderItems("c1", 1, "c3", 1),
+			expected:     true,
+		},
+		{
+			name:         "scale down with the last two clusters swapped",
+			lastAchieved: scalingOrderItems("c1", 2, "c2", 2, "c3", 2),
+			desired:      scalingOrderItems("c1", 2, "c3", 1, "c2", 2),
+			expected:     true,
+		},
+		{
+			name:                "failover moves members out of a cluster",
+			lastAchieved:        scalingOrderItems("c1", 2, "c2", 2),
+			desired:             scalingOrderItems("c1", 2, "c2", 2),
+			clusterSpecOverride: scalingOrderItems("c1", 3),
+			expected:            false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mrs := scalingOrderResource(t, mapping, tc.lastAchieved, tc.desired)
+			if tc.clusterSpecOverride != nil {
+				overrideBytes, err := json.Marshal(tc.clusterSpecOverride)
+				require.NoError(t, err)
+				mrs.Annotations[failedcluster.ClusterSpecOverrideAnnotation] = string(overrideBytes)
+			}
+
+			scalingDown, err := isScalingDown(mrs)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, scalingDown)
 		})
 	}
 }
