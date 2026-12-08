@@ -9,6 +9,59 @@ import requests
 from kubeobject import CustomObject
 from kubernetes import client
 from kubetester import run_periodically
+from kubetester.kubetester import assert_statefulset_architecture
+from kubetester.mongodb import MongoDB
+from kubetester.opsmanager import MongoDBOpsManager
+
+
+def assert_olm_resource_architecture(resource: MongoDB | MongoDBOpsManager, architecture: str):
+    """Assert that the resource carries the architecture annotation and that its pods match the StatefulSet."""
+    resource.load()
+    assert resource["metadata"]["annotations"]["mongodb.com/v1.architecture"] == architecture
+    if isinstance(resource, MongoDBOpsManager):
+        # The AppDB workload assertions are out of scope for ST1; only the resource annotation is checked.
+        return
+    if resource["spec"]["type"] == "ShardedCluster":
+        names = [resource.config_srv_statefulset_name(), resource.mongos_statefulset_name()]
+        names += [resource.shard_statefulset_name(index) for index in range(resource["spec"]["shardCount"])]
+        statefulsets = [client.AppsV1Api().read_namespaced_stateful_set(name, resource.namespace) for name in names]
+    else:
+        statefulsets = [resource.read_statefulset()]
+
+    for statefulset in statefulsets:
+        assert_statefulset_architecture(statefulset, architecture)
+        labels = statefulset.spec.selector.match_labels
+        assert labels
+        pods = (
+            client.CoreV1Api()
+            .list_namespaced_pod(
+                resource.namespace,
+                label_selector=",".join(f"{key}={value}" for key, value in labels.items()),
+            )
+            .items
+        )
+        assert len(pods) == statefulset.spec.replicas
+        expected = statefulset.spec.template.spec
+        for pod in pods:
+            assert pod.metadata.deletion_timestamp is None
+            assert any(owner.uid == statefulset.metadata.uid for owner in pod.metadata.owner_references or [])
+            assert any(
+                condition.type == "Ready" and condition.status == "True" for condition in pod.status.conditions or []
+            )
+            assert (pod.spec.share_process_namespace is True) == (expected.share_process_namespace is True)
+            expected_containers = {container.name: container for container in expected.containers}
+            actual_containers = {container.name: container for container in pod.spec.containers}
+            assert actual_containers.keys() == expected_containers.keys()
+            for name, container in expected_containers.items():
+                assert actual_containers[name].command == container.command
+                assert actual_containers[name].image == container.image
+            proxy_volumes = [volume for volume in pod.spec.volumes or [] if volume.name == "mongodb-proxy"]
+            if architecture == "static-ga":
+                assert len(proxy_volumes) == 1
+                expected_proxy = next(volume for volume in expected.volumes if volume.name == "mongodb-proxy")
+                assert proxy_volumes[0].image.reference == expected_proxy.image.reference
+            else:
+                assert not proxy_volumes
 
 
 def custom_object_from_yaml(yaml_string: str) -> CustomObject:

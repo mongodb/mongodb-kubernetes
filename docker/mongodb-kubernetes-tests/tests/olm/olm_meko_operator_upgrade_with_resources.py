@@ -17,6 +17,7 @@ from pytest import fixture
 from tests import test_logger
 from tests.constants import LEGACY_OPERATOR_NAME, OPERATOR_NAME
 from tests.olm.olm_test_commons import (
+    assert_olm_resource_architecture,
     get_catalog_image,
     get_catalog_source_resource,
     get_current_operator_version,
@@ -384,6 +385,8 @@ def test_resources_in_running_state_before_upgrade(
     blockstore_replica_set.assert_reaches_phase(Phase.Running)
     s3_replica_set.assert_reaches_phase(Phase.Running)
     mdb_sharded.assert_reaches_phase(Phase.Running)
+    for resource in (ops_manager, oplog_replica_set, blockstore_replica_set, s3_replica_set, mdb_sharded):
+        assert_olm_resource_architecture(resource, get_default_architecture())
 
 
 # uninstall MEKO and install MCK operator instead
@@ -517,6 +520,8 @@ def test_resources_in_running_state_after_migration(
     blockstore_replica_set.assert_reaches_phase(Phase.Running, timeout=200)
     s3_replica_set.assert_reaches_phase(Phase.Running, timeout=200)
     mdb_sharded.assert_reaches_phase(Phase.Running, timeout=200)
+    for resource in (ops_manager, oplog_replica_set, blockstore_replica_set, s3_replica_set, mdb_sharded):
+        assert_olm_resource_architecture(resource, get_default_architecture())
 
 
 @pytest.mark.e2e_olm_meko_operator_upgrade_with_resources
