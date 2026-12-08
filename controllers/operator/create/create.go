@@ -38,6 +38,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/placeholders"
 	enterprisests "github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 	"github.com/mongodb/mongodb-kubernetes/pkg/vault"
 )
@@ -50,9 +51,8 @@ var (
 )
 
 // DatabaseInKubernetes creates (updates if it exists) the StatefulSet with its Services.
-// It returns any errors coming from Kubernetes API.
 func DatabaseInKubernetes(ctx context.Context, client kubernetesClient.Client, secretClient secrets.SecretClient, mdb mdbv1.MongoDB, sts appsv1.StatefulSet, opts construct.DatabaseStatefulSetOptions, log *zap.SugaredLogger) (*appsv1.StatefulSet, error) {
-	if err := ReconcileDatabaseAgentSettings(ctx, client, secretClient, sts, opts); err != nil {
+	if err := PrepareDatabase(ctx, client, secretClient, sts, opts, mdb.GetAnnotations(), mdb.GetSecurity()); err != nil {
 		return nil, err
 	}
 	set, err := enterprisests.CreateOrUpdateStatefulset(ctx, client, mdb.Namespace, log, &sts)
@@ -137,8 +137,22 @@ func AgentCredentialHash(ctx context.Context, secretClient secrets.SecretClient,
 	return "", nil
 }
 
-// ReconcileDatabaseAgentSettings writes the agent settings ConfigMap, and the key Secret when the
-// customer sets a raw mmsApiKey. The StatefulSet is already final and is not changed here.
+// PrepareDatabase is the boundary every regular database StatefulSet passes before the operator writes
+// it. It validates the pod template and then writes the agent settings.
+//
+// The single-cluster path calls it from DatabaseInKubernetes and the multi-cluster path calls it next to
+// MultiClusterStatefulSetFromOptions. Both use the same rules, so the static-ga checks live here and not
+// in the settings writer, which needs neither the annotations nor the security of the resource.
+func PrepareDatabase(ctx context.Context, client kubernetesClient.Client, secretClient secrets.SecretClient, sts appsv1.StatefulSet, opts construct.DatabaseStatefulSetOptions, annotations map[string]string, security *mdbv1.Security) error {
+	architecture := architectures.GetArchitecture(annotations, opts.DefaultArchitecture)
+	if err := construct.ValidateStaticGAPod(architecture, sts.Spec.Template.Spec, opts.MongodbProxyImage, util.DatabaseContainerName, security); err != nil {
+		return err
+	}
+	return ReconcileDatabaseAgentSettings(ctx, client, secretClient, sts, opts)
+}
+
+// ReconcileDatabaseAgentSettings writes the agent settings ConfigMap and the optional key Secret for a
+// raw mmsApiKey.
 func ReconcileDatabaseAgentSettings(ctx context.Context, client kubernetesClient.Client, secretClient secrets.SecretClient, sts appsv1.StatefulSet, opts construct.DatabaseStatefulSetOptions) error {
 	agent := construct.AgentContainer(sts)
 	if agent == nil {
