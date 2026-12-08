@@ -8,7 +8,7 @@ import kubetester
 import requests
 from kubeobject import CustomObject
 from kubernetes import client
-from kubetester import run_periodically
+from kubetester import list_matching_pods, pod_is_ready, run_periodically
 from kubetester.kubetester import assert_statefulset_architecture
 from kubetester.mongodb import MongoDB
 from kubetester.opsmanager import MongoDBOpsManager
@@ -32,22 +32,14 @@ def assert_olm_resource_architecture(resource: MongoDB | MongoDBOpsManager, arch
         assert_statefulset_architecture(statefulset, architecture)
         labels = statefulset.spec.selector.match_labels
         assert labels
-        pods = (
-            client.CoreV1Api()
-            .list_namespaced_pod(
-                resource.namespace,
-                label_selector=",".join(f"{key}={value}" for key, value in labels.items()),
-            )
-            .items
-        )
+        selector = ",".join(f"{key}={value}" for key, value in labels.items())
+        pods = list_matching_pods(resource.namespace, label_selector=selector)
         assert len(pods) == statefulset.spec.replicas
         expected = statefulset.spec.template.spec
         for pod in pods:
             assert pod.metadata.deletion_timestamp is None
             assert any(owner.uid == statefulset.metadata.uid for owner in pod.metadata.owner_references or [])
-            assert any(
-                condition.type == "Ready" and condition.status == "True" for condition in pod.status.conditions or []
-            )
+            assert pod_is_ready(pod)
             assert (pod.spec.share_process_namespace is True) == (expected.share_process_namespace is True)
             expected_containers = {container.name: container for container in expected.containers}
             actual_containers = {container.name: container for container in pod.spec.containers}

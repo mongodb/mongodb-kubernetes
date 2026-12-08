@@ -2,7 +2,7 @@ import time
 from typing import Dict
 
 from kubetester import create_or_update_secret, find_fixture, try_load, wait_until
-from kubetester.kubetester import KubernetesTester, automation_process_name, get_default_architecture
+from kubetester.kubetester import KubernetesTester, get_default_architecture
 from kubetester.ldap import LDAP_AUTHENTICATION_MECHANISM, LDAPUser, OpenLDAP
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_user import MongoDBUser, Role, generic_user
@@ -183,9 +183,7 @@ def test_agent_restart_retains_ldap_launch_environment(replica_set: MongoDB, nam
         # Ops Manager names a process "k8s/<namespace>/<pod>", not by the pod name alone.
         processes = {process["name"]: process for process in status["processes"]}
         return status["goalVersion"] == goal and all(
-            automation_process_name(namespace, pod) in processes
-            and processes[automation_process_name(namespace, pod)]["lastGoalVersionAchieved"] == goal
-            for pod in pods
+            processes.get(f"k8s/{namespace}/{pod}", {}).get("lastGoalVersionAchieved") == goal for pod in pods
         )
 
     wait_until(agents_converged, timeout=600)

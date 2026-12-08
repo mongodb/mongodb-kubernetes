@@ -418,10 +418,8 @@ def restart_agent_container(pod: str, namespace: str):
 
     def restarted_and_ready() -> bool:
         current = KubernetesTester.clients("corev1").read_namespaced_pod(pod, namespace)
-        return any(
-            c.name == AGENT_CONTAINER and c.restart_count > before and c.ready
-            for c in current.status.container_statuses
-        )
+        agent = next((c for c in current.status.container_statuses if c.name == AGENT_CONTAINER), None)
+        return agent is not None and agent.restart_count > before and agent.ready
 
     wait_until("the agent container to restart and become ready", restarted_and_ready, timeout_seconds=180)
 
