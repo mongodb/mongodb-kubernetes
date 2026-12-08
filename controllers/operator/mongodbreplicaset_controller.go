@@ -794,7 +794,7 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 	sts := construct.DatabaseStatefulSetFromOptions(*rs, rsConfig, log)
 
 	// A user StatefulSetSpec or pod template override is merged after construction and can silently bypass the handshake.
-	if architectures.IsRunningStaticGAArchitecture(rs.Annotations, reconciler.defaultArchitecture) {
+	if construct.UsesInfraRevisionHandshake(rs, reconciler.defaultArchitecture) {
 		if err := validateStaticGAStatefulSet(sts); err != nil {
 			return workflow.Failed(err)
 		}
@@ -814,7 +814,7 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 	expectedGeneration := mutatedSts.GetGeneration()
 
 	// With a future OnDelete strategy the agents only make the StatefulSet ready once they see the desired revision.
-	if architectures.IsRunningStaticGAArchitecture(rs.Annotations, reconciler.defaultArchitecture) {
+	if construct.UsesInfraRevisionHandshake(rs, reconciler.defaultArchitecture) {
 		if status := r.publishDesiredInfraRevision(ctx, conn, expectedGeneration); !status.IsOK() {
 			return status
 		}
@@ -1101,7 +1101,7 @@ func (r *ReplicaSetReconcilerHelper) updateOmDeploymentRs(ctx context.Context, c
 
 	// A stale revision is harmless here: in the "automation config first" order it is the one already published.
 	var desiredInfraRevisions map[string]string
-	if architectures.IsRunningStaticGAArchitecture(rs.Annotations, reconciler.defaultArchitecture) {
+	if construct.UsesInfraRevisionHandshake(rs, reconciler.defaultArchitecture) {
 		revision, err := statefulset.GetUpdateRevision(ctx, rs.Namespace, rs.Name, nil, reconciler.client)
 		if err != nil {
 			// Best effort: a failed read only omits the field and must not block the AC push in any mode.

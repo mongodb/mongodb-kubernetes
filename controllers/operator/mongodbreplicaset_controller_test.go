@@ -3155,6 +3155,78 @@ func TestCoordinateRestarts_OnlyForStaticGA(t *testing.T) {
 	}
 }
 
+func TestCoordinateRestarts_SkipsAppDBRole(t *testing.T) {
+	tests := []struct {
+		name                         string
+		role                         string
+		expectedOnDelete             bool
+		expectedDesiredInfraRevision bool
+		expectedPreparedPodDeleted   bool
+	}{
+		{
+			name:                         "replica set",
+			expectedOnDelete:             true,
+			expectedDesiredInfraRevision: true,
+			expectedPreparedPodDeleted:   true,
+		},
+		{
+			name: "AppDB role",
+			role: mdbv1.RoleAppDB,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			rs := DefaultReplicaSetBuilder().SetName(restartTestReplicaSetName).SetRole(tt.role).Build()
+			reconciler, kubeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.StaticGA)
+			omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+				restartTestReportConverged(connection.(*om.MockedOmConnection), rs)
+			})
+			_, err := reconciler.Reconcile(ctx, requestFromObject(rs))
+			require.NoError(t, err)
+			require.NoError(t, kubeClient.Get(ctx, rs.ObjectKey(), rs))
+
+			// Members are one revision behind and the second one is prepared for its replacement.
+			sts, err := kubeClient.GetStatefulSet(ctx, rs.ObjectKey())
+			require.NoError(t, err)
+			for i := range rs.Spec.Members {
+				pod := restartTestMemberPod(&sts, i, restartTestOldRevision, true)
+				require.NoError(t, kubeClient.Create(ctx, &pod))
+			}
+			conn := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+			omConn := restartTestOMConnection(restartTestMemberProcesses(rs, 1)...)
+			conn.ReadAutomationStatusFunc = omConn.ReadAutomationStatusFunc
+			conn.ReadAutomationAgentsFunc = omConn.ReadAutomationAgentsFunc
+
+			_, err = reconciler.Reconcile(ctx, requestFromObject(rs))
+			require.NoError(t, err)
+
+			sts, err = kubeClient.GetStatefulSet(ctx, rs.ObjectKey())
+			require.NoError(t, err)
+			assert.Equal(t, tt.expectedOnDelete, sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType)
+
+			for _, p := range conn.GetProcesses() {
+				if tt.expectedDesiredInfraRevision {
+					assert.Equal(t, sts.Status.UpdateRevision, p[om.DesiredInfraRevisionField], p.Name())
+				} else {
+					assert.NotContains(t, p, om.DesiredInfraRevisionField, p.Name())
+				}
+			}
+
+			for i := range rs.Spec.Members {
+				name := fmt.Sprintf("%s-%d", rs.Name, i)
+				err := kubeClient.Get(ctx, kube.ObjectKey(rs.Namespace, name), &corev1.Pod{})
+				if i == 1 && tt.expectedPreparedPodDeleted {
+					assert.True(t, apiErrors.IsNotFound(err), name)
+					continue
+				}
+				assert.NoError(t, err, name)
+			}
+		})
+	}
+}
+
 // restartTestReconcilerHelper builds a helper around a fake client and the static-ga architecture.
 func restartTestReconcilerHelper(t *testing.T, rs *mdbv1.MongoDB, objects ...client.Object) (*ReplicaSetReconcilerHelper, kubernetesClient.Client) {
 	t.Helper()
