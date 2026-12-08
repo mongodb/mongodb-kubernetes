@@ -104,7 +104,8 @@ class TestLegacyStaticOLM:
         subscription.update()
         wait_for_operator_ready(namespace, OPERATOR_NAME, f"mongodb-kubernetes.v{get_current_operator_version()}")
 
-        pods = list_operator_pods(namespace, OPERATOR_NAME)
+        # The helper returns the raw list object and annotates it as a list of pods.
+        pods = getattr(list_operator_pods(namespace, OPERATOR_NAME), "items")
         assert pods, "the operator pod was not found"
         env = {e.name: e.value for container in pods[0].spec.containers for e in container.env}
         assert env.get("MDB_DEFAULT_ARCHITECTURE") == "static"
