@@ -860,10 +860,11 @@ functions:
   # to not add more. If this is required, discuss your use case with the team first.
   #
   e2e_test:
-    - command: subprocess.exec
+    - &e2e_test_command
+      command: subprocess.exec
       type: test
       retry_on_failure: true
-      params:
+      params: &e2e_test_params
         working_dir: src/github.com/mongodb/mongodb-kubernetes
         include_expansions_in_env:
           - otel_parent_id
@@ -880,6 +881,20 @@ functions:
         env:
           MDB_CUSTOM_AGENT_URL: ${mdb_custom_agent_url}
         binary: scripts/evergreen/e2e/e2e.sh
+
+  #
+  # e2e_test_legacy_static runs an e2e test with the legacy static architecture.
+  # The override sets MDB_DEFAULT_ARCHITECTURE to "static", so the operator installs the
+  # legacy static pods. It is the path a customer gets from the public Helm value
+  # operator.mdbDefaultArchitecture=static, with no internal switch and no annotation.
+  #
+  e2e_test_legacy_static:
+    - <<: *e2e_test_command
+      params:
+        <<: *e2e_test_params
+        env:
+          MDB_CUSTOM_AGENT_URL: ${mdb_custom_agent_url}
+          MDB_ARCHITECTURE_OVERRIDE: "static"
 
   e2e_test_perf:
     # Perf tasks provision and roll many deployments; the 300-deployment task exceeds the

@@ -1775,6 +1775,48 @@ task_groups:
       - e2e_olm_operator_upgrade_with_resources
       - e2e_olm_meko_operator_upgrade_with_resources
 
+  # Legacy static smoke groups.
+  #
+  # The static variants run on static-ga. These groups run one smoke on the legacy static
+  # architecture, so the path a customer gets from the public Helm value
+  # operator.mdbDefaultArchitecture=static stays covered on every static variant.
+  # Every group holds exactly one task, so a variant pays for one extra cluster.
+
+  # Single cluster replica set, on the variants that talk to Cloud Manager.
+  - name: e2e_legacy_static_replica_set_task_group
+    max_hosts: -1
+    <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
+    tasks:
+      - e2e_legacy_static_replica_set
+
+  # Single cluster replica set, on the IBM Power and Z hardware variants.
+  - name: e2e_legacy_static_smoke_ibm_task_group
+    max_hosts: -1
+    <<: [ *setup_group_ibm, *setup_and_teardown_task_cloudqa, *teardown_group ]
+    tasks:
+      - e2e_legacy_static_replica_set
+
+  # Multi cluster replica set.
+  - name: e2e_legacy_static_multi_cluster_replica_set_task_group
+    max_hosts: -1
+    <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
+    tasks:
+      - e2e_legacy_static_multi_cluster_replica_set
+
+  # AppDB of a single cluster Ops Manager.
+  - name: e2e_legacy_static_appdb_task_group
+    max_hosts: -1
+    <<: [ *setup_group, *setup_and_teardown_task, *teardown_group ]
+    tasks:
+      - e2e_legacy_static_appdb
+
+  # AppDB of a multi cluster Ops Manager.
+  - name: e2e_legacy_static_multi_cluster_appdb_task_group
+    max_hosts: -1
+    <<: [ *setup_group_multi_cluster, *setup_and_teardown_task, *teardown_group ]
+    tasks:
+      - e2e_legacy_static_appdb
+
 buildvariants:
   ## OCP version drift check — opens a PR if the cluster version has changed
   ## and kubernetes-versions.json is out of date.
@@ -1865,6 +1907,7 @@ buildvariants:
     tasks:
       - name: e2e_mdb_kind_cloudqa_task_group
       - name: e2e_mdb_container_image_type_task_group
+      - name: e2e_legacy_static_replica_set_task_group
 
   - name: e2e_static_mdb_kind_ubi9_slim_cloudqa
     batchtime: 60
@@ -1876,6 +1919,7 @@ buildvariants:
     tasks:
       - name: e2e_mdb_kind_cloudqa_task_group
       - name: e2e_mdb_container_image_type_task_group
+      - name: e2e_legacy_static_replica_set_task_group
 
   - name: e2e_static_custom_domain_mdb_kind_ubi_cloudqa
     batchtime: 60
@@ -1907,6 +1951,7 @@ buildvariants:
 
     tasks:
       - name: e2e_custom_domain_task_group
+      - name: e2e_legacy_static_replica_set_task_group
 
   - name: e2e_mdb_kind_ubi_cloudqa_large
     batchtime: 60
@@ -1931,6 +1976,7 @@ buildvariants:
       - name: e2e_mdb_kind_search_task_group
       - name: e2e_mdb_kind_search_large_task_group
       - name: e2e_vm_migration_task_group
+      - name: e2e_legacy_static_replica_set_task_group
 
   - name: e2e_mdb_openshift_ubi_cloudqa
     batchtime: 60
@@ -1952,6 +1998,7 @@ buildvariants:
     tasks:
       - name: e2e_mdb_openshift_ubi_cloudqa_task_group
       - name: e2e_mdb_container_image_type_task_group
+      - name: e2e_legacy_static_replica_set_task_group
 
   - name: e2e_static_openshift_mdb_ubi9_slim_cloudqa
     batchtime: 60
@@ -1963,6 +2010,7 @@ buildvariants:
     tasks:
       - name: e2e_mdb_openshift_ubi_cloudqa_task_group
       - name: e2e_mdb_container_image_type_task_group
+      - name: e2e_legacy_static_replica_set_task_group
 
   - name: e2e_mdb_openshift_search_ubi_cloudqa
     batchtime: 60
@@ -2055,6 +2103,7 @@ buildvariants:
       - name: e2e_static_ops_manager_kind_only_task_group
       - name: e2e_static_ops_manager_kind_6_0_only_task_group
       - name: e2e_ops_manager_upgrade_only_task_group
+      - name: e2e_legacy_static_appdb_task_group
       # e2e_operator_upgrade_only_task_group omitted for the same reason as in
       # e2e_om90_kind_ubi above.
 
@@ -2077,6 +2126,7 @@ buildvariants:
     tasks:
       - name: e2e_om_kind_search_task_group
       - name: e2e_om_kind_search_large_task_group
+      - name: e2e_legacy_static_appdb_task_group
 
   - name: e2e_static_om90_kind_ubi9_slim
     display_name: e2e_static_om90_kind_ubi9_slim
@@ -2086,6 +2136,7 @@ buildvariants:
     <<: *base_om9_dependency
     tasks:
       - name: e2e_static_ops_manager_kind_only_task_group
+      - name: e2e_legacy_static_appdb_task_group
 
   - name: e2e_om80_kind_ubi_large
     display_name: e2e_om80_kind_ubi_large
@@ -2150,6 +2201,7 @@ buildvariants:
         variant: init_test_run
     tasks:
       - name: e2e_smoke_ibm_task_group
+      - name: e2e_legacy_static_smoke_ibm_task_group
 
   - name: e2e_static_smoke_ibm_power_ubi9_slim
     display_name: e2e_static_smoke_ibm_power_ubi9_slim
@@ -2173,6 +2225,7 @@ buildvariants:
         variant: init_test_run
     tasks:
       - name: e2e_smoke_ibm_task_group
+      - name: e2e_legacy_static_smoke_ibm_task_group
 
   - name: e2e_smoke_ibm_z
     display_name: e2e_smoke_ibm_z
@@ -2215,6 +2268,7 @@ buildvariants:
         variant: init_test_run
     tasks:
       - name: e2e_smoke_ibm_task_group
+      - name: e2e_legacy_static_smoke_ibm_task_group
 
   - name: e2e_static_smoke_ibm_z_ubi9_slim
     display_name: e2e_static_smoke_ibm_z_ubi9_slim
@@ -2236,6 +2290,7 @@ buildvariants:
         variant: init_test_run
     tasks:
       - name: e2e_smoke_ibm_task_group
+      - name: e2e_legacy_static_smoke_ibm_task_group
 
   - name: e2e_smoke_arm
     display_name: e2e_smoke_arm
@@ -2276,6 +2331,7 @@ buildvariants:
         variant: init_test_run
     tasks:
       - name: e2e_smoke_arm_task_group
+      - name: e2e_legacy_static_replica_set_task_group
 
   - name: e2e_static_smoke_arm_ubi9_slim
     display_name: e2e_static_smoke_arm_ubi9_slim
@@ -2296,6 +2352,7 @@ buildvariants:
         variant: init_test_run
     tasks:
       - name: e2e_smoke_arm_task_group
+      - name: e2e_legacy_static_replica_set_task_group
 
   - name: e2e_multi_cluster_kind
     batchtime: 60
@@ -2318,6 +2375,7 @@ buildvariants:
     tasks:
       - name: e2e_multi_cluster_kind_task_group
       - name: e2e_multi_cluster_kind_meko_upgrade_task_group
+      - name: e2e_legacy_static_multi_cluster_replica_set_task_group
 
   - name: e2e_static_multi_cluster_kind_ubi9_slim
     batchtime: 60
@@ -2328,6 +2386,7 @@ buildvariants:
     <<: *base_om8_dependency
     tasks:
       - name: e2e_multi_cluster_kind_task_group
+      - name: e2e_legacy_static_multi_cluster_replica_set_task_group
 
   - name: e2e_multi_cluster_2_clusters
     batchtime: 60
@@ -2348,6 +2407,7 @@ buildvariants:
     <<: *base_om7_dependency
     tasks:
       - name: e2e_multi_cluster_2_clusters_task_group
+      - name: e2e_legacy_static_multi_cluster_replica_set_task_group
 
   - name: e2e_static_multi_cluster_2_clusters_ubi9_slim
     batchtime: 60
@@ -2358,6 +2418,7 @@ buildvariants:
     <<: *base_om7_dependency
     tasks:
       - name: e2e_multi_cluster_2_clusters_task_group
+      - name: e2e_legacy_static_multi_cluster_replica_set_task_group
 
   # The multi-cluster OM variants below run against the 9.0 release candidate.
   - name: e2e_multi_cluster_om_appdb
@@ -2378,6 +2439,7 @@ buildvariants:
     tasks:
       - name: e2e_static_multi_cluster_om_appdb_task_group
       - name: e2e_static_multi_cluster_om_appdb_ops_manager_upgrade_task_group
+      - name: e2e_legacy_static_multi_cluster_appdb_task_group
 
   # The multi-cluster AppDB operator upgrade/downgrade test cannot run against
   # OM 8.x/9.x (it starts from the released v1.27 operator whose baked
@@ -2400,6 +2462,7 @@ buildvariants:
     <<: *base_om9_dependency
     tasks:
       - name: e2e_static_multi_cluster_om_appdb_task_group
+      - name: e2e_legacy_static_multi_cluster_appdb_task_group
 
   - name: e2e_multi_cluster_om80_search
     display_name: e2e_multi_cluster_om80_search
@@ -2440,6 +2503,7 @@ buildvariants:
     <<: *base_om7_dependency
     tasks:
       - name: e2e_static_operator_task_group
+      - name: e2e_legacy_static_replica_set_task_group
 
   - name: e2e_operator_no_webhook_roles_cloudqa
     batchtime: 60

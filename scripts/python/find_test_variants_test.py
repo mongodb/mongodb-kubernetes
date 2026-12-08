@@ -36,6 +36,46 @@ def test_find_task_variants():
     assert sorted(result) == []
 
 
+def test_find_legacy_static_task_variants():
+    """The legacy static smoke must run on every static variant and on no other variant."""
+    project_dir = os.environ.get("PROJECT_DIR", ".")
+    evergreen_file = os.path.join(project_dir, ".evergreen.yml")
+
+    result = find_task_variants(evergreen_file, "e2e_legacy_static_replica_set")
+    assert sorted(result) == [
+        "e2e_static_custom_domain_mdb_kind_ubi_cloudqa",
+        "e2e_static_mdb_kind_ubi9_slim_cloudqa",
+        "e2e_static_mdb_kind_ubi_cloudqa",
+        "e2e_static_mdb_kind_ubi_cloudqa_large",
+        "e2e_static_openshift_mdb_ubi9_slim_cloudqa",
+        "e2e_static_openshift_mdb_ubi_cloudqa",
+        "e2e_static_operator_kind_ubi_cloudqa",
+        "e2e_static_smoke_arm",
+        "e2e_static_smoke_arm_ubi9_slim",
+        "e2e_static_smoke_ibm_power",
+        "e2e_static_smoke_ibm_power_ubi9_slim",
+        "e2e_static_smoke_ibm_z",
+        "e2e_static_smoke_ibm_z_ubi9_slim",
+    ]
+
+    result = find_task_variants(evergreen_file, "e2e_legacy_static_multi_cluster_replica_set")
+    assert sorted(result) == [
+        "e2e_static_multi_cluster_2_clusters",
+        "e2e_static_multi_cluster_2_clusters_ubi9_slim",
+        "e2e_static_multi_cluster_kind",
+        "e2e_static_multi_cluster_kind_ubi9_slim",
+    ]
+
+    result = find_task_variants(evergreen_file, "e2e_legacy_static_appdb")
+    assert sorted(result) == [
+        "e2e_static_multi_cluster_om_appdb",
+        "e2e_static_multi_cluster_om_appdb_ubi9_slim",
+        "e2e_static_om90_kind_ubi",
+        "e2e_static_om90_kind_ubi9_slim",
+        "e2e_static_om90_kind_ubi_large",
+    ]
+
+
 def test_main_output(monkeypatch):
     project_dir = os.environ.get("PROJECT_DIR", ".")
     evergreen_file = os.path.join(project_dir, ".evergreen.yml")

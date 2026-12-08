@@ -234,6 +234,24 @@ tasks:
     commands:
       - func: "e2e_test"
 
+  # The legacy static smoke runs the same e2e flow with the legacy static architecture.
+  # The operator default becomes "static" and the internal static-ga switch stays off,
+  # so the operator installs the legacy static pods.
+  - name: e2e_legacy_static_replica_set
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test_legacy_static"
+
+  - name: e2e_legacy_static_multi_cluster_replica_set
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test_legacy_static"
+
+  - name: e2e_legacy_static_appdb
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test_legacy_static"
+
   - name: e2e_replica_set_container_image_type
     tags: [ "patch-run" ]
     commands:

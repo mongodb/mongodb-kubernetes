@@ -2,6 +2,17 @@
 
 set -Eeou pipefail
 
+# apply_architecture_override lets a task select another architecture than the variant
+# context sets. The context is sourced before this runs, so the override wins.
+# Both the operator installation and the test container read MDB_DEFAULT_ARCHITECTURE,
+# so one variable moves both.
+apply_architecture_override() {
+  if [[ -n "${MDB_ARCHITECTURE_OVERRIDE:-}" ]]; then
+    export MDB_DEFAULT_ARCHITECTURE="${MDB_ARCHITECTURE_OVERRIDE}"
+    echo "Architecture override: MDB_DEFAULT_ARCHITECTURE=${MDB_DEFAULT_ARCHITECTURE}"
+  fi
+}
+
 get_operator_helm_values() {
   # shellcheck disable=SC2153
   local database_registry=${DATABASE_REGISTRY}
