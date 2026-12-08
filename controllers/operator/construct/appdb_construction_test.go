@@ -1,6 +1,7 @@
 package construct
 
 import (
+	"path"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct/scalers"
+	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	"github.com/mongodb/mongodb-kubernetes/pkg/handler"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
@@ -111,6 +113,7 @@ func TestAppDbStatefulSet_SingleAgentContainer(t *testing.T) {
 
 	sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
 	require.NoError(t, err)
+	assert.Nil(t, sts.Spec.Template.Spec.TerminationGracePeriodSeconds, "static-ga only until the full unification")
 
 	containerNames := make([]string, 0)
 	for _, c := range sts.Spec.Template.Spec.Containers {
@@ -523,17 +526,103 @@ func TestCustomAgentURL(t *testing.T) {
 	})
 }
 
+func TestAppDbStatefulSet_StaticGAWiresLocalAutomationConfig(t *testing.T) {
+	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
+
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	opts := AppDBStatefulSetOptions{
+		InitAppDBImage:    "init-database:1.0.0",
+		MongodbImage:      "mongodb-enterprise-server:8.0.0",
+		AgentImage:        "example.com/mongodb-agent:release",
+		MongodbProxyImage: "mongodb-proxy:1.0.0",
+		ImagePullPolicy:   corev1.PullIfNotPresent,
+		CustomAgentURL:    "https://example.com/agent.tar.gz",
+	}
+	sts, err := AppDbStatefulSet(*om, nil, opts,
+		scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+		appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
+	require.NoError(t, err)
+
+	podSpec := sts.Spec.Template.Spec
+	assert.Nil(t, podSpec.ShareProcessNamespace)
+	assert.Empty(t, podSpec.InitContainers)
+
+	agent := findContainerByName(t, podSpec.Containers, util.AgentContainerName)
+	agentCommand := agent.Command[len(agent.Command)-1]
+	assert.Contains(t, agentCommand, "-cluster=/var/lib/automation/config/cluster-config.json")
+	assert.False(t, containerMountsVolume(agent.VolumeMounts, "agent-scripts"))
+
+	database := findContainerByName(t, podSpec.Containers, util.MongodbContainerName)
+	assert.Equal(t, []string{mongodbProxyBinaryPath}, database.Command)
+	assert.Nil(t, findVolumeByName(podSpec.Volumes, "agent-scripts"))
+	assert.True(t, containerMountsVolume(agent.VolumeMounts, "automation-config"))
+}
+
+func TestAppDbStatefulSet_StaticGARequiresProxyImage(t *testing.T) {
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	_, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{},
+		scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+		appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
+	require.ErrorContains(t, err, util.MongodbProxyImageEnv)
+}
+
+func TestAppDbStatefulSet_ValidatesStaticGAPodOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		x509    bool
+		wantErr bool
+	}{
+		{name: "different users with keyfile", wantErr: true},
+		{name: "different users with X.509", x509: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			template := podTemplateWithUsers(nil, new(int64(2001)), new(int64(2002)))
+			template.Spec.Containers[1].Name = util.MongodbContainerName
+			om := omv1.NewOpsManagerBuilderDefault().Build()
+			om.Spec.AppDB.PodSpec = mdbv1.NewMongoDbPodSpec()
+			om.Spec.AppDB.PodSpec.PodTemplateWrapper.PodTemplate = template
+			if tc.x509 {
+				om.Spec.AppDB.Security = &mdbv1.Security{Authentication: &mdbv1.Authentication{InternalCluster: util.X509}}
+			}
+			_, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{MongodbProxyImage: testProxyImage},
+				scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+				appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
+			if tc.wantErr {
+				require.ErrorContains(t, err, "same user")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestAppDbStatefulSet_LegacyStaticPreservesSharedProcessNamespace(t *testing.T) {
+	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
+
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	sts, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{},
+		scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+		appsv1.OnDeleteStatefulSetStrategyType, architectures.Static, zap.S())
+	require.NoError(t, err)
+
+	require.NotNil(t, sts.Spec.Template.Spec.ShareProcessNamespace)
+	assert.True(t, *sts.Spec.Template.Spec.ShareProcessNamespace)
+	assert.Nil(t, sts.Spec.Template.Spec.TerminationGracePeriodSeconds, "static-ga only until the full unification")
+	assert.Equal(t, -1, getContainerIndexByName(sts.Spec.Template.Spec.Containers, util.AgentContainerUtilitiesName))
+	assert.NotNil(t, findVolumeByName(sts.Spec.Template.Spec.Volumes, initDatabaseVolumeName))
+	agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
+	assert.Contains(t, agent.Command[len(agent.Command)-1], "-skipMongoStart")
+}
+
 func TestAppDbStatefulSet_ImagePullPolicy(t *testing.T) {
 	// mongod and the single non-static init container have no explicit policy
 	unmanaged := map[string]bool{util.MongodbContainerName: true, InitAppDbContainerName: true}
 
 	for _, arch := range []architectures.DefaultArchitecture{architectures.NonStatic, architectures.Static} {
 		t.Run(string(arch), func(t *testing.T) {
-			t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
-
 			om := omv1.NewOpsManagerBuilderDefault().Build()
 			sts, err := AppDbStatefulSet(*om, &env.PodEnvVars{ProjectID: "abcd"},
-				AppDBStatefulSetOptions{},
+				AppDBStatefulSetOptions{ImagePullPolicy: corev1.PullIfNotPresent},
 				scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
 				appsv1.OnDeleteStatefulSetStrategyType, arch, zap.S())
 			require.NoError(t, err)
@@ -557,7 +646,7 @@ func TestAutomationAgentCommandStaticVsNonStatic(t *testing.T) {
 	maxLogFileDurationHours := 24
 
 	t.Run("non-static includes download snippet", func(t *testing.T) {
-		cmd := AutomationAgentCommand(false, logLevel, logFile, maxLogFileDurationHours)
+		cmd := AutomationAgentCommand(architectures.NonStatic, logLevel, logFile, maxLogFileDurationHours)
 		assert.Equal(t, "/bin/bash", cmd[0])
 		assert.Equal(t, "-c", cmd[1])
 		assert.Contains(t, cmd[2], "MDB_CUSTOM_AGENT_URL")
@@ -567,7 +656,7 @@ func TestAutomationAgentCommandStaticVsNonStatic(t *testing.T) {
 	})
 
 	t.Run("static excludes download snippet", func(t *testing.T) {
-		cmd := AutomationAgentCommand(true, logLevel, logFile, maxLogFileDurationHours)
+		cmd := AutomationAgentCommand(architectures.Static, logLevel, logFile, maxLogFileDurationHours)
 		assert.Equal(t, "/bin/bash", cmd[0])
 		assert.Equal(t, "-c", cmd[1])
 		assert.NotContains(t, cmd[2], "MDB_CUSTOM_AGENT_URL")
@@ -575,6 +664,17 @@ func TestAutomationAgentCommandStaticVsNonStatic(t *testing.T) {
 		assert.Contains(t, cmd[2], "${agent_binary:-agent/mongodb-agent}")
 		assert.NotContains(t, cmd[2], "setup-agent-files.sh")
 		assert.True(t, strings.HasPrefix(cmd[2], initDatabaseImageVolumeCheck(staticDatabaseReadinessProbeCmd)), "static must fail early when the image volume is empty")
+	})
+
+	t.Run("proxy static uses local Agent config", func(t *testing.T) {
+		cmd := AutomationAgentCommand(architectures.StaticGA, logLevel, logFile, maxLogFileDurationHours)
+		assert.Contains(t, cmd[2], "-cluster="+appdbClusterFilePath)
+		assert.Contains(t, cmd[2], "-operatorMode")
+		assert.Contains(t, cmd[2], "-mongodProxyAddress="+MongodbProxyAddress)
+		assert.Contains(t, cmd[2], "-mongodbToolsPath="+agentToolsPath)
+		assert.NotContains(t, cmd[2], "-binariesFixedPath=")
+		assert.NotContains(t, cmd[2], "-skipMongoStart")
+		assert.NotContains(t, cmd[2], "-mmsBaseUrl")
 	})
 }
 
@@ -598,6 +698,9 @@ func TestAppDbStatefulSet_StaticMountsInitDatabaseImage(t *testing.T) {
 	require.NotNil(t, agent)
 	assert.Contains(t, agent.VolumeMounts, initDatabaseImageVolumeMount())
 	assert.Equal(t, []string{staticDatabaseReadinessProbeCmd}, agent.ReadinessProbe.Exec.Command)
+	// Legacy static still mounts /opt/scripts, so the volume it mounts must be in the pod.
+	assert.True(t, containerMountsVolume(agent.VolumeMounts, "agent-scripts"))
+	assert.NotNil(t, findVolumeByName(spec.Volumes, "agent-scripts"))
 }
 
 func TestAppDbStatefulSet_StaticIgnoresHolderContainerInPodTemplate(t *testing.T) {
@@ -687,4 +790,51 @@ func TestAppDbStatefulSet_LabelsNotPropagatedToVolumeClaimTemplates(t *testing.T
 		sts := buildStatefulSet(t, om)
 		assertNoClaimLabels(t, sts, 3)
 	})
+}
+
+func TestAppDbStatefulSet_ProxyTailsTheMongodLogFile(t *testing.T) {
+	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	opts := AppDBStatefulSetOptions{
+		InitAppDBImage:    "init-database:1.0.0",
+		MongodbImage:      "mongodb-enterprise-server:8.0.0",
+		AgentImage:        "example.com/mongodb-agent:release",
+		MongodbProxyImage: "mongodb-proxy:1.0.0",
+		ImagePullPolicy:   corev1.PullIfNotPresent,
+	}
+
+	logFile := func(t *testing.T) (corev1.EnvVar, bool) {
+		t.Helper()
+		sts, err := AppDbStatefulSet(*om, nil, opts,
+			scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+			appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
+		require.NoError(t, err)
+		database := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.MongodbContainerName)
+		for _, variable := range database.Env {
+			if variable.Name == LogFileMongoDBEnv {
+				return variable, true
+			}
+		}
+		return corev1.EnvVar{}, false
+	}
+
+	variable, found := logFile(t)
+	require.True(t, found)
+	assert.Equal(t, path.Join(util.PvcMountPathLogs, "mongodb.log"), variable.Value, "the mongod default log file")
+
+	om.Spec.AppDB.AutomationAgent.SystemLog = &automationconfig.SystemLog{Destination: automationconfig.File, Path: "/deprecated/mongod.log"}
+	variable, found = logFile(t)
+	require.True(t, found)
+	assert.Equal(t, "/deprecated/mongod.log", variable.Value)
+
+	// The mongod systemLog takes precedence over the deprecated one.
+	om.Spec.AppDB.AutomationAgent.Mongod.SystemLog = &automationconfig.SystemLog{Destination: automationconfig.File, Path: "/mongod/system.log"}
+	variable, found = logFile(t)
+	require.True(t, found)
+	assert.Equal(t, "/mongod/system.log", variable.Value)
+
+	// mongod writes no file, so there is nothing to tail.
+	om.Spec.AppDB.AutomationAgent.Mongod.SystemLog = &automationconfig.SystemLog{Destination: automationconfig.Syslog}
+	_, found = logFile(t)
+	assert.False(t, found)
 }

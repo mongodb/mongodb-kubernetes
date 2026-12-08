@@ -62,6 +62,65 @@ func credentialSecret(namespace, name, key, value string) *corev1.Secret {
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Data: map[string][]byte{key: []byte(value)}}
 }
 
+func TestDatabaseInKubernetesValidatesStaticGABeforeWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		x509         bool
+		proxyImage   string
+		wantErrorMsg string
+	}{
+		{
+			name:         "mismatched users",
+			proxyImage:   "example.com/mongodb-proxy:release",
+			wantErrorMsg: "static-ga requires the mongodb-agent and mongodb-enterprise-database containers to run as the same user, because the keyfile is mode 0600 and mongod reads it; they are set to 2000 and 2001. Set the same securityContext.runAsUser on both containers, or remove the per-container override",
+		},
+		{
+			name:         "missing proxy image with X.509",
+			x509:         true,
+			wantErrorMsg: "static-ga requires MDB_MONGODB_PROXY_IMAGE to contain the mongodb-proxy image reference",
+		},
+		{
+			name:       "mismatched users with X.509",
+			x509:       true,
+			proxyImage: "example.com/mongodb-proxy:release",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			fakeClient, _ := mock.NewDefaultFakeClient()
+			mdb := mdbv1.NewReplicaSetBuilder().SetAgentConfig(mdbv1.AgentConfig{
+				StartupParameters: mdbv1.StartupParameters{"mmsApiKey": "customer-api-key"},
+			}).Build()
+			mdb.Annotations = map[string]string{architectures.ArchitectureAnnotation: string(architectures.StaticGA)}
+			if tc.x509 {
+				mdb.Spec.Security = &mdbv1.Security{Authentication: &mdbv1.Authentication{InternalCluster: util.X509}}
+			}
+			opts := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), construct.WithDefaultArchitecture(architectures.Static))(*mdb)
+			opts.MongodbProxyImage = tc.proxyImage
+			opts.StatefulSetSpecOverride = &appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: util.DatabaseContainerName, SecurityContext: &corev1.SecurityContext{RunAsUser: new(int64(2001))}}},
+			}}}
+			sts := construct.DatabaseStatefulSetFromOptions(*mdb, opts, zap.S())
+
+			_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, opts, zap.S())
+			_, cmErr := fakeClient.GetConfigMap(ctx, kube.ObjectKey(sts.Namespace, construct.AgentSettingsConfigMapName(sts)))
+			_, secretErr := fakeClient.GetSecret(ctx, kube.ObjectKey(sts.Namespace, construct.AgentAPIKeyOverrideSecretName(sts.Name)))
+			_, stsErr := fakeClient.GetStatefulSet(ctx, kube.ObjectKey(sts.Namespace, sts.Name))
+			if tc.wantErrorMsg != "" {
+				require.EqualError(t, err, tc.wantErrorMsg)
+				assert.True(t, errors.IsNotFound(cmErr), "agent settings ConfigMap: %v", cmErr)
+				assert.True(t, errors.IsNotFound(secretErr), "agent key Secret: %v", secretErr)
+				assert.True(t, errors.IsNotFound(stsErr), "StatefulSet: %v", stsErr)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, cmErr)
+			require.NoError(t, secretErr)
+			require.NoError(t, stsErr)
+		})
+	}
+}
+
 func TestDatabaseAgentSettingsDelivery(t *testing.T) {
 	for _, architecture := range []architectures.DefaultArchitecture{architectures.Static, architectures.NonStatic} {
 		t.Run(string(architecture), func(t *testing.T) {
@@ -518,7 +577,7 @@ func TestReconcileDatabaseAgentSettingsMultiCluster(t *testing.T) {
 		Data:       map[string][]byte{util.OmAgentApiKey: []byte("member-cluster-key")},
 	}))
 
-	require.NoError(t, ReconcileDatabaseAgentSettings(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, sts, options(*mdb)))
+	require.NoError(t, PrepareDatabase(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, sts, options(*mdb), mdb.GetAnnotations(), mdb.GetSecurity()))
 
 	agent := construct.AgentContainer(sts)
 	require.NotNil(t, agent)

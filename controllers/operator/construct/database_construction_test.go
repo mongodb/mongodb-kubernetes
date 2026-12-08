@@ -141,7 +141,7 @@ func TestDatabaseStatefulSetManagedCertificateTargetTLSMounts(t *testing.T) {
 }
 
 func Test_buildDatabaseInitContainer(t *testing.T) {
-	modification := buildDatabaseInitContainer("quay.io/mongodb/mongodb-kubernetes-init-database:latest")
+	modification := buildDatabaseInitContainer("quay.io/mongodb/mongodb-kubernetes-init-database:latest", []corev1.VolumeMount{databaseScriptsVolumeMount(false)})
 	container := &corev1.Container{}
 	modification(container)
 	expectedVolumeMounts := []corev1.VolumeMount{{
@@ -200,46 +200,37 @@ func createMongosSpec(sc *mdbv1.MongoDB) *mdbv1.ShardedClusterComponentSpec {
 	return shardSpec
 }
 
-func TestStatefulsetCreationPanicsIfEnvVariablesAreNotSet(t *testing.T) {
-	t.Run("Empty Image Pull Policy", func(t *testing.T) {
-		t.Setenv(util.ImagePullPolicyEnv, "")
-		sc := mdbv1.NewClusterBuilder().Build()
-
-		kubeClient, _ := mock.NewDefaultFakeClient(sc)
-		shardSpec, memberCluster := createShardSpecAndDefaultCluster(kubeClient, sc)
-		configServerSpec := createConfigSrvSpec(sc)
-		mongosSpec := createMongosSpec(sc)
-
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ShardOptions(0, shardSpec, memberCluster.Name), zap.S())
+// The pull policy reaches the containers through the options. The operator environment no longer
+// decides it, so an empty IMAGE_PULL_POLICY does not change the rendered StatefulSet.
+func TestStatefulSetUsesThePullPolicyFromTheOptions(t *testing.T) {
+	for _, architecture := range []architectures.DefaultArchitecture{architectures.NonStatic, architectures.Static} {
+		t.Run(string(architecture), func(t *testing.T) {
+			t.Setenv(util.ImagePullPolicyEnv, "")
+			rs := mdbv1.NewReplicaSetBuilder().Build()
+			sts := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions(),
+				WithDefaultArchitecture(architecture),
+				func(o *DatabaseStatefulSetOptions) { o.ImagePullPolicy = corev1.PullNever },
+			), zap.S())
+			// The static architecture runs the Agent in its own container, the non-static one runs it
+			// in the database container. Exactly one container carries the pull policy in both.
+			withPolicy := 0
+			for _, c := range sts.Spec.Template.Spec.Containers {
+				if c.ImagePullPolicy == corev1.PullNever {
+					withPolicy++
+				}
+			}
+			assert.Equal(t, 1, withPolicy, "the container that carries the pull policy must use the option value")
 		})
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ConfigServerOptions(configServerSpec, memberCluster.Name), zap.S())
-		})
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, MongosOptions(mongosSpec, memberCluster.Name), zap.S())
-		})
-	})
+	}
 }
 
-func TestStatefulsetCreationPanicsIfEnvVariablesAreNotSetStatic(t *testing.T) {
-	t.Run("Empty Image Pull Policy", func(t *testing.T) {
-		t.Setenv(util.ImagePullPolicyEnv, "")
-		sc := mdbv1.NewClusterBuilder().Build()
-		kubeClient, _ := mock.NewDefaultFakeClient(sc)
-		shardSpec, memberCluster := createShardSpecAndDefaultCluster(kubeClient, sc)
-		configServerSpec := createConfigSrvSpec(sc)
-		mongosSpec := createMongosSpec(sc)
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ShardOptions(0, shardSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
-		})
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, ConfigServerOptions(configServerSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
-		})
-		assert.Panics(t, func() {
-			DatabaseStatefulSet(*sc, MongosOptions(mongosSpec, memberCluster.Name, WithDefaultArchitecture(architectures.Static)), zap.S())
-		})
-	})
+func TestStatefulSetIgnoresThePullPolicyFromTheEnvironment(t *testing.T) {
+	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullAlways))
+	rs := mdbv1.NewReplicaSetBuilder().Build()
+	sts := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	for _, c := range sts.Spec.Template.Spec.Containers {
+		assert.NotEqual(t, corev1.PullAlways, c.ImagePullPolicy, "container %s", c.Name)
+	}
 }
 
 func TestStatefulsetCreationSuccessful(t *testing.T) {
@@ -312,6 +303,13 @@ func TestDatabaseAgentSettings(t *testing.T) {
 			variables: map[string]string{"MDB_STATIC_CONTAINERS_ARCHITECTURE": "true", DownloadBaseEnv: "/custom/download"},
 			want:      mdbv1.StartupParameters{"operatorMode": "true", "binariesFixedPath": "/custom/download/mongod/bin"},
 			absent:    []string{"useLocalMongoDbTools"},
+		},
+		{
+			name:       "static-ga uses agent image tools",
+			variables:  map[string]string{StaticContainersArchitectureEnv: "static-ga"},
+			parameters: mdbv1.StartupParameters{"mongodbToolsPath": "/other/tools"},
+			want:       mdbv1.StartupParameters{"operatorMode": "true", "mongodbToolsPath": "/tools", "mongodProxyAddress": MongodbProxyAddress},
+			absent:     []string{"binariesFixedPath", "useLocalMongoDbTools"},
 		},
 		{
 			name:       "customer settings win including unknown keys",
@@ -1002,14 +1000,24 @@ func TestStandaloneOptionsWithoutExternalAccess(t *testing.T) {
 	assert.Nil(t, opts.ExternalAccessConfiguration)
 }
 
-func TestStaticAgentContainerRunsLauncherFromInitImage(t *testing.T) {
-	mdb := mdbv1.NewReplicaSetBuilder().Build()
-	sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.Static)), zap.S())
-
-	agent := AgentContainer(sts)
-	require.NotNil(t, agent)
-	assert.Equal(t, staticAgentLauncherCommand, agent.Command)
-	assert.Empty(t, agent.Args)
+func TestStaticAgentLauncherLinksLibOnlyForLegacyStatic(t *testing.T) {
+	for _, arch := range []architectures.DefaultArchitecture{architectures.Static, architectures.StaticGA} {
+		t.Run(string(arch), func(t *testing.T) {
+			sts := proxyTestStatefulSet(nil, arch)
+			agent := AgentContainer(sts)
+			require.NotNil(t, agent)
+			require.Len(t, agent.Command, 3)
+			assert.Equal(t, []string{"/bin/bash", "-c"}, agent.Command[:2])
+			assert.Empty(t, agent.Args)
+			link := "ln -sf /mnt/init-database/scripts/agent-launcher-lib.sh /opt/scripts/agent-launcher-lib.sh && "
+			assert.Contains(t, agent.Command[2], "exec /mnt/init-database/scripts/agent-launcher.sh")
+			if arch == architectures.Static {
+				assert.Contains(t, agent.Command[2], link+"exec ")
+			} else {
+				assert.NotContains(t, agent.Command[2], "ln -sf ")
+			}
+		})
+	}
 }
 
 func TestDatabaseLauncherSettingsPath(t *testing.T) {

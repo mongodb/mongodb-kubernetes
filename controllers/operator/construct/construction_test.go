@@ -42,6 +42,12 @@ func TestBuildStatefulSet_PersistentFlagStatic(t *testing.T) {
 	assert.Len(t, set.Spec.Template.Spec.Containers[1].VolumeMounts, 7)
 }
 
+// legacyStaticAgentLauncherCommand is the command the operator renders into the agent container of
+// a legacy static pod. It is spelled out here instead of taken from staticAgentLauncherCommand, so
+// the test pins the command a customer pod runs. A change to the production helper that drops the
+// legacy library link, or changes the volume check, fails this test.
+const legacyStaticAgentLauncherCommand = `[ -f /mnt/init-database/scripts/agent-launcher.sh ] || { echo "ERROR: /mnt/init-database is empty. The static architecture needs a Kubernetes cluster with image volume support." >&2; exit 1; }; ln -sf /mnt/init-database/scripts/agent-launcher-lib.sh /opt/scripts/agent-launcher-lib.sh && exec /mnt/init-database/scripts/agent-launcher.sh`
+
 func TestBuildStatefulSet_StaticMountsInitDatabaseImage(t *testing.T) {
 	mdb := mdbv1.NewReplicaSetBuilder().Build()
 	set := DatabaseStatefulSet(*mdb, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.Static), func(o *DatabaseStatefulSetOptions) { o.InitDatabaseImage = "init-database:1.0" }), zap.S())
@@ -62,8 +68,7 @@ func TestBuildStatefulSet_StaticMountsInitDatabaseImage(t *testing.T) {
 	agent := spec.Containers[0]
 	assert.Equal(t, util.AgentContainerName, agent.Name)
 	assert.Contains(t, agent.VolumeMounts, initDatabaseImageVolumeMount())
-	assert.Equal(t, staticAgentLauncherCommand, agent.Command)
-	assert.Contains(t, agent.Command[2], "exec "+staticAgentLauncherPath)
+	assert.Equal(t, []string{"/bin/bash", "-c", legacyStaticAgentLauncherCommand}, agent.Command)
 	assert.Equal(t, []string{staticDatabaseLivenessProbeCmd}, agent.LivenessProbe.Exec.Command)
 	assert.Equal(t, []string{staticDatabaseReadinessProbeCmd}, agent.ReadinessProbe.Exec.Command)
 	assert.Equal(t, []string{staticDatabaseLivenessProbeCmd}, agent.StartupProbe.Exec.Command)

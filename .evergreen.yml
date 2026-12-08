@@ -61,6 +61,8 @@ variables:
         variant: init_test_run
       - name: build_test_image
         variant: init_test_run
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: publish_helm_chart
         variant: init_test_run
 
@@ -158,6 +160,8 @@ variables:
       - name: build_version_upgrade_hook_image
         variant: init_test_run
       - name: build_test_image
+        variant: init_test_run
+      - name: build_mongodb_proxy_image
         variant: init_test_run
       - name: build_init_om_images_ubi
         variant: init_test_run
@@ -1291,6 +1295,8 @@ task_groups:
       - e2e_operator_upgrade_search
       - e2e_sharded_cluster_operator_upgrade_v1_27_to_mck
       - e2e_operator_proxy
+      - e2e_replica_set_mongodb_proxy
+      - e2e_om_appdb_mongodb_proxy
       - e2e_operator_partial_crd
       - e2e_operator_clusterwide
       - e2e_operator_multi_namespaces
@@ -1897,32 +1903,20 @@ buildvariants:
       - name: e2e_vm_migration_task_group
 
   - name: e2e_mdb_openshift_ubi_cloudqa
+    batchtime: 60
     display_name: e2e_mdb_openshift_ubi_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite" ]
-    depends_on:
-      - name: build_operator_ubi
-        variant: init_test_run
-      - name: build_init_database_image_ubi
-        variant: init_test_run
-      - name: build_database_image_ubi
-        variant: init_test_run
-      - name: build_test_image
-        variant: init_test_run
+    <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-small
     tasks:
       - name: e2e_mdb_openshift_ubi_cloudqa_task_group
 
   - name: e2e_static_openshift_mdb_ubi_cloudqa
+    batchtime: 60
     display_name: e2e_static_openshift_mdb_ubi_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite" ]
-    depends_on:
-      - name: build_operator_ubi
-        variant: init_test_run
-      - name: build_test_image
-        variant: init_test_run
-      - name: build_init_database_image_ubi
-        variant: init_test_run
+    <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-small
     tasks:
@@ -1933,13 +1927,7 @@ buildvariants:
     batchtime: 60
     display_name: e2e_static_openshift_mdb_ubi9_slim_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite", "cloudqa", "static" ]
-    depends_on:
-      - name: build_operator_ubi
-        variant: init_test_run
-      - name: build_test_image
-        variant: init_test_run
-      - name: build_init_database_image_ubi
-        variant: init_test_run
+    <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-small
     tasks:
@@ -1947,6 +1935,7 @@ buildvariants:
       - name: e2e_mdb_container_image_type_task_group
 
   - name: e2e_mdb_openshift_search_ubi_cloudqa
+    batchtime: 60
     display_name: e2e_mdb_openshift_search_ubi_cloudqa
     tags: [ "staging", "e2e_openshift_test_suite" ]
     run_on:
@@ -2472,7 +2461,7 @@ buildvariants:
     tags: [ "staging", "cloudqa", "e2e_test_suite", "static", "static_light" ]
     run_on:
       - ubuntu2404-large
-    <<: *base_no_om_image_dependency
+    <<: *base_om7_dependency
     tasks:
       - name: e2e_static_operator_task_group
 
@@ -2638,6 +2627,8 @@ buildvariants:
   - name: init_tests_with_olm
     display_name: init_tests_with_olm
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
