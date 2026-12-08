@@ -400,6 +400,23 @@ func (r *OpsManagerReconcilerHelper) migrateToNewDeploymentState(ctx context.Con
 	return nil
 }
 
+// unregisteredMemberClustersWarnings returns the warnings for the Ops Manager and the AppDB clusterSpecList
+// entries that are not registered with the operator. An empty warning means there is nothing to report.
+func unregisteredMemberClustersWarnings(opsManager *omv1.MongoDBOpsManager, memberClusterEntries map[string]multicluster.Entry) (omWarning, appDBWarning mdbstatus.Warning) {
+	if opsManager.Spec.IsMultiCluster() {
+		names := make([]string, 0, len(opsManager.Spec.ClusterSpecList))
+		for _, item := range opsManager.Spec.ClusterSpecList {
+			names = append(names, item.ClusterName)
+		}
+		omWarning, _ = unregisteredMemberClustersWarning([]clusterSpecListRef{{"spec.clusterSpecList", names}}, memberClusterEntries)
+	}
+	if opsManager.Spec.AppDB != nil && opsManager.Spec.AppDB.IsMultiCluster() && opsManager.IsInternalAppDB() {
+		refs := []clusterSpecListRef{{"spec.applicationDatabase.clusterSpecList", clusterNamesOf(opsManager.Spec.AppDB.ClusterSpecList)}}
+		appDBWarning, _ = unregisteredMemberClustersWarning(refs, memberClusterEntries)
+	}
+	return omWarning, appDBWarning
+}
+
 // +kubebuilder:rbac:groups=mongodb.com,resources={opsmanagers,opsmanagers/status,opsmanagers/finalizers},verbs=*,namespace=placeholder
 
 // Reconcile performs the reconciliation logic for AppDB, Ops Manager and Backup
@@ -455,6 +472,16 @@ func (r *OpsManagerReconciler) Reconcile(ctx context.Context, request reconcile.
 	// Snapshot the member-cluster registry once: this whole reconcile works on a single
 	// membership view.
 	memberClusterEntries := r.memberClustersProvider.Entries()
+
+	omWarning, appDBWarning := unregisteredMemberClustersWarnings(opsManager, memberClusterEntries)
+	if omWarning != "" {
+		log.Warn(omWarning)
+		opsManager.AddOpsManagerWarningIfNotExists(omWarning)
+	}
+	if appDBWarning != "" {
+		log.Warn(appDBWarning)
+		opsManager.AddAppDBWarningIfNotExists(appDBWarning)
+	}
 
 	r.configureWatchersForDynamicResources(ctx, opsManager, log)
 
