@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1134,7 +1135,10 @@ func TestReconcile_RegistersSearchStateConfigMapWatch(t *testing.T) {
 			},
 			Clusters: []searchv1.ClusterSpec{{
 				LoadBalancer: &searchv1.LoadBalancerConfig{
-					Managed: &searchv1.ManagedLBConfig{ExternalHostname: "lb.example.com"},
+					Managed: &searchv1.ManagedLBConfig{
+						ExternalHostname: "lb.example.com",
+						CircuitBreaker:   &searchv1.EnvoyCircuitBreaker{MaxConnections: new(uint32(100))},
+					},
 				},
 			}},
 		},
@@ -1145,6 +1149,9 @@ func TestReconcile_RegistersSearchStateConfigMapWatch(t *testing.T) {
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
 	require.NoError(t, err)
+	cm := &corev1.ConfigMap{}
+	require.NoError(t, central.Get(ctx, types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(0), Namespace: "ns"}, cm))
+	assertCDSMaxConnections(t, cm, 100)
 	assert.Equal(t, map[watch.Object][]types.NamespacedName{
 		{ResourceType: watch.ConfigMap, Resource: types.NamespacedName{Name: searchcontroller.SearchStateCMName(search), Namespace: search.Namespace}}: {search.NamespacedName()},
 		{ResourceType: watch.Secret, Resource: search.LoadBalancerServerCert(0)}:                                                                       {search.NamespacedName()},
@@ -1398,13 +1405,19 @@ func TestReconcile_UsesPinnedIndices(t *testing.T) {
 				{
 					Name: "cluster-a", Index: new(int32(5)),
 					LoadBalancer: &searchv1.LoadBalancerConfig{
-						Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-cluster-a.example.com", Replicas: new(int32(2))},
+						Managed: &searchv1.ManagedLBConfig{
+							ExternalHostname: "mongot-cluster-a.example.com", Replicas: new(int32(2)),
+							CircuitBreaker: &searchv1.EnvoyCircuitBreaker{MaxConnections: new(uint32(100))},
+						},
 					},
 				},
 				{
 					Name: "cluster-b", Index: new(int32(7)),
 					LoadBalancer: &searchv1.LoadBalancerConfig{
-						Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-cluster-b.example.com", Replicas: new(int32(4))},
+						Managed: &searchv1.ManagedLBConfig{
+							ExternalHostname: "mongot-cluster-b.example.com", Replicas: new(int32(4)),
+							CircuitBreaker: &searchv1.EnvoyCircuitBreaker{MaxConnections: new(uint32(200))},
+						},
 					},
 				},
 			},
@@ -1445,6 +1458,7 @@ func TestReconcile_UsesPinnedIndices(t *testing.T) {
 	require.NoError(t, memberA.Get(ctx,
 		types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(5), Namespace: "ns"}, cmA),
 		"Envoy ConfigMap for cluster-a must use index 5")
+	assertCDSMaxConnections(t, cmA, 100)
 
 	// cluster-b (index 7) — resources must use index 7, config must be cluster-b's.
 	depB := &appsv1.Deployment{}
@@ -1453,9 +1467,11 @@ func TestReconcile_UsesPinnedIndices(t *testing.T) {
 		"Envoy Deployment for cluster-b must use index 7")
 	require.NotNil(t, depB.Spec.Replicas)
 	assert.Equal(t, int32(4), *depB.Spec.Replicas, "cluster-b's Deployment must carry cluster-b's LB replicas")
+	cmB := &corev1.ConfigMap{}
 	require.NoError(t, memberB.Get(ctx,
-		types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(7), Namespace: "ns"}, &corev1.ConfigMap{}),
+		types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(7), Namespace: "ns"}, cmB),
 		"Envoy ConfigMap for cluster-b must use index 7")
+	assertCDSMaxConnections(t, cmB, 200)
 
 	// Cluster names must not appear in any resource name.
 	for _, name := range []string{
@@ -1957,6 +1973,18 @@ func newOperatorPerClusterEnvoySearch(name, namespace string, clusterBIndex int3
 	}
 }
 
+// assertCDSMaxConnections checks every cluster in the rendered cds.json carries the expected max_connections.
+func assertCDSMaxConnections(t *testing.T, cm *corev1.ConfigMap, want uint32) {
+	t.Helper()
+	resp := unmarshalDiscoveryResponse(t, cm.Data["cds.json"])
+	require.NotEmpty(t, resp.Resources, "cds.json has no clusters")
+	for _, res := range resp.Resources {
+		cluster := &clusterv3.Cluster{}
+		require.NoError(t, res.UnmarshalTo(cluster))
+		assert.Equal(t, want, cluster.CircuitBreakers.Thresholds[0].MaxConnections.GetValue(), "max_connections of %s", cluster.Name)
+	}
+}
+
 func TestBuildClusterWorkList_OperatorPerCluster_UsesProjectedIndex(t *testing.T) {
 	// Operator-per-cluster with unified CR: members map empty; LocalizeToCluster already narrowed
 	// spec.Clusters to one entry whose projected clusterIndex must be honoured.
@@ -2173,6 +2201,8 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 	scheme := envoyTestScheme(t)
 
 	search := newOperatorPerClusterEnvoySearch("mdb-search", "ns", 7)
+	search.Spec.Clusters[0].LoadBalancer.Managed.CircuitBreaker = &searchv1.EnvoyCircuitBreaker{MaxConnections: new(uint32(100))}
+	search.Spec.Clusters[1].LoadBalancer.Managed.CircuitBreaker = &searchv1.EnvoyCircuitBreaker{MaxConnections: new(uint32(200))}
 	search.Spec.Security.TLS = &searchv1.TLS{CertsSecretPrefix: "certs"}
 	search.Spec.Source.ExternalMongoDBSource.TLS = &searchv1.ExternalMongodTLS{CA: &corev1.LocalObjectReference{Name: "source-ca"}}
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
@@ -2197,6 +2227,7 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 	require.NoError(t, central.Get(ctx,
 		types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(7), Namespace: "ns"}, cm),
 		"Envoy ConfigMap must render at pinned index 7")
+	assertCDSMaxConnections(t, cm, 200)
 
 	assertSearchOwnerLabels(t, search, true, dep, cm)
 

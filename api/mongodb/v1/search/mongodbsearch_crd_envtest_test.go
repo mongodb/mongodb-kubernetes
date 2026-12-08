@@ -113,6 +113,33 @@ func TestMongoDBSearchCELValidation(t *testing.T) {
 			})}},
 		},
 		{
+			name: "circuit breaker accepts retry budget percent 100",
+			create: []searchv1.ClusterSpec{{LoadBalancer: managedLBWithCircuitBreaker(searchv1.EnvoyCircuitBreaker{
+				RetryBudget: &searchv1.EnvoyRetryBudget{BudgetPercent: new(uint32(100))},
+			})}},
+		},
+		{
+			name: "circuit breaker max connections is at least 1",
+			create: []searchv1.ClusterSpec{{LoadBalancer: managedLBWithCircuitBreaker(searchv1.EnvoyCircuitBreaker{
+				MaxConnections: new(uint32(0)),
+			})}},
+			errorContains: "should be greater than or equal to 1",
+		},
+		{
+			name: "circuit breaker max pending requests is at least 1",
+			create: []searchv1.ClusterSpec{{LoadBalancer: managedLBWithCircuitBreaker(searchv1.EnvoyCircuitBreaker{
+				MaxPendingRequests: new(uint32(0)),
+			})}},
+			errorContains: "should be greater than or equal to 1",
+		},
+		{
+			name: "circuit breaker max requests is at least 1",
+			create: []searchv1.ClusterSpec{{LoadBalancer: managedLBWithCircuitBreaker(searchv1.EnvoyCircuitBreaker{
+				MaxRequests: new(uint32(0)),
+			})}},
+			errorContains: "should be greater than or equal to 1",
+		},
+		{
 			name: "circuit breaker retry budget percent is at most 100",
 			create: []searchv1.ClusterSpec{{LoadBalancer: managedLBWithCircuitBreaker(searchv1.EnvoyCircuitBreaker{
 				RetryBudget: &searchv1.EnvoyRetryBudget{BudgetPercent: new(uint32(101))},
@@ -197,9 +224,9 @@ func managedLBWithCircuitBreaker(cb searchv1.EnvoyCircuitBreaker) *searchv1.Load
 	return &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{CircuitBreaker: &cb}}
 }
 
-// TestMongoDBSearchCircuitBreakerUpperBounds submits unstructured objects: the Go uint32 fields
-// cannot hold a value above their range, and Kubernetes does not enforce the schema's int32 format.
-func TestMongoDBSearchCircuitBreakerUpperBounds(t *testing.T) {
+// TestMongoDBSearchCircuitBreakerBoundsOutsideUint32 submits unstructured objects: the Go uint32 fields
+// cannot hold values outside their range, and Kubernetes does not enforce the schema's int32 format.
+func TestMongoDBSearchCircuitBreakerBoundsOutsideUint32(t *testing.T) {
 	ctx := context.Background()
 	k8sClient := env.Shared(t).Client
 
@@ -216,18 +243,23 @@ func TestMongoDBSearchCircuitBreakerUpperBounds(t *testing.T) {
 		return obj
 	}
 
-	tests := map[string]map[string]any{
-		"maxConnections":      {"maxConnections": int64(2147483648)},
-		"maxPendingRequests":  {"maxPendingRequests": int64(2147483648)},
-		"maxRequests":         {"maxRequests": int64(2147483648)},
-		"minRetryConcurrency": {"retryBudget": map[string]any{"minRetryConcurrency": int64(2147483648)}},
+	const aboveMax = "should be less than or equal to 2147483647"
+	tests := map[string]struct {
+		circuitBreaker map[string]any
+		errorContains  string
+	}{
+		"maxConnections above max":      {map[string]any{"maxConnections": int64(2147483648)}, aboveMax},
+		"maxPendingRequests above max":  {map[string]any{"maxPendingRequests": int64(2147483648)}, aboveMax},
+		"maxRequests above max":         {map[string]any{"maxRequests": int64(2147483648)}, aboveMax},
+		"minRetryConcurrency above max": {map[string]any{"retryBudget": map[string]any{"minRetryConcurrency": int64(2147483648)}}, aboveMax},
+		"budgetPercent negative":        {map[string]any{"retryBudget": map[string]any{"budgetPercent": int64(-1)}}, "should be greater than or equal to 0"},
 	}
-	for name, circuitBreaker := range tests {
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := k8sClient.Create(ctx, newSearch(circuitBreaker))
+			err := k8sClient.Create(ctx, newSearch(tc.circuitBreaker))
 			require.Error(t, err)
 			assert.True(t, apierrors.IsInvalid(err), "expected an Invalid error, got: %v", err)
-			assert.Contains(t, err.Error(), "should be less than or equal to 2147483647")
+			assert.Contains(t, err.Error(), tc.errorContains)
 		})
 	}
 
