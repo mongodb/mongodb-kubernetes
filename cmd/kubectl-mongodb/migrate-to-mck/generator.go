@@ -12,19 +12,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
+	"github.com/mongodb/mongodb-kubernetes/cmd/kubectl-mongodb/utils"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
 	authn "github.com/mongodb/mongodb-kubernetes/controllers/operator/authentication"
 	"github.com/mongodb/mongodb-kubernetes/pkg/passwordhash"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 )
-
-// operatorVersion returns the operator version stamped at build time, or "latest" for development builds.
-func operatorVersion() string {
-	if util.OperatorVersion == "" {
-		return "latest"
-	}
-	return util.OperatorVersion
-}
 
 const (
 	PrometheusPasswordSecretName = "prometheus-password"
@@ -250,7 +243,7 @@ func buildCRObjectMeta(name, namespace string) metav1.ObjectMeta {
 		Name:      name,
 		Namespace: namespace,
 		Annotations: map[string]string{
-			util.MigrateToolVersionAnnotation: operatorVersion(),
+			util.MigrateToolVersionAnnotation: utils.GetVersionString(),
 			util.MigrationDryRunAnnotation:    "true",
 		},
 	}
