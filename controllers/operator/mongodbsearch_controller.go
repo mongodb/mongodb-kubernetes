@@ -533,6 +533,13 @@ func (r *MongoDBSearchReconciler) registerTLSResourceWatches(mdbSearch *searchv1
 	if mdbSearch.Spec.Security.TLS == nil {
 		return
 	}
+	if mdbSearch.IsLBModeManaged() {
+		for _, cluster := range mdbSearch.Spec.Clusters {
+			for _, secret := range []types.NamespacedName{mdbSearch.LoadBalancerServerCert(cluster.ResolveIndex()), mdbSearch.LoadBalancerClientCert(cluster.ResolveIndex())} {
+				r.watch.AddWatchedResourceIfNotAdded(secret.Name, secret.Namespace, watch.Secret, mdbSearch.NamespacedName())
+			}
+		}
+	}
 	if shardedSource, ok := searchSource.(searchcontroller.SearchSourceShardedDeployment); ok {
 		for _, cluster := range mdbSearch.Spec.Clusters {
 			for _, shardName := range shardedSource.GetShardNames() {

@@ -143,6 +143,10 @@ func (r *MongoDBSearchReconcileHelper) tlsRequirements(plan reconcilePlan) ([]ce
 		}
 	}
 
+	if search.IsTLSConfigured() && search.IsLBModeManaged() {
+		certs = append(certs, r.envoyCertRequirements(plan, clusterDomain, internal)...)
+	}
+
 	slices.SortStableFunc(certs, func(a, b certRequirement) int {
 		return cmp.Or(cmp.Compare(a.Role, b.Role), cmp.Compare(a.Cluster.Index, b.Cluster.Index), cmp.Compare(a.ShardName, b.ShardName))
 	})
@@ -168,6 +172,73 @@ func mongotServerNames(search *searchv1.MongoDBSearch, u reconcileUnit, clusterD
 		names = append(names, requiredName{Host: tls.StripPort(proxyServiceHostAndPortForShard(search, u.clusterIndex, firstShard, clusterDomain)), Certain: true})
 	}
 	return names
+}
+
+// envoyCertRequirements returns the managed LB's server and client certs, one of each per cluster.
+// The server cert must cover what mongod/mongos dial: for an internal source the mongotHost the
+// operator writes, for an external source each route's SNI. The external cluster-level route is
+// uncertain because mongos may be configured to dial a shard route instead.
+func (r *MongoDBSearchReconcileHelper) envoyCertRequirements(plan reconcilePlan, clusterDomain string, internal bool) []certRequirement {
+	search := r.mdbSearch
+	var shardNames []string
+	sharded := false
+	if s, ok := r.db.(SearchSourceShardedDeployment); ok {
+		shardNames, sharded = s.GetShardNames(), true
+	}
+
+	var certs []certRequirement
+	seenClusters := map[int]bool{}
+	for _, u := range plan.units {
+		if u.client == nil || seenClusters[u.clusterIndex] {
+			continue
+		}
+		seenClusters[u.clusterIndex] = true
+		cluster := clusterRef{Name: u.clusterName, Index: u.clusterIndex, Client: u.client}
+
+		var names []requiredName
+		switch {
+		case internal && !sharded:
+			names = append(names, requiredName{Host: mongotHostAndPort(search, clusterDomain, u.clusterIndex), Certain: true})
+		case internal:
+			for _, shard := range shardNames {
+				names = append(names, requiredName{Host: mongotEndpointForShard(search, shard, clusterDomain, u.clusterIndex), Certain: true})
+			}
+			// The sharded cluster controller writes mongos's mongotHost with clusterName "".
+			names = append(names, requiredName{Host: mongotEndpointForClusterLevel(search, u.clusterIndex, "", clusterDomain), Certain: true})
+		case !sharded:
+			names = append(names, requiredName{Host: EnvoyReplicaSetRouteSNI(search, u.clusterIndex, u.clusterName), Certain: true})
+		default:
+			for _, shard := range shardNames {
+				names = append(names, requiredName{Host: EnvoyShardRouteSNI(search, u.clusterIndex, u.clusterName, shard), Certain: true})
+			}
+			names = append(names, requiredName{Host: EnvoyClusterLevelRouteSNI(search, u.clusterIndex, u.clusterName)})
+		}
+		for i := range names {
+			names[i].Host = tls.StripPort(names[i].Host)
+		}
+
+		certs = append(certs,
+			certRequirement{
+				Role:          roleEnvoyServer,
+				Secret:        search.LoadBalancerServerCert(u.clusterIndex),
+				Cluster:       cluster,
+				ReportMissing: true,
+				Usage:         x509.ExtKeyUsageServerAuth,
+				UsageCertain:  true,
+				ChainCertain:  internal,
+				Names:         names,
+			},
+			certRequirement{
+				Role:          roleEnvoyClient,
+				Secret:        search.LoadBalancerClientCert(u.clusterIndex),
+				Cluster:       cluster,
+				ReportMissing: true,
+				Usage:         x509.ExtKeyUsageClientAuth,
+				ChainCertain:  true,
+			},
+		)
+	}
+	return certs
 }
 
 func mongotClientCertRequirement(role certRole, secret, password types.NamespacedName, cluster clusterRef, internal bool) certRequirement {

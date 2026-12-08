@@ -402,6 +402,46 @@ func TestRegisterTLSResourceWatchesIncludesShardedMemberDependencies(t *testing.
 	}
 }
 
+func TestRegisterTLSResourceWatches_LBCerts(t *testing.T) {
+	externalCA := &searchv1.ExternalMongodTLS{CA: &corev1.LocalObjectReference{Name: "source-ca"}}
+	rsSource := &searchv1.ExternalMongoDBSource{HostAndPorts: []string{"rs-0:27017"}, TLS: externalCA}
+	shardedSource := &searchv1.ExternalMongoDBSource{
+		ShardedCluster: &searchv1.ExternalShardedClusterConfig{
+			Router: searchv1.ExternalRouterConfig{Hosts: []string{"mongos:27017"}},
+			Shards: []searchv1.ExternalShardConfig{{ShardName: "shard-a", Hosts: []string{"shard-a:27017"}}},
+		},
+		TLS: externalCA,
+	}
+	tests := []struct {
+		name   string
+		source searchcontroller.SearchSourceDBResource
+	}{
+		{"replica set", searchcontroller.NewExternalSearchSource(mock.TestNamespace, rsSource)},
+		{"sharded", searchcontroller.NewShardedExternalSearchSource(mock.TestNamespace, shardedSource)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			reconciler, _ := newSearchReconciler(nil)
+			search := newMongoDBSearch("search", mock.TestNamespace, "")
+			managed := &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}
+			search.Spec.Clusters = []searchv1.ClusterSpec{
+				{Name: "cluster-a", Index: new(int32(0)), LoadBalancer: managed},
+				{Name: "cluster-b", Index: new(int32(3)), LoadBalancer: managed},
+			}
+			search.Spec.Security.TLS = &searchv1.TLS{CertsSecretPrefix: "certs"}
+
+			reconciler.registerTLSResourceWatches(search, tc.source)
+
+			watched := reconciler.watch.GetWatchedResources()
+			for _, idx := range []int{0, 3} {
+				for _, secret := range []types.NamespacedName{search.LoadBalancerServerCert(idx), search.LoadBalancerClientCert(idx)} {
+					assert.Contains(t, watched[watch.Object{ResourceType: watch.Secret, Resource: secret}], search.NamespacedName(), "missing LB cert watch for %s", secret)
+				}
+			}
+		})
+	}
+}
+
 func TestMongoDBSearchReconcile_MissingSource(t *testing.T) {
 	ctx := context.Background()
 	search := newMongoDBSearch("search", mock.TestNamespace, "source")

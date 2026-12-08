@@ -140,7 +140,7 @@ func TestComputeTLSWarnings_PerClusterCopies(t *testing.T) {
 	assert.Equal(t, []status.Warning{
 		"TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster cluster-a): certificate expired at 2026-11-01T00:00:00Z. Renew the certificate.",
 		"TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster cluster-b): certificate expired at 2026-11-01T00:00:00Z. Renew the certificate.",
-	}, res.Warnings)
+	}, warningsWithPrefix(res.Warnings, "TLS: mongot "))
 }
 
 func TestComputeTLSWarnings_BadCASkipsChain(t *testing.T) {
@@ -164,7 +164,7 @@ func TestComputeTLSWarnings_C10ManagedLB(t *testing.T) {
 
 	assert.Equal(t, []status.Warning{
 		"TLS: spec.security.tls is enabled but the source MongoDB does not use TLS; the managed load balancer cannot start. Enable TLS on the source or remove spec.security.tls.",
-	}, res.Warnings)
+	}, warningsWithPrefix(res.Warnings, "TLS: spec."))
 }
 
 func TestComputeTLSWarnings_Cap(t *testing.T) {
@@ -246,4 +246,69 @@ func TestComputeTLSWarnings_EarliestNotAfter(t *testing.T) {
 
 		assert.True(t, res.EarliestNotAfter.IsZero())
 	})
+}
+
+const envoyServerCertA = "certs-mdb-search-search-lb-0-cert"
+
+// envoyFixture is the MC sharded fixture with a valid Envoy client cert on cluster-a and the
+// given leaf as cluster-a's Envoy server cert.
+func envoyFixture(t *testing.T, server *certtest.Leaf) *mcShardedFixture {
+	t.Helper()
+	f := newMCShardedFixture(t)
+	ca := newTLSNowCA(t)
+	a := f.members["cluster-a"]
+	require.NoError(t, a.Create(t.Context(), tlsSecret("certs-mdb-search-search-lb-0-client-cert", certtest.SecretData(ca.Issue(t, validAtTLSNow())))))
+	if server != nil {
+		require.NoError(t, a.Create(t.Context(), tlsSecret(envoyServerCertA, certtest.SecretData(*server))))
+	}
+	return f
+}
+
+func warningsWithPrefix(warnings []status.Warning, prefix string) []status.Warning {
+	var out []status.Warning
+	for _, w := range warnings {
+		if strings.HasPrefix(string(w), prefix) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func TestComputeTLSWarnings_EnvoyMissingSAN(t *testing.T) {
+	leaf := newTLSNowCA(t).Issue(t, certtest.WithDNSNames("wrong.example.com"), validAtTLSNow())
+	f := envoyFixture(t, &leaf)
+
+	res := computeWarnings(t, f.newHelper())
+
+	var want []status.Warning
+	for _, shard := range []string{"sh-0", "sh-1", "sh-2"} {
+		want = append(want, status.Warning(fmt.Sprintf(`TLS: Envoy server certificate in Secret ns/%s (cluster cluster-a): missing name "%s.mdb-search-search-0-proxy-svc.ns.svc.cluster.local" (certificate has: wrong.example.com). Add this name to the certificate's subject alternative names.`, envoyServerCertA, shard)))
+	}
+	assert.Equal(t, want, warningsWithPrefix(res.Warnings, "TLS: Envoy server certificate in Secret ns/"+envoyServerCertA+" "))
+	assert.Empty(t, warningsWithPrefix(res.Warnings, "TLS: Envoy client certificate in Secret ns/certs-mdb-search-search-lb-0-client-cert "))
+}
+
+func TestComputeTLSWarnings_EnvoyCertMissing(t *testing.T) {
+	f := envoyFixture(t, nil)
+
+	res := computeWarnings(t, f.newHelper())
+
+	assert.Equal(t, []status.Warning{
+		`TLS: Envoy server certificate in Secret ns/certs-mdb-search-search-lb-0-cert (cluster cluster-a): was not found. Create the Secret with "tls.crt" and "tls.key".`,
+	}, warningsWithPrefix(res.Warnings, "TLS: Envoy server certificate in Secret ns/"+envoyServerCertA+" "))
+	assert.Equal(t, []status.Warning{
+		`TLS: Envoy client certificate in Secret ns/certs-mdb-search-search-lb-1-client-cert (cluster cluster-b): was not found. Create the Secret with "tls.crt" and "tls.key".`,
+	}, warningsWithPrefix(res.Warnings, "TLS: Envoy client certificate in Secret ns/certs-mdb-search-search-lb-1-client-cert "))
+}
+
+func TestComputeTLSWarnings_ExternalRouterNameMissingIsLogOnly(t *testing.T) {
+	leaf := newTLSNowCA(t).Issue(t, certtest.WithDNSNames("*.mdb-search-search-0-proxy-svc.ns.svc.cluster.local"), validAtTLSNow())
+	f := envoyFixture(t, &leaf)
+	core, logs := observer.New(zap.InfoLevel)
+
+	res := computeWarningsWith(t, f.newHelper(), zap.New(core).Sugar())
+
+	assert.Empty(t, warningsWithPrefix(res.Warnings, "TLS: Envoy server certificate in Secret ns/"+envoyServerCertA+" "))
+	routerMissing := `TLS: Envoy server certificate in Secret ns/certs-mdb-search-search-lb-0-cert (cluster cluster-a): missing name "mdb-search-search-0-proxy-svc.ns.svc.cluster.local" (certificate has: *.mdb-search-search-0-proxy-svc.ns.svc.cluster.local). Add this name to the certificate's subject alternative names.`
+	assert.Equal(t, 1, logs.FilterMessage(tlsFindingLogMessage).FilterField(zap.String("finding", routerMissing)).Len())
 }
