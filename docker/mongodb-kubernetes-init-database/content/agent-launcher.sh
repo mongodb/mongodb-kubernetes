@@ -101,7 +101,7 @@ fi
 
 agentOpts=(-f /etc/mongodb-agent/automation-agent.conf)
 
-# TODO(KUBE-761): drop this flag once every supported agent reads MONGODB_AGENT_OVERRIDE_LOCAL_HOST itself.
+# TODO(KUBE-785): drop this flag once every supported agent reads MONGODB_AGENT_OVERRIDE_LOCAL_HOST itself.
 if [[ ${MONGODB_AGENT_OVERRIDE_LOCAL_HOST+x} ]]; then
   agentOpts+=("-overrideLocalHost=${MONGODB_AGENT_OVERRIDE_LOCAL_HOST}")
 fi
