@@ -564,11 +564,19 @@ func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx con
 	return true, nil
 }
 
-// isScalingDown returns true if the MongoDBMultiCluster is attempting to scale down.
+// isScalingDown returns true if this reconciliation removes a member from any cluster, which is when the members for
+// this reconciliation are lower than the members of the last achieved spec in that cluster.
 func isScalingDown(mrs *mdbmultiv1.MongoDBMultiCluster) (bool, error) {
-	desiredMembers := map[string]int{}
-	for _, item := range mrs.Spec.GetClusterSpecList() {
-		desiredMembers[item.ClusterName] = item.Members
+	lastSpec, err := mrs.ReadLastAchievedSpec()
+	if err != nil {
+		return false, err
+	}
+	if lastSpec == nil {
+		return false, nil
+	}
+	lastMembers := map[string]int{}
+	for _, item := range lastSpec.GetClusterSpecList() {
+		lastMembers[item.ClusterName] = item.Members
 	}
 
 	specThisReconciliation, err := mrs.GetClusterSpecItems()
@@ -577,25 +585,20 @@ func isScalingDown(mrs *mdbmultiv1.MongoDBMultiCluster) (bool, error) {
 	}
 
 	// The specs for this reconciliation follow the order of the last achieved spec, and keep removed clusters with 0
-	// members, so they are compared to the desired spec by cluster name.
+	// members, so they are compared by cluster name.
 	for _, reconciliationItem := range specThisReconciliation {
-		desired, ok := desiredMembers[reconciliationItem.ClusterName]
-		if !ok {
-			// the cluster was removed from the spec and still has members to scale down
-			if reconciliationItem.Members > 0 {
-				return true, nil
-			}
+		if reconciliationItem.Members >= lastMembers[reconciliationItem.ClusterName] {
 			continue
 		}
-		if desired < reconciliationItem.Members {
-			// when failover is happening, the clusterspec list will always have fewer members
-			// than the specs for the reconcile.
-			if _, ok := mdbmultiv1.HasClustersToFailOver(mrs.Annotations); ok {
-				return false, nil
-			}
+		// a cluster removed from the spec is scaled down even when failover is happening
+		if mrs.GetClusterSpecByName(reconciliationItem.ClusterName) == nil {
 			return true, nil
 		}
-
+		// when failover is happening, members are moved out of the failed clusters.
+		if _, ok := mdbmultiv1.HasClustersToFailOver(mrs.Annotations); ok {
+			return false, nil
+		}
+		return true, nil
 	}
 
 	return false, nil
