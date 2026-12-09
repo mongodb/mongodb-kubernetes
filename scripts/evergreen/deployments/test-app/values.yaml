@@ -49,6 +49,7 @@ otel_endpoint:
 otel_resource_attributes:
 pytestOtelEnabled: true
 mdbDefaultArchitecture: "non-static"
+mdbStaticGAInternal: "false"
 mdbDefaultImageType: ""
 mongodbProxyImage: ""
 

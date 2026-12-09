@@ -86,6 +86,10 @@ spec:
               value: {{ .Values.operator.env }}
             - name: MDB_DEFAULT_ARCHITECTURE
               value: {{ .Values.operator.mdbDefaultArchitecture }}
+            {{- if .Values.operator.mdbStaticGAInternal }}
+            - name: MDB_STATIC_GA_INTERNAL
+              value: "true"
+            {{- end }}
             {{- if .Values.operator.mdbDefaultImageType }}
             - name: MDB_DEFAULT_IMAGE_TYPE
               value: {{ .Values.operator.mdbDefaultImageType }}

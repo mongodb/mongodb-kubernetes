@@ -28,8 +28,6 @@ variables:
   # Once Static Containers are default, this piece can be cleaned up.
   - &base_om6_dependency
     depends_on:
-      - name: build_agent_images_ubi
-        variant: init_test_run
       - name: build_om_images
         variant: build_om60_images
       - name: build_operator_ubi
@@ -153,8 +151,6 @@ variables:
 
   - &base_om7_dependency
     depends_on:
-      - name: build_agent_images_ubi
-        variant: init_test_run
       - name: build_om_images
         variant: build_om70_images
       - name: build_operator_ubi
@@ -183,8 +179,6 @@ variables:
 
   - &base_om7_dependency_with_race
     depends_on:
-      - name: build_agent_images_ubi
-        variant: init_test_run
       - name: build_mongodb_proxy_image
         variant: init_test_run
       - name: build_om_images
@@ -1878,8 +1872,6 @@ buildvariants:
     run_on:
       - ubuntu2404-large
     depends_on:
-      - name: build_agent_images_ubi
-        variant: init_test_run
       - name: build_database_image_ubi
         variant: init_test_run
       - name: build_readiness_probe_image
@@ -2537,8 +2529,6 @@ buildvariants:
     run_on:
       - ubuntu2404-large
     depends_on:
-      - name: build_agent_images_ubi
-        variant: init_test_run
       - name: build_database_image_ubi
         variant: init_test_run
       - name: build_readiness_probe_image
