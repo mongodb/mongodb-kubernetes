@@ -940,6 +940,14 @@ task_groups:
       - e2e_voyage_router_tls
       - e2e_voyage_router_lifecycle
 
+  # One existing test, run with the legacy static architecture. The variant context sets
+  # MDB_DEFAULT_ARCHITECTURE=static, so the test reads "static" instead of "static-ga".
+  - name: e2e_legacy_static_task_group
+    max_hosts: -1
+    <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
+    tasks:
+      - e2e_replica_set
+
   # This is the task group that contains all the tests run in the e2e_mdb_kind_ubi_cloudqa build variant
   - name: e2e_mdb_kind_cloudqa_task_group
     max_hosts: -1
@@ -1865,6 +1873,18 @@ buildvariants:
     tasks:
       - name: e2e_mdb_kind_cloudqa_task_group
       - name: e2e_mdb_container_image_type_task_group
+
+  # Same host and images as the static variant above. The context selects legacy static,
+  # and the group runs the existing replica set test on that architecture.
+  - name: e2e_legacy_static_mdb_kind_ubi_cloudqa
+    batchtime: 60
+    display_name: e2e_legacy_static_mdb_kind_ubi_cloudqa
+    tags: [ "staging", "cloudqa", "e2e_test_suite", "static", "static_light", "static_amd64" ]
+    <<: *base_no_om_image_dependency
+    run_on:
+      - ubuntu2404-medium
+    tasks:
+      - name: e2e_legacy_static_task_group
 
   - name: e2e_static_mdb_kind_ubi9_slim_cloudqa
     batchtime: 60
