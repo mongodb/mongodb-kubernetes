@@ -113,6 +113,7 @@ deploy_test_app() {
         "--set" "managedSecurityContext=${MANAGED_SECURITY_CONTEXT:-false}"
         "--set" "registry=${REGISTRY}"
         "--set" "mdbDefaultArchitecture=${MDB_DEFAULT_ARCHITECTURE:-non-static}"
+        "--set" "operator.mdbStaticGAInternal=${MDB_STATIC_GA_INTERNAL:-false}"
         "--set" "mdbDefaultImageType=${MDB_DEFAULT_IMAGE_TYPE:-}"
         "--set" "mongodbProxyImage=${MDB_MONGODB_PROXY_IMAGE:-}"
         "--set" "clusterDomain=${CLUSTER_DOMAIN:-cluster.local}"

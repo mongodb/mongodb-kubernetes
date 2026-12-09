@@ -9,7 +9,8 @@ script_dir=$(dirname "${script_name}")
 source "${script_dir}/root-context"
 
 export ops_manager_version="cloud_qa"
-export MDB_DEFAULT_ARCHITECTURE=static-ga
+export MDB_DEFAULT_ARCHITECTURE=static
+export MDB_STATIC_GA_INTERNAL=true
 export CUSTOM_MDB_VERSION=6.0.16
 
 export CLUSTER_DOMAIN="testdomain.local"

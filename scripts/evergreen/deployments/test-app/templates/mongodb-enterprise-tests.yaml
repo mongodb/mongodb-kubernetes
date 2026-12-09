@@ -181,6 +181,8 @@ spec:
     {{ end }}
     - name: MDB_DEFAULT_ARCHITECTURE
       value: "{{ .Values.mdbDefaultArchitecture }}"
+    - name: MDB_STATIC_GA_INTERNAL
+      value: "{{ .Values.mdbStaticGAInternal }}"
     - name: MDB_DEFAULT_IMAGE_TYPE
       value: "{{ .Values.mdbDefaultImageType }}"
     {{ if .Values.mongodbProxyImage }}

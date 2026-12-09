@@ -10,6 +10,9 @@ operator:
   # Values are "static" and "non-static:
   mdbDefaultArchitecture: non-static
 
+  # Promote a static default to the internal static-ga architecture.
+  mdbStaticGAInternal: false
+
   # Default MongoDB image type for static architecture resources and for AppDB in both architectures.
   # Values are "ubi8", "ubi9", and "ubi9-slim". When empty, static uses "ubi9" and non-static AppDB uses "ubi8".
   # Static architecture MongoDB and MongoDBMultiCluster resources require "ubi9" or "ubi9-slim".
