@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
@@ -26,6 +27,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	runtime_cluster "sigs.k8s.io/controller-runtime/pkg/cluster"
 
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/test/envtest/env"
@@ -135,7 +137,7 @@ func TestReconcilerHotReload(t *testing.T) {
 
 // Verifies that the oldest of two MemberCluster CRs claiming the same clusterName owns
 // the entry, and that deleting it hands the clusterName over to the other CR purely via
-// the MemberCluster watch.
+// the MemberCluster watch, with the Registered condition of both CRs following along.
 func TestReconcilerDuplicateClusterNameHandover(t *testing.T) {
 	cfg := env.Shared(t).Config
 
@@ -172,11 +174,32 @@ func TestReconcilerDuplicateClusterNameHandover(t *testing.T) {
 	require.NoError(t, centralClient.Create(context.Background(), memberClusterCR("dup-b", "cluster-dup", "mck-credential-dup")))
 
 	owner := func() string { return provider.Entries()["cluster-dup"].ResourceName }
+	registered := func(name string) metav1.Condition {
+		mc := &operatorv1.MemberCluster{}
+		if err := centralClient.Get(context.Background(), types.NamespacedName{Name: name, Namespace: testNamespace}, mc); err != nil {
+			return metav1.Condition{}
+		}
+		if condition := meta.FindStatusCondition(mc.Status.Conditions, operatorv1.MemberClusterConditionTypeRegistered); condition != nil {
+			return *condition
+		}
+		return metav1.Condition{}
+	}
 	require.Eventually(t, func() bool { return owner() == "dup-a" }, 10*time.Second, 50*time.Millisecond)
 	assert.Never(t, func() bool { return owner() != "dup-a" }, time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool {
+		return registered("dup-a").Status == metav1.ConditionTrue &&
+			registered("dup-b").Reason == operatorv1.MemberClusterConditionReasonClusterNameConflict
+	}, 10*time.Second, 50*time.Millisecond)
+	assert.Equal(t, metav1.ConditionFalse, registered("dup-b").Status)
+	assert.Contains(t, registered("dup-b").Message, `already claimed by MemberCluster "dup-a"`)
 
+	// The handover flips the loser's condition via the MemberCluster watch alone.
 	require.NoError(t, centralClient.Delete(context.Background(), memberClusterCR("dup-a", "", "")))
 	require.Eventually(t, func() bool { return owner() == "dup-b" }, 10*time.Second, 50*time.Millisecond)
+	require.Eventually(t, func() bool {
+		condition := registered("dup-b")
+		return condition.Status == metav1.ConditionTrue && condition.Reason == operatorv1.MemberClusterConditionReasonRegistered
+	}, 10*time.Second, 50*time.Millisecond)
 
 	require.NoError(t, centralClient.Delete(context.Background(), memberClusterCR("dup-b", "", "")))
 	require.Eventually(t, func() bool { return len(provider.Entries()) == 0 }, 10*time.Second, 50*time.Millisecond)
