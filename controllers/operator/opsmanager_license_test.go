@@ -218,8 +218,8 @@ func TestEnsureOpsManagerLicense_ObserveGetFailurePolicy(t *testing.T) {
 	}
 }
 
-func TestEnsureOpsManagerLicense_UnansweredRequestIsPending(t *testing.T) {
-	badRequest := http.StatusBadRequest
+func TestEnsureOpsManagerLicense_RequestErrorPhase(t *testing.T) {
+	badRequest, serverError := http.StatusBadRequest, http.StatusInternalServerError
 	// The HTTP client returns this when Ops Manager gave no answer.
 	unreachable := apierror.New(assert.AnError)
 	tests := []struct {
@@ -230,6 +230,7 @@ func TestEnsureOpsManagerLicense_UnansweredRequestIsPending(t *testing.T) {
 		wantPending bool
 	}{
 		{name: "unreachable install is pending", admin: &api.MockedOmAdmin{LicenseInstallErr: unreachable}, wantPending: true},
+		{name: "5xx install is pending", admin: &api.MockedOmAdmin{LicenseInstallErr: &apierror.Error{Status: &serverError}}, wantPending: true},
 		{name: "4xx install fails", admin: &api.MockedOmAdmin{LicenseInstallErr: &apierror.Error{Status: &badRequest}}},
 		// The annotation is already removed, so a retry would not rotate or recompute.
 		{name: "unreachable rotation fails", admin: &api.MockedOmAdmin{IdentityRotationErr: unreachable}, rotate: true},
@@ -265,47 +266,54 @@ func TestEnsureOpsManagerLicense_UnansweredRequestIsPending(t *testing.T) {
 	}
 }
 
-func TestEnsureOpsManagerLicense_UnansweredReleaseAndReceiptArePending(t *testing.T) {
-	unreachable := apierror.New(assert.AnError)
+func TestEnsureOpsManagerLicense_ReleaseAndReceiptErrorsArePending(t *testing.T) {
+	serverError := http.StatusInternalServerError
+	requestErrs := map[string]error{
+		// The HTTP client returns this when Ops Manager gave no answer.
+		"unreachable": apierror.New(assert.AnError),
+		"5xx":         &apierror.Error{Status: &serverError},
+	}
 	tests := []struct {
 		name  string
-		setup func(t *testing.T) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin)
+		setup func(t *testing.T, requestErr error) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin)
 	}{
 		{
-			name: "unreachable release is pending",
-			setup: func(t *testing.T) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin) {
+			name: "release",
+			setup: func(t *testing.T, requestErr error) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin) {
 				testOm := DefaultOpsManagerBuilder().Build()
 				licenseSecret := licenseSecretFor(testOm, "om-license", "license", licenseArtifactJSON("art-1"))
 				r := newOmLicenseReconciler(t, testOm, &licenseSecret)
 				seedInstalled(t, r, testOm, "om-license")
 				return r, testOm, &api.MockedOmAdmin{
 					LicenseState:      viewWithLicenses("LICENSED", artifactView("art-1")),
-					LicenseReleaseErr: unreachable,
+					LicenseReleaseErr: requestErr,
 				}
 			},
 		},
 		{
-			name: "unreachable receipt read is pending",
-			setup: func(t *testing.T) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin) {
+			name: "receipt read",
+			setup: func(t *testing.T, requestErr error) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin) {
 				testOm := DefaultOpsManagerBuilder().Build()
 				testOm.Spec.License = &omv1.MongoDBOpsManagerLicense{ReleasedLicenses: []omv1.ReleasedLicense{releasedLicense("old-license")}}
 				oldLicense := licenseSecretFor(testOm, "old-license", "license", licenseArtifactJSON("art-1"))
 				r := newOmLicenseReconciler(t, testOm, &oldLicense)
-				return r, testOm, &api.MockedOmAdmin{LicenseReceiptErr: unreachable}
+				return r, testOm, &api.MockedOmAdmin{LicenseReceiptErr: requestErr}
 			},
 		},
 	}
 
 	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			r, testOm, admin := tc.setup(t)
+		for errName, requestErr := range requestErrs {
+			t.Run(errName+" "+tc.name+" is pending", func(t *testing.T) {
+				r, testOm, admin := tc.setup(t, requestErr)
 
-			st := ensureLicense(r, testOm, admin)
-			assert.Equal(t, status.PhasePending, st.Phase())
-			result, err := st.ReconcileResult()
-			require.NoError(t, err)
-			assert.NotZero(t, result.RequeueAfter)
-		})
+				st := ensureLicense(r, testOm, admin)
+				assert.Equal(t, status.PhasePending, st.Phase())
+				result, err := st.ReconcileResult()
+				require.NoError(t, err)
+				assert.NotZero(t, result.RequeueAfter)
+			})
+		}
 	}
 }
 
