@@ -3,13 +3,18 @@ from typing import Optional
 from kubetester import delete_pod, delete_statefulset, get_pod_when_ready, try_load
 from kubetester.kubetester import KubernetesTester
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import skip_if_static_containers
+from kubetester.kubetester import is_default_architecture_static
 from kubetester.mongodb import MongoDB
 from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
 from pytest import fixture, mark
 from tests.conftest import get_member_cluster_api_client, is_multi_cluster
 from tests.opsmanager.withMonitoredAppDB.conftest import enable_multi_cluster_deployment
+
+pytestmark = mark.skipif(
+    is_default_architecture_static(),
+    reason="Local mode downloads MongoDB binaries, which the static architectures do not use",
+)
 
 
 @fixture(scope="module")
@@ -46,7 +51,6 @@ def replica_set(ops_manager: MongoDBOpsManager, namespace: str, custom_mdb_versi
     return resource
 
 
-@skip_if_static_containers
 @mark.e2e_om_ops_manager_enable_local_mode_running_om
 def test_create_om(ops_manager: MongoDBOpsManager):
     ops_manager.update()
@@ -54,7 +58,6 @@ def test_create_om(ops_manager: MongoDBOpsManager):
     ops_manager.appdb_status().assert_reaches_phase(Phase.Running, timeout=1000)
 
 
-@skip_if_static_containers
 @mark.e2e_om_ops_manager_enable_local_mode_running_om
 def test_enable_local_mode(ops_manager: MongoDBOpsManager, namespace: str):
 
@@ -84,13 +87,11 @@ def test_enable_local_mode(ops_manager: MongoDBOpsManager, namespace: str):
     ops_manager.om_status().assert_reaches_phase(Phase.Running, timeout=900)
 
 
-@skip_if_static_containers
 @mark.e2e_om_ops_manager_enable_local_mode_running_om
 def test_add_mongodb_distros(ops_manager: MongoDBOpsManager, custom_mdb_version: str):
     ops_manager.download_mongodb_binaries(custom_mdb_version)
 
 
-@skip_if_static_containers
 @mark.e2e_om_ops_manager_enable_local_mode_running_om
 def test_new_binaries_are_present(ops_manager: MongoDBOpsManager, namespace: str):
     cmd = [
@@ -109,7 +110,6 @@ def test_new_binaries_are_present(ops_manager: MongoDBOpsManager, namespace: str
         assert result != "0"
 
 
-@skip_if_static_containers
 @mark.e2e_om_ops_manager_enable_local_mode_running_om
 def test_replica_set_reaches_running_phase(replica_set: MongoDB):
     replica_set.update()
