@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -51,9 +52,9 @@ type restartTarget struct {
 	expectedGeneration int64
 }
 
-// decideNextRestart picks the single member pod that may be deleted now. static-ga member pods are only ever
-// replaced by the operator, so a pod is deleted only once its agent has parked the process and every other member
-// is healthy and already converged, which keeps the replica set at most one member down.
+// decideNextRestart picks the first member pod, in members order, whose agent waits for node replacement and that is
+// not on its update revision yet. The agent stops mongod before it reports the wait and admits one member at a time,
+// so the report alone is enough to delete the pod.
 func decideNextRestart(expectedPods int, members []restartMember, cluster agents.MongoDBClusterStateInOM, now time.Time) restartDecision {
 	// A pod's process is named either after the pod or with the k8s/<namespace> prefix, depending on the agent.
 	stateByProcessName := make(map[string]agents.ProcessState, len(cluster.ProcessStateMap))
@@ -71,11 +72,11 @@ func decideNextRestart(expectedPods int, members []restartMember, cluster agents
 	}
 
 	decision := restartDecision{ExpectedPods: expectedPods}
-	preparedPodIndex := -1
-	var preparedPods []string
+	var podToDelete, onDesiredRevision *corev1.Pod
 	for i := range members {
 		pod := &members[i].Pod
-		if pod.Labels[controllerRevisionHashLabel] == members[i].UpdateRevision {
+		updated := pod.Labels[controllerRevisionHashLabel] == members[i].UpdateRevision
+		if updated {
 			decision.UpdatedPods++
 		} else {
 			decision.Rolling = true
@@ -83,60 +84,28 @@ func decideNextRestart(expectedPods int, members []restartMember, cluster agents
 		if podIsReady(pod) {
 			decision.ReadyPods++
 		}
-		if state, ok := stateForPod(pod); ok && state.Execution.IsWaitingForNodeReplacement(cluster.GoalVersion, now) {
-			preparedPodIndex = i
-			preparedPods = append(preparedPods, pod.Name)
-		}
-	}
-
-	if preparedPodIndex < 0 {
-		decision.Reason = restartNoWaitingReason
-		return decision
-	}
-	if len(preparedPods) > 1 {
-		// The agents park one process at a time; more than one means we cannot tell which replacement is safe.
-		decision.Reason = fmt.Sprintf("%d pods are waiting for node replacement (%s), expected exactly one", len(preparedPods), strings.Join(preparedPods, ", "))
-		return decision
-	}
-
-	prepared := &members[preparedPodIndex].Pod
-	if prepared.Labels[controllerRevisionHashLabel] == members[preparedPodIndex].UpdateRevision {
-		decision.Reason = fmt.Sprintf("pod %s is already on the desired revision", prepared.Name)
-		return decision
-	}
-	if len(members) != expectedPods {
-		decision.Reason = fmt.Sprintf("expected %d pods, found %d", expectedPods, len(members))
-		return decision
-	}
-	if decision.ReadyPods != len(members) {
-		decision.Reason = fmt.Sprintf("only %d of %d pods are ready", decision.ReadyPods, len(members))
-		return decision
-	}
-
-	for i := range members {
-		if i == preparedPodIndex {
-			continue
-		}
-		pod := &members[i].Pod
 		state, ok := stateForPod(pod)
-		if pod.Labels[controllerRevisionHashLabel] == members[i].UpdateRevision {
-			if !ok || state.GoalVersionAchieved < cluster.GoalVersion || len(state.Plan) != 0 || state.IsStale() {
-				decision.Reason = fmt.Sprintf("pod %s has not reached the goal state in Ops Manager yet", pod.Name)
-				return decision
-			}
+		if !ok || !state.Execution.IsWaitingForNodeReplacement(cluster.GoalVersion, now) {
 			continue
 		}
-		// A member on the old revision must be idle or waiting for its turn; any other step means it is changing.
-		idle := state.Execution == nil && state.GoalVersionAchieved >= cluster.GoalVersion && len(state.Plan) == 0
-		settled := ok && !state.IsStale() && (idle || state.Execution.IsParked(cluster.GoalVersion, now))
-		if !settled {
-			decision.Reason = fmt.Sprintf("pod %s is not settled in Ops Manager yet", pod.Name)
-			return decision
+		switch {
+		case updated:
+			onDesiredRevision = pod
+		case podToDelete == nil:
+			podToDelete = pod
 		}
 	}
 
-	decision.PodToDelete = prepared
-	decision.Reason = fmt.Sprintf("agent on pod %s is waiting for node replacement", prepared.Name)
+	if podToDelete != nil {
+		decision.PodToDelete = podToDelete
+		decision.Reason = fmt.Sprintf("agent on pod %s is waiting for node replacement", podToDelete.Name)
+		return decision
+	}
+	if onDesiredRevision != nil {
+		decision.Reason = fmt.Sprintf("pod %s is already on the desired revision", onDesiredRevision.Name)
+		return decision
+	}
+	decision.Reason = restartNoWaitingReason
 	return decision
 }
 
@@ -186,6 +155,10 @@ func coordinateRestarts(ctx context.Context, conn om.Connection, resourceName st
 		if err := target.client.List(ctx, pods, client.InNamespace(target.key.Namespace), client.MatchingLabels(sts.Spec.Selector.MatchLabels)); err != nil {
 			return nil, workflow.Failed(err)
 		}
+		// Same StatefulSet, so the names share a prefix; the shorter name has the lower ordinal.
+		slices.SortFunc(pods.Items, func(a, b corev1.Pod) int {
+			return cmp.Or(cmp.Compare(len(a.Name), len(b.Name)), strings.Compare(a.Name, b.Name))
+		})
 		for _, pod := range pods.Items {
 			members = append(members, restartMember{Pod: pod, UpdateRevision: revision})
 			memberClients = append(memberClients, target.client)

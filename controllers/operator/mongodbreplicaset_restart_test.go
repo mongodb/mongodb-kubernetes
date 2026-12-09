@@ -231,17 +231,18 @@ func TestDecideNextRestart(t *testing.T) {
 			expectedReason:  "agent on pod temple-1 is waiting for node replacement",
 		},
 		{
-			name:         "two prepared pods are never replaced together",
+			name:         "two prepared pods are replaced one per pass, lowest ordinal first",
 			members:      rolloutInProgress(),
 			expectedPods: 3,
 			cluster: restartTestCluster(map[string]agents.ProcessState{
 				"temple-1": prepared,
 				"temple-2": preparedMember("temple-2", restartTestReplacementExecution(restartTestGoalVersion, now)),
 			}),
+			expectedDelete:  "temple-1",
 			expectedRolling: true,
 			expectedUpdated: 2,
 			expectedReady:   3,
-			expectedReason:  "2 pods are waiting for node replacement (temple-1, temple-2), expected exactly one",
+			expectedReason:  "agent on pod temple-1 is waiting for node replacement",
 		},
 		{
 			name:            "a stale report does not count as waiting",
@@ -284,7 +285,7 @@ func TestDecideNextRestart(t *testing.T) {
 			expectedReason:  "pod temple-1 is already on the desired revision",
 		},
 		{
-			name: "a pod that is not ready blocks the replacement",
+			name: "a waiting pod is deleted while another pod is not ready",
 			members: restartTestMembersOn(restartTestUpdateRevision,
 				restartTestPod("temple-0", restartTestUpdateRevision, true),
 				restartTestPod("temple-1", restartTestOldRevision, true),
@@ -292,13 +293,14 @@ func TestDecideNextRestart(t *testing.T) {
 			),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": prepared}),
+			expectedDelete:  "temple-1",
 			expectedRolling: true,
 			expectedUpdated: 2,
 			expectedReady:   2,
-			expectedReason:  "only 2 of 3 pods are ready",
+			expectedReason:  "agent on pod temple-1 is waiting for node replacement",
 		},
 		{
-			name: "a terminating pod blocks the replacement",
+			name: "a waiting pod is deleted while another pod is terminating",
 			members: restartTestMembersOn(restartTestUpdateRevision,
 				restartTestPod("temple-0", restartTestUpdateRevision, true),
 				restartTestPod("temple-1", restartTestOldRevision, true),
@@ -306,63 +308,69 @@ func TestDecideNextRestart(t *testing.T) {
 			),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": prepared}),
+			expectedDelete:  "temple-1",
 			expectedRolling: true,
 			expectedUpdated: 2,
 			expectedReady:   2,
-			expectedReason:  "only 2 of 3 pods are ready",
+			expectedReason:  "agent on pod temple-1 is waiting for node replacement",
 		},
 		{
-			name: "a missing pod blocks the replacement",
+			name: "a waiting pod is deleted while a pod is missing",
 			members: restartTestMembersOn(restartTestUpdateRevision,
 				restartTestPod("temple-0", restartTestUpdateRevision, true),
 				restartTestPod("temple-1", restartTestOldRevision, true),
 			),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": prepared}),
+			expectedDelete:  "temple-1",
 			expectedRolling: true,
 			expectedUpdated: 1,
 			expectedReady:   2,
-			expectedReason:  "expected 3 pods, found 2",
+			expectedReason:  "agent on pod temple-1 is waiting for node replacement",
 		},
 		{
-			name:            "a replaced pod with a pending plan blocks the replacement",
+			name:            "a waiting pod is deleted while a replaced pod has a pending plan",
 			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": pendingPlan, "temple-1": prepared}),
+			expectedDelete:  "temple-1",
 			expectedRolling: true,
 			expectedUpdated: 2,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 has not reached the goal state in Ops Manager yet",
+			expectedReason:  "agent on pod temple-1 is waiting for node replacement",
 		},
 		{
-			name:            "a replaced pod behind the goal version blocks the replacement",
+			name:            "a waiting pod is deleted while a replaced pod is behind the goal version",
 			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": restartTestProcessState("temple-0", restartTestGoalVersion-1, freshPing), "temple-1": prepared}),
+			expectedDelete:  "temple-1",
 			expectedRolling: true,
 			expectedUpdated: 2,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 has not reached the goal state in Ops Manager yet",
+			expectedReason:  "agent on pod temple-1 is waiting for node replacement",
 		},
 		{
-			name:            "a replaced pod with a stale agent ping blocks the replacement",
+			name:            "a waiting pod is deleted while a replaced pod has a stale agent ping",
 			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": restartTestProcessState("temple-0", restartTestGoalVersion, stalePing), "temple-1": prepared}),
+			expectedDelete:  "temple-1",
 			expectedRolling: true,
 			expectedUpdated: 2,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 has not reached the goal state in Ops Manager yet",
+			expectedReason:  "agent on pod temple-1 is waiting for node replacement",
 		},
 		{
-			name:            "a replaced pod without a process state blocks the replacement",
+			name:            "a waiting pod is deleted while a replaced pod has no process state",
 			members:         rolloutInProgress(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-1": prepared}, "temple-0"),
+			expectedDelete:  "temple-1",
 			expectedRolling: true,
 			expectedUpdated: 2,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 has not reached the goal state in Ops Manager yet",
+			expectedReason:  "agent on pod temple-1 is waiting for node replacement",
 		},
 		{
 			name:            "process names with the k8s/<namespace>/ prefix are matched",
@@ -398,74 +406,81 @@ func TestDecideNextRestart(t *testing.T) {
 			expectedReason:  "agent on pod temple-2 is waiting for node replacement",
 		},
 		{
-			name:            "a peer executing another step blocks the replacement",
+			name:            "a waiting pod is deleted while a peer is executing another step",
 			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": atGoalWith("temple-0", &om.ProcessExecution{AutomationConfigVersion: restartTestGoalVersion, Step: "StartFresh", ReportedAt: now}), "temple-2": preparedLast}),
+			expectedDelete:  "temple-2",
 			expectedRolling: true,
 			expectedUpdated: 0,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+			expectedReason:  "agent on pod temple-2 is waiting for node replacement",
 		},
 		{
-			name:            "a peer behind the goal without a step report blocks the replacement",
+			name:            "a waiting pod is deleted while a peer is behind the goal without a step report",
 			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": restartTestProcessState("temple-0", restartTestGoalVersion-1, freshPing), "temple-2": preparedLast}),
+			expectedDelete:  "temple-2",
 			expectedRolling: true,
 			expectedUpdated: 0,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+			expectedReason:  "agent on pod temple-2 is waiting for node replacement",
 		},
 		{
-			name:            "a peer with a pending plan and no step report blocks the replacement",
+			name:            "a waiting pod is deleted while a peer has a pending plan and no step report",
 			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": pendingPlan, "temple-2": preparedLast}),
+			expectedDelete:  "temple-2",
 			expectedRolling: true,
 			expectedUpdated: 0,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+			expectedReason:  "agent on pod temple-2 is waiting for node replacement",
 		},
 		{
-			name:            "a peer with a stale step report blocks the replacement",
+			name:            "a waiting pod is deleted while a peer has a stale step report",
 			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": atGoalWith("temple-0", restartTestWaitingExecution(restartTestGoalVersion, now.Add(-om.StaleProcessDuration-time.Minute))), "temple-2": preparedLast}),
+			expectedDelete:  "temple-2",
 			expectedRolling: true,
 			expectedUpdated: 0,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+			expectedReason:  "agent on pod temple-2 is waiting for node replacement",
 		},
 		{
-			name:            "a peer with a step report for another config version blocks the replacement",
+			name:            "a waiting pod is deleted while a peer has a step report for another config version",
 			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": atGoalWith("temple-0", restartTestWaitingExecution(restartTestGoalVersion-1, now)), "temple-2": preparedLast}),
+			expectedDelete:  "temple-2",
 			expectedRolling: true,
 			expectedUpdated: 0,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+			expectedReason:  "agent on pod temple-2 is waiting for node replacement",
 		},
 		{
-			name:            "a peer with a stale agent ping blocks the replacement",
+			name:            "a waiting pod is deleted while a peer has a stale agent ping",
 			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-0": restartTestProcessState("temple-0", restartTestGoalVersion, stalePing), "temple-2": preparedLast}),
+			expectedDelete:  "temple-2",
 			expectedRolling: true,
 			expectedUpdated: 0,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+			expectedReason:  "agent on pod temple-2 is waiting for node replacement",
 		},
 		{
-			name:            "a peer without a process state blocks the replacement",
+			name:            "a waiting pod is deleted while a peer is without a process state",
 			members:         rolloutStart(),
 			expectedPods:    3,
 			cluster:         restartTestCluster(map[string]agents.ProcessState{"temple-2": preparedLast}, "temple-0"),
+			expectedDelete:  "temple-2",
 			expectedRolling: true,
 			expectedUpdated: 0,
 			expectedReady:   3,
-			expectedReason:  "pod temple-0 is not settled in Ops Manager yet",
+			expectedReason:  "agent on pod temple-2 is waiting for node replacement",
 		},
 		{
 			name:            "pods on their own StatefulSet's revision are updated",
@@ -489,47 +504,51 @@ func TestDecideNextRestart(t *testing.T) {
 			expectedReason:  "agent on pod temple-a-1 is waiting for node replacement",
 		},
 		{
-			name:         "parked pods in different clusters are never replaced together",
+			name:         "parked pods in different clusters are replaced one per pass, first cluster first",
 			members:      twoClusters(clusterAWithOldPod, []corev1.Pod{restartTestPod("temple-b-0", restartTestOldRevision, true), restartTestPod("temple-b-1", restartTestClusterBUpdateRevision, true)}),
 			expectedPods: 4,
 			cluster: multiCluster(map[string]agents.ProcessState{
 				"temple-a-1": preparedMember("temple-a-1", restartTestReplacementExecution(restartTestGoalVersion, now)),
 				"temple-b-0": preparedMember("temple-b-0", restartTestReplacementExecution(restartTestGoalVersion, now)),
 			}),
+			expectedDelete:  "temple-a-1",
 			expectedRolling: true,
 			expectedUpdated: 2,
 			expectedReady:   4,
-			expectedReason:  "2 pods are waiting for node replacement (temple-a-1, temple-b-0), expected exactly one",
+			expectedReason:  "agent on pod temple-a-1 is waiting for node replacement",
 		},
 		{
-			name:            "a not ready pod in another cluster blocks the replacement",
+			name:            "a waiting pod is deleted while a pod in another cluster is not ready",
 			members:         twoClusters(clusterAWithOldPod, []corev1.Pod{restartTestPod("temple-b-0", restartTestClusterBUpdateRevision, true), restartTestPod("temple-b-1", restartTestClusterBUpdateRevision, false)}),
 			expectedPods:    4,
 			cluster:         multiCluster(map[string]agents.ProcessState{"temple-a-1": preparedMember("temple-a-1", restartTestReplacementExecution(restartTestGoalVersion, now))}),
+			expectedDelete:  "temple-a-1",
 			expectedRolling: true,
 			expectedUpdated: 3,
 			expectedReady:   3,
-			expectedReason:  "only 3 of 4 pods are ready",
+			expectedReason:  "agent on pod temple-a-1 is waiting for node replacement",
 		},
 		{
-			name:            "a member of another cluster that is not settled blocks the replacement",
+			name:            "a waiting pod is deleted while a member of another cluster is not settled",
 			members:         twoClusters(clusterAWithOldPod, []corev1.Pod{restartTestPod("temple-b-0", restartTestOldRevision, true), restartTestPod("temple-b-1", restartTestClusterBUpdateRevision, true)}),
 			expectedPods:    4,
 			cluster:         multiCluster(map[string]agents.ProcessState{"temple-a-1": preparedMember("temple-a-1", restartTestReplacementExecution(restartTestGoalVersion, now)), "temple-b-0": atGoalWith("temple-b-0", &om.ProcessExecution{AutomationConfigVersion: restartTestGoalVersion, Step: "StartFresh", ReportedAt: now})}),
+			expectedDelete:  "temple-a-1",
 			expectedRolling: true,
 			expectedUpdated: 2,
 			expectedReady:   4,
-			expectedReason:  "pod temple-b-0 is not settled in Ops Manager yet",
+			expectedReason:  "agent on pod temple-a-1 is waiting for node replacement",
 		},
 		{
-			name:            "expected pods are counted across clusters",
+			name:            "a waiting pod is deleted while the pods of another cluster are missing",
 			members:         twoClusters(clusterAWithOldPod, []corev1.Pod{restartTestPod("temple-b-0", restartTestClusterBUpdateRevision, true)}),
 			expectedPods:    4,
 			cluster:         multiCluster(map[string]agents.ProcessState{"temple-a-1": preparedMember("temple-a-1", restartTestReplacementExecution(restartTestGoalVersion, now))}),
+			expectedDelete:  "temple-a-1",
 			expectedRolling: true,
 			expectedUpdated: 2,
 			expectedReady:   3,
-			expectedReason:  "expected 4 pods, found 3",
+			expectedReason:  "agent on pod temple-a-1 is waiting for node replacement",
 		},
 		{
 			name:            "every pod is on the desired revision",
@@ -754,6 +773,33 @@ func TestCoordinateRestartsAcrossStatefulSets(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCoordinateRestartsReplacesLowestOrdinalFirst checks that of several waiting pods of one StatefulSet the lowest
+// ordinal is deleted, even when the client lists the pods in name order (temple-10 before temple-2).
+func TestCoordinateRestartsReplacesLowestOrdinalFirst(t *testing.T) {
+	ctx := context.Background()
+	sts := restartTestClusterStatefulSet("temple", 11)
+	var objects []client.Object
+	for i := range 11 {
+		pod := restartTestMemberPod(&sts, i, restartTestOldRevision, true)
+		objects = append(objects, &pod)
+	}
+	objects = append(objects, &sts)
+	c, _ := mock.NewDefaultFakeClient(objects...)
+	processes := []om.ProcessStatus{restartTestPreparedProcess("temple-10"), restartTestPreparedProcess("temple-2")}
+	for i := range 11 {
+		if i != 2 && i != 10 {
+			processes = append(processes, restartTestAtGoalProcess(fmt.Sprintf("temple-%d", i)))
+		}
+	}
+	targets := []restartTarget{{client: c, key: kube.ObjectKey(mock.TestNamespace, sts.Name)}}
+
+	_, st := coordinateRestarts(ctx, restartTestOMConnection(processes...), "temple", targets, zap.S())
+
+	assert.Equal(t, status.PhaseRunning, st.Phase())
+	restartTestAssertPodPresence(ctx, t, c, "temple-2", "temple-2")
+	restartTestAssertPodPresence(ctx, t, c, "temple-10", "temple-2")
 }
 
 // restartTestClusterObjects returns a StatefulSet with one member pod on the update revision and one on the old revision.
