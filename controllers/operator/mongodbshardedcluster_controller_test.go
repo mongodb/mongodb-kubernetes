@@ -537,6 +537,35 @@ func TestShardedClusterContainerImageTypeAnnotationWarning(t *testing.T) {
 	}
 }
 
+func TestShardedClusterStatusWarningsAreClearedAndNotAccumulated(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().SetShardCountSpec(1).Build()
+	sc.SetAnnotations(map[string]string{architectures.ContainerImageTypeAnnotation: "fake-invalid-container-image-type-1"})
+	reconciler, _, kubeClient, _, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.Static)
+	require.NoError(t, err)
+
+	countImageTypeWarnings := func() int {
+		count := 0
+		for _, warning := range sc.Status.Warnings {
+			if hasContainerImageTypeWarning([]status.Warning{warning}) {
+				count++
+			}
+		}
+		return count
+	}
+
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	assert.Equal(t, 1, countImageTypeWarnings(), "status warnings: %v", sc.Status.Warnings)
+
+	sc.SetAnnotations(map[string]string{architectures.ContainerImageTypeAnnotation: "fake-invalid-container-image-type-2"})
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	assert.Equal(t, 1, countImageTypeWarnings(), "changed warning must replace the old one: %v", sc.Status.Warnings)
+
+	sc.SetAnnotations(nil)
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	assert.Equal(t, 0, countImageTypeWarnings(), "warning must be cleared once its cause is fixed: %v", sc.Status.Warnings)
+}
+
 func TestReconcilePVCResizeShardedCluster(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
