@@ -129,7 +129,7 @@ def with_static_ga_internal(config: dict[str, str]) -> dict[str, str]:
 def get_migration_target_architecture() -> str:
     architecture = get_default_architecture()
     if architecture == "non-static":
-        return "static-ga"
+        return "static"
     if architecture in {"static", "static-ga"}:
         return "non-static"
     raise ValueError(f"unsupported default architecture: {architecture}")
