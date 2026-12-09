@@ -282,9 +282,7 @@ class TestOperatorDowngrade:
     Downgrade the Operator to 1.27, scale AppDB and ensure state correctness.
     """
 
-    def test_downscale_default_operator(
-        self, namespace: str
-    ):
+    def test_downscale_default_operator(self, namespace: str):
         downscale_operator_deployment(deployment_name=MULTI_CLUSTER_OPERATOR_NAME, namespace=namespace)
 
     def test_install_legacy_state_official_operator(

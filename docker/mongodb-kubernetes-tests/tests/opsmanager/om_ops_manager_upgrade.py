@@ -380,9 +380,7 @@ class TestMongoDbsVersionUpgrade:
         mdb.assert_connectivity()
         mdb.tester().assert_version(custom_mdb_version)
 
-    def test_agents_upgraded(
-        self, mdb: MongoDB, ops_manager: MongoDBOpsManager, custom_om_prev_version: str
-    ):
+    def test_agents_upgraded(self, mdb: MongoDB, ops_manager: MongoDBOpsManager, custom_om_prev_version: str):
         # The agents were requested to get upgraded immediately after Ops Manager upgrade.
         # Note, that this happens only for OM major/minor upgrade, so we need to check only this case
         prev_version = semver.VersionInfo.parse(custom_om_prev_version)

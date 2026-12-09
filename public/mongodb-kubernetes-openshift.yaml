@@ -525,8 +525,6 @@ spec:
               value: "quay.io/mongodb/mongodb-agent:107.0.21.8817-1"
             - name: RELATED_IMAGE_AGENT_IMAGE_107_0_22_8828_1
               value: "quay.io/mongodb/mongodb-agent:107.0.22.8828-1"
-            - name: RELATED_IMAGE_AGENT_IMAGE_107_0_23_8833_1
-              value: "quay.io/mongodb/mongodb-agent:107.0.23.8833-1"
             - name: RELATED_IMAGE_AGENT_IMAGE_108_0_1_8718_1
               value: "quay.io/mongodb/mongodb-agent:108.0.1.8718-1"
             - name: RELATED_IMAGE_AGENT_IMAGE_108_0_11_8830_1
@@ -581,6 +579,8 @@ spec:
               value: "quay.io/mongodb/mongodb-agent:109.0.2.9380-1"
             - name: RELATED_IMAGE_AGENT_IMAGE_109_0_3_9449_1
               value: "quay.io/mongodb/mongodb-agent:109.0.3.9449-1"
+            - name: RELATED_IMAGE_AGENT_IMAGE_110_0_0_9536_1
+              value: "quay.io/mongodb/mongodb-agent:110.0.0.9536-1"
             - name: RELATED_IMAGE_AGENT_IMAGE_12_0_35_7911_1
               value: "quay.io/mongodb/mongodb-agent:12.0.35.7911-1"
             - name: RELATED_IMAGE_AGENT_IMAGE_13_62_0_11507_1

@@ -176,9 +176,7 @@ class TestOperatorUpgrade:
 
 @pytest.mark.e2e_sharded_cluster_operator_upgrade_v1_27_to_mck
 class TestOperatorDowngrade:
-    def test_downscale_default_operator(
-        self, namespace: str
-    ):
+    def test_downscale_default_operator(self, namespace: str):
         downscale_operator_deployment(deployment_name=OPERATOR_NAME, namespace=namespace)
 
     def test_downgrade_to_legacy_deployment_state_meko(
