@@ -19,3 +19,4 @@ export CUSTOM_MDB_PREV_VERSION=6.0.16
 export CUSTOM_MDB_VERSION=7.0.5
 
 source "${script_dir}/variables/mongodb_search_dev"
+source "${script_dir}/variables/static_ga_agent"

@@ -33,3 +33,4 @@ export MDB_DEFAULT_ARCHITECTURE=static
 if [[ -n "${NAMESPACE:-}" ]]; then
   export MDB_WEBHOOK_NAME="mdbpolicy.${NAMESPACE}.mongodb.com"
 fi
+source "${script_dir}/variables/static_ga_agent"

@@ -13,3 +13,4 @@ export MDB_MAX_CONCURRENT_RECONCILES=1
 export MDB_DEFAULT_ARCHITECTURE=static
 export KUBE_ENVIRONMENT_NAME=performance
 
+source "${script_dir}/variables/static_ga_agent"

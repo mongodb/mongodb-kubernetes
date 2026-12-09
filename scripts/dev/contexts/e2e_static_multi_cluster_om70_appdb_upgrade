@@ -27,3 +27,4 @@ export OM_ORGID=""
 # but we can unify once we are done with unified operator
 # installation for both multicluster and single cluster setups.
 export OPERATOR_NAME="mongodb-kubernetes-operator-multi-cluster"
+source "${script_dir}/variables/static_ga_agent"

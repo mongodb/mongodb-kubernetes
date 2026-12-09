@@ -14,3 +14,4 @@ export CUSTOM_OM_VERSION
 export MDB_DEFAULT_ARCHITECTURE=static
 # MDB supports s390x on RHEL9 only from 8.0.12 onwards
 export CUSTOM_MDB_VERSION=8.0.12-ent
+source "${script_dir}/variables/static_ga_agent"
