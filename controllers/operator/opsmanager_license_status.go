@@ -91,7 +91,7 @@ func licenseFailed(err error) workflow.Status {
 
 // licenseRequestFailed returns Pending when Ops Manager gave no answer, such as while its AppDB has no primary.
 func licenseRequestFailed(err error) workflow.Status {
-	if apiErr := (*apierror.Error)(nil); errors.As(err, &apiErr) && apiErr.Status == nil {
+	if apiErr, ok := errors.AsType[*apierror.Error](err); ok && apiErr.Status == nil {
 		return workflow.Pending("Waiting for Ops Manager to answer the license request: %s", err.Error())
 	}
 	return licenseFailed(err)
