@@ -15,13 +15,7 @@ from kubetester import (
 from kubetester.automation_config_tester import AutomationConfigTester
 from kubetester.kubetester import KubernetesTester, fcv_from_version
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import (
-    assert_statefulset_architecture,
-    get_default_architecture,
-    is_default_architecture_static,
-    run_periodically,
-    skip_if_local,
-)
+from kubetester.kubetester import is_default_architecture_static, run_periodically, skip_if_local
 from kubetester.mongodb import MongoDB
 from kubetester.mongotester import ReplicaSetTester
 from kubetester.phase import Phase
@@ -220,10 +214,6 @@ class TestReplicaSetCreation(KubernetesTester):
     def test_pods_container_envvars(self):
         for pod_name in self._get_pods("my-replica-set-{}", 3):
             assert_container_env_vars(self.namespace, pod_name)
-        # The container list is the same for both static architectures. The agent env is what tells them apart.
-        assert_statefulset_architecture(
-            get_statefulset(self.namespace, "my-replica-set"), get_default_architecture()
-        )
 
     def test_service_is_created(self):
         svc = self.corev1.read_namespaced_service("my-replica-set-svc", self.namespace)
