@@ -155,6 +155,7 @@ check fails unless the PR has one of `evergreen:e2e-skip`, `evergreen:e2e-all`, 
 | `evergreen:e2e-light`      | `e2e_test_suite`     | ~170 tasks tagged `e2e_light`: smallest subset (strict subset of `e2e-medium`) for most PRs                    |
 | `evergreen:e2e-static`     | `static`             | Full static matrix. Seldom used: `evergreen:e2e-static-light` is almost always the better choice; apply it only when deliberately chosen |
 | `evergreen:e2e-static-light` | `static_light`       | ~230 tasks: one static run per scenario (MDB, OM9, operator, OLM, custom domain, multi-cluster) + shared init/build; the default static choice for PRs |
+| `evergreen:e2e-legacy-static` | `legacy_static`    | One legacy static smoke per setup that can fail differently: kind replica set, multi-cluster replica set, OM9 AppDB, OpenShift, IBM Z |
 | `evergreen:e2e-non-static` | `non_static`         | Non-static e2e variants + shared init/build                                                                    |
 | `evergreen:multi-cluster`  | `multi_cluster`      | Non-static multi-cluster variants only (kind, 2 clusters, OM AppDB, OM70 upgrade, OM80 search, operator-not-in-mesh) |
 | `evergreen:e2e-cloudqa`    | `cloudqa`            | Cloud QA variants (excluding OpenShift)                                                                        |
@@ -210,6 +211,7 @@ can be triggered manually via CLI aliases; most can also be pulled into a PR via
 | Alias        | Description                                                   | Runs on PRs                           |
 |--------------|---------------------------------------------------------------|---------------------------------------|
 | `static_light` | Light static set: one run per scenario + shared init/build   | With `evergreen:e2e-static-light` label (default) |
+| `legacy_static` | One legacy static smoke per setup that can fail differently | With `evergreen:e2e-legacy-static` label |
 | `static`       | Full static matrix (`e2e_static_*`, shared init/build)        | With `evergreen:e2e-static` label (seldom used) |
 | `non_static` | Non-static container variants (shared init/build)             | With `evergreen:e2e-non-static` label |
 | `om7`        | Ops Manager 7.0 variants (static and non-static)              | With `evergreen:om7` label            |
