@@ -36,8 +36,6 @@ variables:
         variant: init_test_run
       - name: build_database_image_ubi
         variant: init_test_run
-      - name: build_mongodb_proxy_image
-        variant: init_test_run
       - name: build_readiness_probe_image
         variant: init_test_run
       - name: build_version_upgrade_hook_image
@@ -179,8 +177,6 @@ variables:
 
   - &base_om7_dependency_with_race
     depends_on:
-      - name: build_mongodb_proxy_image
-        variant: init_test_run
       - name: build_om_images
         variant: build_om70_images
       - name: build_operator_race_ubi
@@ -211,8 +207,6 @@ variables:
         variant: init_test_run
       - name: build_database_image_ubi
         variant: init_test_run
-      - name: build_mongodb_proxy_image
-        variant: init_test_run
       - name: build_readiness_probe_image
         variant: init_test_run
       - name: build_version_upgrade_hook_image
@@ -240,8 +234,6 @@ variables:
       - name: build_init_database_image_ubi
         variant: init_test_run
       - name: build_database_image_ubi
-        variant: init_test_run
-      - name: build_mongodb_proxy_image
         variant: init_test_run
       - name: build_readiness_probe_image
         variant: init_test_run
@@ -1767,6 +1759,9 @@ task_groups:
       - e2e_olm_meko_operator_upgrade_with_resources
 
 buildvariants:
+  ## OCP version drift check — opens a PR if the cluster version has changed
+  ## and kubernetes-versions.json is out of date.
+
   - name: check_ocp_version_drift
     display_name: check_ocp_version_drift
     tags: [ "staging", "ocp_version_drift" ]
@@ -1872,12 +1867,6 @@ buildvariants:
     run_on:
       - ubuntu2404-large
     depends_on:
-      - name: build_database_image_ubi
-        variant: init_test_run
-      - name: build_readiness_probe_image
-        variant: init_test_run
-      - name: build_version_upgrade_hook_image
-        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_test_image
@@ -1885,8 +1874,6 @@ buildvariants:
       - name: build_init_om_images_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
-        variant: init_test_run
-      - name: build_mongodb_proxy_image
         variant: init_test_run
       - name: publish_helm_chart
         variant: init_test_run
@@ -1976,6 +1963,7 @@ buildvariants:
       - name: e2e_ops_manager_kind_6_0_only_task_group
       - name: e2e_operator_upgrade_only_task_group
 
+  # Isolated Ops Manager Tests for 6.0 version - kept for on-demand testing only
   - name: e2e_static_om60_kind_ubi
     display_name: e2e_static_om60_kind_ubi
     tags: [ "manual_patch", "e2e_test_suite" ]
@@ -2178,13 +2166,13 @@ buildvariants:
       - rhel9-power-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
         variant: init_test_run
       - name: build_database_image_ubi
-        variant: init_test_run
-      - name: build_mongodb_proxy_image
         variant: init_test_run
       - name: build_test_image_ibm_power
         variant: init_test_run_ibm_power
@@ -2201,13 +2189,13 @@ buildvariants:
       - rhel9-power-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
         variant: init_test_run
       - name: build_database_image_ubi
-        variant: init_test_run
-      - name: build_mongodb_proxy_image
         variant: init_test_run
       - name: build_test_image_ibm_power
         variant: init_test_run_ibm_power
@@ -2245,11 +2233,11 @@ buildvariants:
       - rhel9-zseries-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
-        variant: init_test_run
-      - name: build_mongodb_proxy_image
         variant: init_test_run
       - name: build_test_image_ibm_z
         variant: init_test_run_ibm_z
@@ -2266,11 +2254,11 @@ buildvariants:
       - rhel9-zseries-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
-        variant: init_test_run
-      - name: build_mongodb_proxy_image
         variant: init_test_run
       - name: build_test_image_ibm_z
         variant: init_test_run_ibm_z
@@ -2306,11 +2294,11 @@ buildvariants:
       - ubuntu2404-arm64-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
-        variant: init_test_run
-      - name: build_mongodb_proxy_image
         variant: init_test_run
       - name: build_test_image_arm
         variant: init_test_run_arm
@@ -2326,11 +2314,11 @@ buildvariants:
       - ubuntu2404-arm64-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
-        variant: init_test_run
-      - name: build_mongodb_proxy_image
         variant: init_test_run
       - name: build_test_image_arm
         variant: init_test_run_arm
@@ -2529,12 +2517,6 @@ buildvariants:
     run_on:
       - ubuntu2404-large
     depends_on:
-      - name: build_database_image_ubi
-        variant: init_test_run
-      - name: build_readiness_probe_image
-        variant: init_test_run
-      - name: build_version_upgrade_hook_image
-        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_test_image
@@ -2544,8 +2526,6 @@ buildvariants:
       - name: prepare_and_upload_openshift_bundles_for_e2e
         variant: init_tests_with_olm
       - name: build_init_database_image_ubi
-        variant: init_test_run
-      - name: build_mongodb_proxy_image
         variant: init_test_run
     tasks:
       - name: e2e_kind_olm_group
