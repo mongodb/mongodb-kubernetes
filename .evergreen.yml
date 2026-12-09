@@ -120,6 +120,7 @@ variables:
     setup_task:
       - func: cleanup_exec_environment
       - func: configure_docker_auth
+      - func: login_search_rapid_releases_ecr
       - func: switch_context
       - func: setup_kubernetes_environment
       - func: setup_cloud_qa
@@ -134,6 +135,7 @@ variables:
     setup_task:
       - func: cleanup_exec_environment
       - func: configure_docker_auth
+      - func: login_search_rapid_releases_ecr
       - func: setup_kubernetes_environment
       - func: switch_context
     teardown_task_can_fail_task: true
