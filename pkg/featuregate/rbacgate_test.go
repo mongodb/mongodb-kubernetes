@@ -44,7 +44,7 @@ func ssarClient(allowed *atomic.Bool, probes *atomic.Int32, createErr error) cli
 }
 
 func entryWithClient(c client.Client) multicluster.Entry {
-	return multicluster.Entry{Cluster: multicluster.New(c), Client: c, ResourceName: "member-cluster"}
+	return multicluster.Entry{Cluster: multicluster.New(c, nil), Client: c, ResourceName: "member-cluster"}
 }
 
 func TestRBACGateDisabledReasons(t *testing.T) {

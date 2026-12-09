@@ -517,7 +517,7 @@ func TestRoleRefsRealGateProbe(t *testing.T) {
 	controller.clusterMongoDBRolesGate = featuregate.NewClusterMongoDBRolesGate("test-own-cluster", provider)
 	controller.memberClustersProvider = provider
 	controller.clusterIdentity = "test-own-cluster"
-	provider.Set(ctx, "test-own-cluster", multicluster.Entry{Cluster: multicluster.NewWithCache(memberClient, &informertest.FakeInformers{Scheme: s}), Client: memberClient, ResourceName: "own-cluster"})
+	provider.Set(ctx, "test-own-cluster", multicluster.Entry{Cluster: multicluster.New(memberClient, &informertest.FakeInformers{Scheme: s}), Client: memberClient, ResourceName: "own-cluster"})
 	watchCtrl := &startingWatchController{ctx: ctx, queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())}
 	defer watchCtrl.queue.ShutDown()
 	controller.clusterMongoDBRolesWatch = watch.NewLazyWatch(watchCtrl, &role.ClusterMongoDBRole{}, &handler.EnqueueRequestForObject{})

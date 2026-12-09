@@ -53,7 +53,7 @@ func (f *startingController) GetLogger() logr.Logger { return logr.Discard() }
 
 func newTestEntry(c cache.Cache) multicluster.Entry {
 	kubeClient := fake.NewClientBuilder().Build()
-	return multicluster.Entry{Cluster: multicluster.NewWithCache(kubeClient, c), Client: kubeClient, ResourceName: "member-cluster"}
+	return multicluster.Entry{Cluster: multicluster.New(kubeClient, c), Client: kubeClient, ResourceName: "member-cluster"}
 }
 
 // blockingCache never hands out an informer, like a real cache whose informer can't sync

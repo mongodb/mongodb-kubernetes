@@ -2833,7 +2833,7 @@ func getFakeMultiClusterMapWithoutInterceptor(clusters []string) map[string]clie
 	clientMap := make(map[string]client.Client)
 
 	for _, e := range clusters {
-		memberCluster := multicluster.New(kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build()))
+		memberCluster := multicluster.New(kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build()), nil)
 		clientMap[e] = memberCluster.GetClient()
 	}
 	return clientMap

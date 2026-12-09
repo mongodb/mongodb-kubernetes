@@ -64,13 +64,6 @@ func (m *MockedCluster) Start(ctx context.Context) error {
 	return nil
 }
 
-func New(client client.Client) *MockedCluster {
-	return &MockedCluster{
-		client: client,
-	}
-}
-
-// NewWithCache returns a MockedCluster whose GetCache returns c.
-func NewWithCache(client client.Client, c cache.Cache) *MockedCluster {
+func New(client client.Client, c cache.Cache) *MockedCluster {
 	return &MockedCluster{client: client, cache: c}
 }
