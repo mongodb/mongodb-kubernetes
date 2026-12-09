@@ -33,6 +33,7 @@ fi
 
 context_file="${contexts_dir}/${context}"
 local_development_default_file="${contexts_dir}/local-defaults-context"
+static_ga_agent_file="${contexts_dir}/static-ga-agent"
 resolve_agent_version_file="${contexts_dir}/resolve-agent-version.sh"
 override_context_file="${contexts_dir}/private-context-override"
 additional_override_file="${contexts_dir}/${additional_override}"
@@ -53,6 +54,8 @@ if [ -n "${EVR_TASK_ID-}" ]; then
   # shellcheck disable=SC1090
   source "${context_file}"
   # shellcheck disable=SC1090
+  source "${static_ga_agent_file}"
+  # shellcheck disable=SC1090
   source "${resolve_agent_version_file}"
   export CURRENT_VARIANT_CONTEXT="${context}"
   current_envs=$(export -p)
@@ -61,11 +64,11 @@ else
   # defined.
   # Source order (first -> last; later steps win):
   #   1. local-defaults-context
-  #   2. variant context file
+  #   2. variant context file (and static-ga-agent when the variant selects static-ga)
   #   3. additional override (optional fzf arg)
   #   4. resolve-agent-version.sh  — AGENT_* from CUSTOM_OM_VERSION (release.json)
   #   5. private-context-override  — optional; highest precedence
-  base_command="source ${local_development_default_file} && source ${context_file}"
+  base_command="source ${local_development_default_file} && source ${context_file} && source ${static_ga_agent_file}"
   if [ -n "${additional_override}" ]; then
       echo "Using additional override file: ${additional_override_file}."
       base_command+=" && source ${additional_override_file}"
