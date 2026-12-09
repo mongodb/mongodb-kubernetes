@@ -177,7 +177,7 @@ class TestOperatorUpgrade:
 @pytest.mark.e2e_sharded_cluster_operator_upgrade_v1_27_to_mck
 class TestOperatorDowngrade:
     def test_downscale_default_operator(
-        self, namespace: str, sharded_cluster: MongoDB, operator_installation_config: dict[str, str]
+        self, namespace: str
     ):
         downscale_operator_deployment(deployment_name=OPERATOR_NAME, namespace=namespace)
 
