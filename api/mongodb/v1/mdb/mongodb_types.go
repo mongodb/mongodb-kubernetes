@@ -2279,6 +2279,7 @@ type ExternalAccessConfiguration struct {
 
 	// An external domain that is used for exposing MongoDB to the outside world.
 	// +optional
+	// +kubebuilder:validation:MinLength=1
 	ExternalDomain *string `json:"externalDomain,omitempty"`
 }
 

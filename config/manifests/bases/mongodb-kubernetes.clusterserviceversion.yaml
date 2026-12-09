@@ -380,6 +380,16 @@ spec:
       kind: MongoDBCommunity
       name: mongodbcommunity.mongodbcommunity.mongodb.com
       version: v1
+    - description: VoyageAI Model Deployment
+      displayName: VoyageAI Model Deployment
+      kind: VoyageAI
+      name: voyageais.ai.mongodb.com
+      version: v1
+    - description: VoyageAI Model Router
+      displayName: VoyageAI Model Router
+      kind: VoyageRouter
+      name: voyagerouters.ai.mongodb.com
+      version: v1
   description: |
     MongoDB Controllers for Kubernetes (MCK) is an open-source project. It represents a merge of the previous
     MongoDB Community Operator (MCO) and MongoDB Enterprise Kubernetes Operator (MEKO).
