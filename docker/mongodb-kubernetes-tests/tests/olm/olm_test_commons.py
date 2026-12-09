@@ -9,7 +9,6 @@ import requests
 from kubeobject import CustomObject
 from kubernetes import client
 from kubetester import run_periodically
-from kubetester.kubetester import get_default_architecture
 
 
 def custom_object_from_yaml(yaml_string: str) -> CustomObject:
