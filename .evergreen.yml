@@ -1749,6 +1749,7 @@ task_groups:
       # we need to repeat them because we are overriding the setup_task variable of the YAML anchor
       - func: cleanup_exec_environment
       - func: configure_docker_auth
+      - func: login_search_rapid_releases_ecr
       - func: setup_kubernetes_environment
       - func: setup_prepare_openshift_bundles
       - func: install_olm

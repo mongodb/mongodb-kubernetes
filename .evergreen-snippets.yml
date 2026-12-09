@@ -26,6 +26,7 @@ variables:
       - func: download_kube_tools
       - func: configure_docker_auth
       - func: switch_context
+      - func: login_search_rapid_releases_ecr
       - func: setup_kubernetes_environment
       - func: python_venv
       - func: setup_cloud_qa
@@ -55,6 +56,7 @@ variables:
       # exhaust the defaults, crashing kube-proxy on the nodes and breaking all
       # pod -> clusterIP networking. Same setup the e2e multi-cluster variants use.
       - func: setup_building_host
+      - func: login_search_rapid_releases_ecr
       - func: setup_kubernetes_environment
       - func: setup_cloud_qa
       - func: download_kubectl_plugin

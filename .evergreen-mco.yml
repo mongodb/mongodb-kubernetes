@@ -15,6 +15,7 @@ task_groups:
   setup_task:
   - func: cleanup_exec_environment
   - func: configure_docker_auth
+  - func: login_search_rapid_releases_ecr
   - func: setup_kubernetes_environment
   tasks:
   - feature_compatibility_version
