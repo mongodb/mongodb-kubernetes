@@ -940,13 +940,127 @@ task_groups:
       - e2e_voyage_router_tls
       - e2e_voyage_router_lifecycle
 
-  # One existing test, run with the legacy static architecture. The variant context sets
-  # MDB_DEFAULT_ARCHITECTURE=static, so the test reads "static" instead of "static-ga".
+  # The existing static task group, run with the legacy static architecture. The variant
+  # context sets MDB_DEFAULT_ARCHITECTURE=static. Three tasks stay out. The two migration
+  # tasks skip unless the variant is static-ga. The replication state task skips on legacy
+  # static.
   - name: e2e_legacy_static_task_group
     max_hosts: -1
     <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
     tasks:
+      # e2e_kube_only_task_group
+      - e2e_replica_set_config_map
+      - e2e_replica_set_exposed_externally
+      - e2e_replica_set_pv
+      - e2e_replica_set_pv_multiple
+      - e2e_sharded_cluster_pv
+      - e2e_sharded_cluster_recovery
+      - e2e_replica_set_tls_default
+      - e2e_replica_set_tls_override
+      - e2e_replica_set_ignore_unknown_users
+      # e2e_core_task_group
+      - e2e_all_mongodb_resources_parallel
+      - e2e_multiple_cluster_failures
+      - e2e_replica_set_custom_podspec
+      - e2e_replica_set_report_pending_pods
+      - e2e_replica_set_upgrade_downgrade
+      - e2e_replica_set_agent_flags_and_readinessProbe
+      - e2e_sharded_cluster
+      - e2e_sharded_cluster_secret
+      - e2e_sharded_cluster_upgrade_downgrade
+      - e2e_sharded_cluster_custom_podspec
+      - e2e_sharded_cluster_agent_flags
+      - e2e_replica_set_process_hostnames
+      - e2e_replica_set_member_options
+      # e2e_replication_state_awareness: skipped on static containers (@skip_if_static_containers) since
+      # it fails on e2e_static_mdb_kind_ubi_cloudqa; needs investigation.
+      # e2e_tls_task_group
+      - e2e_replica_set_tls_allow
+      - e2e_replica_set_tls_prefer
+      - e2e_replica_set_tls_require_upgrade
+      - e2e_tls_rs_additional_certs
+      - e2e_tls_sc_additional_certs
+      - e2e_tls_rs_intermediate_ca
+      - e2e_tls_sharded_cluster_certs_prefix
+      - e2e_replica_set_no_tls_no_status_is_set
+      - e2e_feature_controls_authentication
       - e2e_replica_set
+      - e2e_replica_set_liveness_probe
+      - e2e_replica_set_mongod_options
+      - e2e_replica_set_readiness_probe
+      - e2e_replica_set_update_delete_parallel
+      - e2e_sharded_cluster_scale_shards
+      - e2e_sharded_cluster_scale_shards_name_overrides
+      - e2e_sharded_cluster_shard_overrides
+      - e2e_sharded_cluster_mongod_options_and_log_rotation
+      - e2e_tls_rs_external_access
+      - e2e_replica_set_tls_require
+      - e2e_replica_set_tls_require_custom_ca_path
+      - e2e_replica_set_tls_certs_secret_prefix
+      - e2e_disable_tls_and_scale
+      - e2e_replica_set_tls_require_and_disable
+      - e2e_replica_set_tls_require_to_allow
+      # e2e_x509_task_group
+      - e2e_configure_tls_and_x509_simultaneously_rs
+      - e2e_configure_tls_and_x509_simultaneously_sc
+      - e2e_tls_x509_rs
+      - e2e_tls_x509_sc
+      - e2e_tls_x509_configure_all_options_rs
+      - e2e_tls_x509_configure_all_options_sc
+      - e2e_tls_x509_user_connectivity
+      - e2e_tls_x509_users_addition_removal
+      - e2e_replica_set_tls_process_hostnames
+      # e2e_ldap_task_group
+      - e2e_replica_set_ldap
+      - e2e_sharded_cluster_ldap
+      - e2e_replica_set_ldap_tls
+      - e2e_replica_set_ldap_user_to_dn_mapping
+      - e2e_replica_set_ldap_agent_auth
+      - e2e_replica_set_ldap_agent_client_certs
+      - e2e_replica_set_ldap_custom_roles
+      - e2e_replica_set_update_roles_no_privileges
+      - e2e_replica_set_ldap_group_dn
+      - e2e_replica_set_ldap_group_dn_with_x509_agent
+      # e2e_scram_sha_task_group_with_manually_generated_certs
+      - e2e_replica_set_scram_sha_256_user_connectivity
+      - e2e_replica_set_scram_sha_256_user_first
+      - e2e_replica_set_scram_sha_1_user_connectivity
+      - e2e_replica_set_scram_sha_1_upgrade
+      - e2e_replica_set_scram_x509_ic_manual_certs
+      - e2e_replica_set_scram_x509_internal_cluster
+      - e2e_sharded_cluster_scram_sha_1_upgrade
+      - e2e_sharded_cluster_scram_sha_256_user_connectivity
+      - e2e_sharded_cluster_scram_sha_1_user_connectivity
+      - e2e_sharded_cluster_scram_x509_ic_manual_certs
+      - e2e_sharded_cluster_scram_x509_internal_cluster
+      - e2e_sharded_cluster_external_access
+      - e2e_replica_set_scram_sha_256_switch_project
+      - e2e_sharded_cluster_scram_sha_256_switch_project
+      - e2e_replica_set_scram_sha_1_switch_project
+      - e2e_sharded_cluster_scram_sha_1_switch_project
+      # TODO CLOUDP-349093 - Disabled these tests as they don't use the password secret, and project migrations aren't fully supported yet.
+      # e2e_sharded_cluster_x509_switch_project
+      # e2e_replica_set_x509_switch_project
+      # e2e_replica_set_ldap_switch_project
+      # e2e_sharded_cluster_ldap_switch_project
+      # e2e_auth_transitions_task_group
+      - e2e_replica_set_scram_sha_and_x509
+      - e2e_replica_set_x509_to_scram_transition
+      - e2e_sharded_cluster_scram_sha_and_x509
+      - e2e_sharded_cluster_x509_to_scram_transition
+      - e2e_sharded_cluster_internal_cluster_transition
+      - e2e_vault_setup
+      - e2e_vault_setup_tls
+      # this test will either migrate from static to non-static or the other way around
+      - e2e_replica_set_pv_resize
+      - e2e_sharded_cluster_pv_resize
+      - e2e_community_and_meko_replicaset_scale
+      # OIDC test group
+      - e2e_replica_set_oidc_m2m_group
+      - e2e_replica_set_oidc_m2m_user
+      - e2e_replica_set_oidc_workforce
+      - e2e_sharded_cluster_oidc_m2m_group
+      - e2e_sharded_cluster_oidc_m2m_user
 
   # This is the task group that contains all the tests run in the e2e_mdb_kind_ubi_cloudqa build variant
   - name: e2e_mdb_kind_cloudqa_task_group
@@ -1875,7 +1989,7 @@ buildvariants:
       - name: e2e_mdb_container_image_type_task_group
 
   # Same host and images as the static variant above. The context selects legacy static,
-  # and the group runs the existing replica set test on that architecture.
+  # and the group runs the existing static task group on that architecture.
   - name: e2e_legacy_static_mdb_kind_ubi_cloudqa
     batchtime: 60
     display_name: e2e_legacy_static_mdb_kind_ubi_cloudqa
