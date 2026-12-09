@@ -120,6 +120,14 @@ rules:
       - get
       - list
       - watch
+  - apiGroups:
+      - operator.mongodb.com
+    resources:
+      - memberclusters/status
+    verbs:
+      - get
+      - patch
+      - update
 ---
 # Source: mongodb-kubernetes/templates/operator-roles-base.yaml
 kind: RoleBinding

@@ -5,6 +5,25 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// MemberCluster status condition types.
+const (
+	// MemberClusterConditionTypeRegistered is True when the operator holds a live
+	// member-cluster client built from this CR's current spec and credential Secret.
+	MemberClusterConditionTypeRegistered = "Registered"
+)
+
+// MemberCluster status condition reasons.
+const (
+	// MemberClusterConditionReasonRegistered is used with Registered=True.
+	MemberClusterConditionReasonRegistered = "Registered"
+	// MemberClusterConditionReasonClusterNameConflict is used with Registered=False when
+	// another MemberCluster CR owns spec.clusterName.
+	MemberClusterConditionReasonClusterNameConflict = "ClusterNameConflict"
+	// MemberClusterConditionReasonInvalidCredentials is used with Registered=False when the
+	// credential Secret does not hold usable credentials for the member cluster.
+	MemberClusterConditionReasonInvalidCredentials = "InvalidCredentials"
+)
+
 // MemberClusterSpec defines the desired state of MemberCluster.
 type MemberClusterSpec struct {
 	// ClusterName is the logical cluster identity used to resolve clusterSpecList[].clusterName
@@ -26,6 +45,8 @@ type MemberClusterSpec struct {
 // MemberClusterStatus defines the observed state of MemberCluster.
 type MemberClusterStatus struct {
 	// Conditions reflect the current status of the member cluster.
+	// The Registered condition is True when the operator holds a live client for this
+	// member cluster built from the current spec and credential Secret.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -42,6 +63,7 @@ type MemberClusterStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=memberclusters,scope=Namespaced,shortName=mc
 // +kubebuilder:printcolumn:name="Cluster Name",type="string",JSONPath=".spec.clusterName"
+// +kubebuilder:printcolumn:name="Registered",type="string",JSONPath=".status.conditions[?(@.type==\"Registered\")].status"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 type MemberCluster struct {
 	metav1.TypeMeta   `json:",inline"`
