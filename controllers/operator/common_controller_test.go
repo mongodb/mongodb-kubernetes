@@ -18,11 +18,15 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/xerrors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -481,7 +485,7 @@ func TestErrorWhenRoleRefsConfiguredAndGateDisabled(t *testing.T) {
 // cluster client: the role is resolved and the watch attached when the SSAR allows, and
 // the friendly error is returned when it denies.
 func TestRoleRefsRealGateProbe(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	roleResource := role.DefaultClusterMongoDBRoleBuilder().Build()
 	roleRefs := []mdbv1.MongoDBRoleRef{
 		{
@@ -513,8 +517,9 @@ func TestRoleRefsRealGateProbe(t *testing.T) {
 	controller.clusterMongoDBRolesGate = featuregate.NewClusterMongoDBRolesGate("test-own-cluster", provider)
 	controller.memberClustersProvider = provider
 	controller.clusterIdentity = "test-own-cluster"
-	provider.Set(ctx, "test-own-cluster", multicluster.Entry{Cluster: multicluster.New(memberClient), Client: memberClient, ResourceName: "own-cluster"})
-	watchCtrl := &omCertificateWatchController{}
+	provider.Set(ctx, "test-own-cluster", multicluster.Entry{Cluster: multicluster.NewWithCache(memberClient, &informertest.FakeInformers{Scheme: s}), Client: memberClient, ResourceName: "own-cluster"})
+	watchCtrl := &startingWatchController{ctx: ctx, queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())}
+	defer watchCtrl.queue.ShutDown()
 	controller.clusterMongoDBRolesWatch = watch.NewLazyWatch(watchCtrl, &role.ClusterMongoDBRole{}, &handler.EnqueueRequestForObject{})
 
 	allowed.Store(true)
@@ -523,12 +528,26 @@ func TestRoleRefsRealGateProbe(t *testing.T) {
 	require.Len(t, roles, 1)
 	assert.Equal(t, roleResource.Spec.Role, roles[0].Role)
 	// The first getRoles that resolves roleRefs attaches the ClusterMongoDBRole watch.
-	assert.Len(t, watchCtrl.sources, 1)
+	assert.Equal(t, 1, watchCtrl.watches)
 
 	allowed.Store(false)
 	_, err = controller.getRoles(ctx, rs.Spec.DbCommonSpec, kube.ObjectKeyFromApiObject(rs))
 	require.Error(t, err)
 	assert.Equal(t, `spec.security.roleRefs is set, but this operator cannot use ClusterMongoDBRole: the ServiceAccount on member cluster "test-own-cluster" is not allowed to get clustermongodbroles.mongodb.com`, err.Error())
+}
+
+// startingWatchController starts sources on Watch, like a started controller, and counts
+// them.
+type startingWatchController struct {
+	controller.Controller
+	ctx     context.Context
+	queue   workqueue.TypedRateLimitingInterface[reconcile.Request]
+	watches int
+}
+
+func (c *startingWatchController) Watch(src source.Source) error {
+	c.watches++
+	return src.Start(c.ctx, c.queue)
 }
 
 func TestEnsureRolesErrors(t *testing.T) {

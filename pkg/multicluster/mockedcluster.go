@@ -17,6 +17,7 @@ var _ cluster.Cluster = &MockedCluster{}
 
 type MockedCluster struct {
 	client client.Client
+	cache  cache.Cache
 }
 
 func (m *MockedCluster) GetHTTPClient() *http.Client {
@@ -44,7 +45,7 @@ func (m *MockedCluster) GetFieldIndexer() client.FieldIndexer {
 }
 
 func (m *MockedCluster) GetCache() cache.Cache {
-	return nil
+	return m.cache
 }
 
 func (m *MockedCluster) GetEventRecorderFor(name string) record.EventRecorder {
@@ -67,4 +68,9 @@ func New(client client.Client) *MockedCluster {
 	return &MockedCluster{
 		client: client,
 	}
+}
+
+// NewWithCache returns a MockedCluster whose GetCache returns c.
+func NewWithCache(client client.Client, c cache.Cache) *MockedCluster {
+	return &MockedCluster{client: client, cache: c}
 }

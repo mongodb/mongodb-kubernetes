@@ -294,7 +294,7 @@ func (r *ReconcileCommonController) getRoles(ctx context.Context, db mdbv1.DbCom
 			return nil, clusterMongoDBRolesUnavailableErr(fmt.Sprintf("member cluster %q is not registered", r.clusterIdentity))
 		}
 		if r.clusterMongoDBRolesWatch != nil {
-			if err := r.clusterMongoDBRolesWatch.Ensure(entry); err != nil {
+			if err := r.clusterMongoDBRolesWatch.Ensure(ctx, entry); err != nil {
 				return nil, xerrors.Errorf("failed to watch ClusterMongoDBRole resources on member cluster %q: %w", r.clusterIdentity, err)
 			}
 		}
