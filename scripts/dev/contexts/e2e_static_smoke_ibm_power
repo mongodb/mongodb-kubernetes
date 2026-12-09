@@ -12,5 +12,6 @@ CUSTOM_OM_VERSION=$(grep -E "^\s*-\s*&ops_manager_70_latest\s+(\S+)\s+#" <"${PRO
 export CUSTOM_OM_VERSION
 
 export MDB_DEFAULT_ARCHITECTURE=static
+export MDB_STATIC_GA_INTERNAL=true
 # MDB supports ppc64le on RHEL9 only from 8.0.12 onwards
 export CUSTOM_MDB_VERSION=8.0.12-ent
