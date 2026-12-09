@@ -27,7 +27,7 @@
     {
       "7": {
         "opsManagerVersion": "7.0.23",
-        "agentVersion": "107.0.23.8833-1"
+        "agentVersion": "110.0.0.9536-1"
       }
     },
     {
@@ -284,7 +284,7 @@
             "tools_version": "100.14.1"
           },
           "7.0.23": {
-            "agent_version": "107.0.23.8833-1",
+            "agent_version": "110.0.0.9536-1",
             "tools_version": "100.14.1"
           },
           "8.0.21": {

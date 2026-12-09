@@ -115,7 +115,7 @@ def test_stateful_sets_spec_updated(sc: MongoDB):
             assert "mongodb-enterprise-database" in container_names
             assert "sharded-cluster-sidecar" in container_names
 
-            resources = containers[2].resources
+            resources = next(c for c in containers if c.name == "sharded-cluster-sidecar").resources
         else:
             containers = shard1_sts.spec.template.spec.containers
             assert len(containers) == 2
