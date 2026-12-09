@@ -66,10 +66,8 @@ class MongoDBOpsManager(CustomObject, MongoDBCommon):
         return om
 
     def trigger_architecture_migration(self):
-        """Move the resource to another architecture by rewriting its architecture annotation."""
         self.load()
-        target = get_migration_target_architecture()
-        self["metadata"]["annotations"].update({"mongodb.com/v1.architecture": target})
+        self["metadata"]["annotations"].update({"mongodb.com/v1.architecture": get_migration_target_architecture()})
         self.update()
 
     def trigger_om_sts_restart(self):
