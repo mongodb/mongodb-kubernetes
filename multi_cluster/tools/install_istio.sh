@@ -6,6 +6,7 @@ export CTX_CLUSTER1=${CTX_CLUSTER1:-e2e.cluster1.mongokubernetes.com}
 export CTX_CLUSTER2=${CTX_CLUSTER2:-e2e.cluster2.mongokubernetes.com}
 export CTX_CLUSTER3=${CTX_CLUSTER3:-e2e.cluster3.mongokubernetes.com}
 export VERSION=${VERSION:-1.30.8}
+export ISTIO_HUB=${ISTIO_HUB:-docker.io/istio}
 
 IS_KIND="false"
 if [[ ${CTX_CLUSTER1} = kind* ]]; then
@@ -69,6 +70,7 @@ cat <<EOF >cluster1.yaml
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
+  hub: ${ISTIO_HUB}
   tag: ${VERSION}
   components:
     cni:
@@ -97,6 +99,7 @@ cat <<EOF >cluster2.yaml
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
+  hub: ${ISTIO_HUB}
   tag: ${VERSION}
   components:
     cni:
@@ -125,6 +128,7 @@ cat <<EOF >cluster3.yaml
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
+  hub: ${ISTIO_HUB}
   tag: ${VERSION}
   components:
     cni:

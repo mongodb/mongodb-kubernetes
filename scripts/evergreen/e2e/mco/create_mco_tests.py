@@ -58,6 +58,7 @@ group = TaskGroup(
     setup_task=[
         FunctionCall("cleanup_exec_environment"),
         FunctionCall("configure_docker_auth"),
+        FunctionCall("login_devprod_platforms_ecr"),
         FunctionCall("setup_kubernetes_environment"),
     ],
     teardown_task=[

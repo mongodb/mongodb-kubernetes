@@ -30,7 +30,7 @@ def test_load_build_info_development():
             ),
             "mongodb-proxy": ImageInfo(
                 repository="268558157000.dkr.ecr.us-east-1.amazonaws.com/dev/mongodb-kubernetes-mongodb-proxy",
-                platforms=["linux/amd64"],
+                platforms=["linux/arm64", "linux/amd64", "linux/s390x", "linux/ppc64le"],
                 dockerfile_path="docker/mongodb-kubernetes-mongodb-proxy/Dockerfile",
             ),
             "init-ops-manager": ImageInfo(
@@ -135,7 +135,7 @@ def test_load_build_info_patch():
             ),
             "mongodb-proxy": ImageInfo(
                 repository="268558157000.dkr.ecr.us-east-1.amazonaws.com/dev/mongodb-kubernetes-mongodb-proxy",
-                platforms=["linux/amd64"],
+                platforms=["linux/arm64", "linux/amd64", "linux/s390x", "linux/ppc64le"],
                 dockerfile_path="docker/mongodb-kubernetes-mongodb-proxy/Dockerfile",
             ),
             "init-ops-manager": ImageInfo(
