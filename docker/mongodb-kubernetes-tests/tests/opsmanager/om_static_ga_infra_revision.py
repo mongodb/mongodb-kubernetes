@@ -9,6 +9,7 @@ from kubetester.kubetester import fixture as yaml_fixture
 from kubetester.mongodb import MongoDB
 from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
+from pymongo.errors import PyMongoError
 from pytest import fixture, mark
 from tests.constants import OPERATOR_NAME
 
@@ -209,7 +210,7 @@ def mongod_accepts_connections(namespace: str, pod_name: str) -> bool:
     try:
         mongo_client.admin.command("ping")
         return True
-    except pymongo.errors.PyMongoError:
+    except PyMongoError:
         return False
     finally:
         mongo_client.close()
