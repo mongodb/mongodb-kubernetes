@@ -221,10 +221,6 @@ class MongoDB(CustomObject, MongoDBCommon):
         self["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = get_default_architecture()
 
     def trigger_architecture_migration(self, target_architecture: Optional[str] = None):
-        """Move the resource to another architecture by rewriting its architecture annotation.
-
-        The target defaults to the variant default, which never produces the static to static-ga pair.
-        """
         self.load()
         if "annotations" not in self["metadata"]:
             self["metadata"]["annotations"] = {}
