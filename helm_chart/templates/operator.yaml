@@ -86,6 +86,10 @@ spec:
               value: {{ .Values.operator.env }}
             - name: MDB_DEFAULT_ARCHITECTURE
               value: {{ .Values.operator.mdbDefaultArchitecture }}
+            {{- /*
+            Internal e2e only. The customer values file has no key for this switch.
+            A test chart sets operator.mdbStaticGAInternal. A customer install leaves it absent.
+            */}}
             {{- if .Values.operator.mdbStaticGAInternal }}
             - name: MDB_STATIC_GA_INTERNAL
               value: "true"
