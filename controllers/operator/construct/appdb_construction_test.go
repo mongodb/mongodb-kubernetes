@@ -1,6 +1,8 @@
 package construct
 
 import (
+	"path"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,11 +16,15 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct/scalers"
+	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	"github.com/mongodb/mongodb-kubernetes/pkg/handler"
+	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
+	"github.com/mongodb/mongodb-kubernetes/pkg/tls"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
+	"github.com/mongodb/mongodb-kubernetes/pkg/vault"
 )
 
 func init() {
@@ -107,6 +113,7 @@ func TestAppDbStatefulSet_SingleAgentContainer(t *testing.T) {
 
 	sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
 	require.NoError(t, err)
+	assert.Nil(t, sts.Spec.Template.Spec.TerminationGracePeriodSeconds, "static-ga only until the full unification")
 
 	containerNames := make([]string, 0)
 	for _, c := range sts.Spec.Template.Spec.Containers {
@@ -140,13 +147,139 @@ func TestAppDbStatefulSet_MonitoringCredentialsAsCLIFlags(t *testing.T) {
 	agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
 	command := agent.Command[len(agent.Command)-1]
 	assert.Contains(t, command, "-mmsGroupId=proj-123")
-	assert.Contains(t, command, "-mmsApiKey=${AGENT_API_KEY}")
-	assert.Contains(t, command, `AGENT_API_KEY="$(cat /mongodb-automation/agent-api-key/agentApiKey)"`)
+	assert.Contains(t, command, `-mmsApiKeyExec="cat '/mongodb-automation/agent-api-key/agentApiKey'"`)
+	assert.NotContains(t, command, "-mmsApiKey=")
+	assert.NotContains(t, command, "AGENT_API_KEY")
 
 	assert.NotNil(t, findVolumeByName(sts.Spec.Template.Spec.Volumes, AgentAPIKeyVolumeName),
 		"agent-api-key volume must be present when monitoring is enabled")
 	assert.True(t, containerMountsVolume(agent.VolumeMounts, AgentAPIKeyVolumeName),
 		"agent container must mount the agent-api-key volume when monitoring is enabled")
+}
+
+func TestAppDbStatefulSet_CustomerAPIKeyExecReplacesGeneratedFlag(t *testing.T) {
+	t.Setenv(util.OpsManagerMonitorAppDB, "true")
+	podVars := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key"}
+
+	tests := map[string]struct {
+		parameters mdbv1.StartupParameters
+		expected   string
+	}{
+		"customer command":        {parameters: mdbv1.StartupParameters{"mmsApiKeyExec": "/custom/read-key"}, expected: " -mmsApiKeyExec=/custom/read-key"},
+		"dashed customer command": {parameters: mdbv1.StartupParameters{"-mmsApiKeyExec": "/custom/read-key"}, expected: " --mmsApiKeyExec=/custom/read-key"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			om := omv1.NewOpsManagerBuilderDefault().Build()
+			om.Spec.AppDB.AutomationAgent.StartupParameters = tc.parameters
+			scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+
+			sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
+			require.NoError(t, err)
+
+			agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
+			command := agent.Command[len(agent.Command)-1]
+			assert.Contains(t, command, tc.expected)
+			assert.Equal(t, 1, strings.Count(command, "mmsApiKeyExec"), "the generated flag must not follow the customer's")
+			assert.Contains(t, command, "-mmsGroupId=proj-123")
+		})
+	}
+}
+
+func TestAppDbStatefulSet_VaultMonitoringCommandMatchesKubernetesSecret(t *testing.T) {
+	t.Setenv(util.OpsManagerMonitorAppDB, "true")
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+	podVars := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key"}
+
+	buildStatefulSet := func() appsv1.StatefulSet {
+		sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
+		require.NoError(t, err)
+		return sts
+	}
+	agentCommand := func(sts appsv1.StatefulSet) []string {
+		return findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName).Command
+	}
+
+	kubernetesSecretSts := buildStatefulSet()
+	t.Setenv("SECRET_BACKEND", vault.VaultBackend)
+	vaultSts := buildStatefulSet()
+
+	assert.Equal(t, agentCommand(kubernetesSecretSts), agentCommand(vaultSts))
+	assert.Equal(t, AgentAPIKeySecretPath, vaultSts.Spec.Template.Annotations["vault.hashicorp.com/secret-volume-path-agentApiKey"],
+		"Vault must inject the key file where the generated command reads it")
+	assert.Contains(t, vaultSts.Spec.Template.Annotations, "vault.hashicorp.com/agent-inject-secret-agentApiKey")
+}
+
+func TestAppDbStatefulSet_MonitoringTrustsOpsManagerCA(t *testing.T) {
+	t.Setenv(util.OpsManagerMonitorAppDB, "true")
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+	podVars := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key", SSLProjectConfig: env.SSLProjectConfig{SSLMMSCAConfigMap: "om-ca"}}
+
+	sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
+	require.NoError(t, err)
+
+	agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
+	command := agent.Command[len(agent.Command)-1]
+	assert.Contains(t, command, "-httpsCAFile=/mongodb-automation/certs/mms-ca.crt")
+	assert.True(t, containerMountsVolume(agent.VolumeMounts, CaCertName),
+		"agent container must mount the Ops Manager CA the -httpsCAFile flag points at")
+}
+
+// TestAppDbStatefulSet_RollsOnOpsManagerCABundleChange checks that the operator-managed Ops Manager
+// CA bundle hash rolls the AppDB pods. The monitoring connection is initialized with -httpsCAFile,
+// so it must restart on a widened bundle before Ops Manager serves its leaf on the new CA.
+func TestAppDbStatefulSet_RollsOnOpsManagerCABundleChange(t *testing.T) {
+	t.Setenv(util.OpsManagerMonitorAppDB, "true")
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+	build := func(podVars *env.PodEnvVars, hash string) appsv1.StatefulSet {
+		sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{OpsManagerCABundleHash: hash}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
+		require.NoError(t, err)
+		return sts
+	}
+	withCA := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key", SSLProjectConfig: env.SSLProjectConfig{SSLMMSCAConfigMap: "om-ca"}}
+
+	assert.Equal(t, "hash-one", build(withCA, "hash-one").Spec.Template.Annotations[OpsManagerCABundleHashAnnotation])
+	assert.Equal(t, "hash-two", build(withCA, "hash-two").Spec.Template.Annotations[OpsManagerCABundleHashAnnotation])
+	assert.NotContains(t, build(withCA, "").Spec.Template.Annotations, OpsManagerCABundleHashAnnotation)
+
+	withoutCA := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key"}
+	assert.NotContains(t, build(withoutCA, "hash-one").Spec.Template.Annotations, OpsManagerCABundleHashAnnotation,
+		"an agent that does not mount the Ops Manager CA must not roll on it")
+}
+
+// TestAppDbStatefulSet_RollsOnAppDBCABundleChange checks that the operator-managed AppDB server CA
+// bundle hash is on the pod template: a running member keeps the TLS client state it built with the
+// bundle it loaded, so a widened or pruned bundle must replace the members.
+func TestAppDbStatefulSet_RollsOnAppDBCABundleChange(t *testing.T) {
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+	build := func(hash string) appsv1.StatefulSet {
+		sts, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{ManagedServerCABundleHash: hash}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
+		require.NoError(t, err)
+		return sts
+	}
+
+	assert.Equal(t, "hash-one", build("hash-one").Spec.Template.Annotations[ManagedServerCABundleHashAnnotation])
+	assert.Equal(t, "hash-two", build("hash-two").Spec.Template.Annotations[ManagedServerCABundleHashAnnotation])
+	assert.NotContains(t, build("").Spec.Template.Annotations, ManagedServerCABundleHashAnnotation)
+	assert.NotEqual(t, build("hash-one").Spec.Template, build("hash-two").Spec.Template,
+		"a widened AppDB bundle must change the pod template")
+}
+
+func TestAppDbStatefulSet_NoOpsManagerCAFlagWithoutCA(t *testing.T) {
+	t.Setenv(util.OpsManagerMonitorAppDB, "true")
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+	podVars := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key"}
+
+	sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
+	require.NoError(t, err)
+
+	agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
+	assert.NotContains(t, agent.Command[len(agent.Command)-1], "-httpsCAFile=")
 }
 
 func TestAppDbStatefulSet_StripsUserOwnerLabels(t *testing.T) {
@@ -184,8 +317,8 @@ func TestAppDbStatefulSet_NoMonitoringCredentialsWhenDisabled(t *testing.T) {
 	agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
 	command := agent.Command[len(agent.Command)-1]
 	assert.NotContains(t, command, "-mmsGroupId=")
-	assert.NotContains(t, command, "-mmsApiKey=")
-	assert.NotContains(t, command, "AGENT_API_KEY=")
+	assert.NotContains(t, command, "-mmsApiKey")
+	assert.NotContains(t, command, "AGENT_API_KEY")
 
 	assert.Nil(t, findVolumeByName(sts.Spec.Template.Spec.Volumes, AgentAPIKeyVolumeName),
 		"agent-api-key volume must be absent when monitoring is disabled")
@@ -393,17 +526,103 @@ func TestCustomAgentURL(t *testing.T) {
 	})
 }
 
+func TestAppDbStatefulSet_StaticGAWiresLocalAutomationConfig(t *testing.T) {
+	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
+
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	opts := AppDBStatefulSetOptions{
+		InitAppDBImage:    "init-database:1.0.0",
+		MongodbImage:      "mongodb-enterprise-server:8.0.0",
+		AgentImage:        "example.com/mongodb-agent:release",
+		MongodbProxyImage: "mongodb-proxy:1.0.0",
+		ImagePullPolicy:   corev1.PullIfNotPresent,
+		CustomAgentURL:    "https://example.com/agent.tar.gz",
+	}
+	sts, err := AppDbStatefulSet(*om, nil, opts,
+		scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+		appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
+	require.NoError(t, err)
+
+	podSpec := sts.Spec.Template.Spec
+	assert.Nil(t, podSpec.ShareProcessNamespace)
+	assert.Empty(t, podSpec.InitContainers)
+
+	agent := findContainerByName(t, podSpec.Containers, util.AgentContainerName)
+	agentCommand := agent.Command[len(agent.Command)-1]
+	assert.Contains(t, agentCommand, "-cluster=/var/lib/automation/config/cluster-config.json")
+	assert.False(t, containerMountsVolume(agent.VolumeMounts, "agent-scripts"))
+
+	database := findContainerByName(t, podSpec.Containers, util.MongodbContainerName)
+	assert.Equal(t, []string{mongodbProxyBinaryPath}, database.Command)
+	assert.Nil(t, findVolumeByName(podSpec.Volumes, "agent-scripts"))
+	assert.True(t, containerMountsVolume(agent.VolumeMounts, "automation-config"))
+}
+
+func TestAppDbStatefulSet_StaticGARequiresProxyImage(t *testing.T) {
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	_, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{},
+		scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+		appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
+	require.ErrorContains(t, err, util.MongodbProxyImageEnv)
+}
+
+func TestAppDbStatefulSet_ValidatesStaticGAPodOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		x509    bool
+		wantErr bool
+	}{
+		{name: "different users with keyfile", wantErr: true},
+		{name: "different users with X.509", x509: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			template := podTemplateWithUsers(nil, new(int64(2001)), new(int64(2002)))
+			template.Spec.Containers[1].Name = util.MongodbContainerName
+			om := omv1.NewOpsManagerBuilderDefault().Build()
+			om.Spec.AppDB.PodSpec = mdbv1.NewMongoDbPodSpec()
+			om.Spec.AppDB.PodSpec.PodTemplateWrapper.PodTemplate = template
+			if tc.x509 {
+				om.Spec.AppDB.Security = &mdbv1.Security{Authentication: &mdbv1.Authentication{InternalCluster: util.X509}}
+			}
+			_, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{MongodbProxyImage: testProxyImage},
+				scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+				appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
+			if tc.wantErr {
+				require.ErrorContains(t, err, "same user")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestAppDbStatefulSet_LegacyStaticPreservesSharedProcessNamespace(t *testing.T) {
+	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
+
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	sts, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{},
+		scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+		appsv1.OnDeleteStatefulSetStrategyType, architectures.Static, zap.S())
+	require.NoError(t, err)
+
+	require.NotNil(t, sts.Spec.Template.Spec.ShareProcessNamespace)
+	assert.True(t, *sts.Spec.Template.Spec.ShareProcessNamespace)
+	assert.Nil(t, sts.Spec.Template.Spec.TerminationGracePeriodSeconds, "static-ga only until the full unification")
+	assert.Equal(t, -1, getContainerIndexByName(sts.Spec.Template.Spec.Containers, util.AgentContainerUtilitiesName))
+	assert.NotNil(t, findVolumeByName(sts.Spec.Template.Spec.Volumes, initDatabaseVolumeName))
+	agent := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.AgentContainerName)
+	assert.Contains(t, agent.Command[len(agent.Command)-1], "-skipMongoStart")
+}
+
 func TestAppDbStatefulSet_ImagePullPolicy(t *testing.T) {
 	// mongod and the single non-static init container have no explicit policy
 	unmanaged := map[string]bool{util.MongodbContainerName: true, InitAppDbContainerName: true}
 
 	for _, arch := range []architectures.DefaultArchitecture{architectures.NonStatic, architectures.Static} {
 		t.Run(string(arch), func(t *testing.T) {
-			t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
-
 			om := omv1.NewOpsManagerBuilderDefault().Build()
 			sts, err := AppDbStatefulSet(*om, &env.PodEnvVars{ProjectID: "abcd"},
-				AppDBStatefulSetOptions{},
+				AppDBStatefulSetOptions{ImagePullPolicy: corev1.PullIfNotPresent},
 				scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
 				appsv1.OnDeleteStatefulSetStrategyType, arch, zap.S())
 			require.NoError(t, err)
@@ -427,21 +646,107 @@ func TestAutomationAgentCommandStaticVsNonStatic(t *testing.T) {
 	maxLogFileDurationHours := 24
 
 	t.Run("non-static includes download snippet", func(t *testing.T) {
-		cmd := AutomationAgentCommand(false, false, logLevel, logFile, maxLogFileDurationHours)
+		cmd := AutomationAgentCommand(architectures.NonStatic, logLevel, logFile, maxLogFileDurationHours)
 		assert.Equal(t, "/bin/bash", cmd[0])
 		assert.Equal(t, "-c", cmd[1])
 		assert.Contains(t, cmd[2], "MDB_CUSTOM_AGENT_URL")
 		assert.Contains(t, cmd[2], "agent_binary=/tmp/mongodb-agent")
 		assert.Contains(t, cmd[2], "${agent_binary:-agent/mongodb-agent}")
+		assert.NotContains(t, cmd[2], "image volume support")
 	})
 
 	t.Run("static excludes download snippet", func(t *testing.T) {
-		cmd := AutomationAgentCommand(true, false, logLevel, logFile, maxLogFileDurationHours)
+		cmd := AutomationAgentCommand(architectures.Static, logLevel, logFile, maxLogFileDurationHours)
 		assert.Equal(t, "/bin/bash", cmd[0])
 		assert.Equal(t, "-c", cmd[1])
 		assert.NotContains(t, cmd[2], "MDB_CUSTOM_AGENT_URL")
 		assert.NotContains(t, cmd[2], "agent_binary=/tmp/mongodb-agent")
 		assert.Contains(t, cmd[2], "${agent_binary:-agent/mongodb-agent}")
+		assert.NotContains(t, cmd[2], "setup-agent-files.sh")
+		assert.True(t, strings.HasPrefix(cmd[2], initDatabaseImageVolumeCheck(staticDatabaseReadinessProbeCmd)), "static must fail early when the image volume is empty")
+	})
+
+	t.Run("proxy static uses local Agent config", func(t *testing.T) {
+		cmd := AutomationAgentCommand(architectures.StaticGA, logLevel, logFile, maxLogFileDurationHours)
+		assert.Contains(t, cmd[2], "-cluster="+appdbClusterFilePath)
+		assert.Contains(t, cmd[2], "-operatorMode")
+		assert.Contains(t, cmd[2], "-mongodProxyAddress="+MongodbProxyAddress)
+		assert.Contains(t, cmd[2], "-mongodbToolsPath="+agentToolsPath)
+		assert.NotContains(t, cmd[2], "-binariesFixedPath=")
+		assert.NotContains(t, cmd[2], "-skipMongoStart")
+		assert.NotContains(t, cmd[2], "-mmsBaseUrl")
+	})
+}
+
+func TestAppDbStatefulSet_StaticMountsInitDatabaseImage(t *testing.T) {
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+	sts, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{InitAppDBImage: "init-appdb:1.0"}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.Static, zap.S())
+	require.NoError(t, err)
+
+	spec := sts.Spec.Template.Spec
+	for _, c := range spec.Containers {
+		assert.NotEqual(t, util.AgentContainerUtilitiesName, c.Name)
+	}
+
+	volume := findVolumeByName(spec.Volumes, initDatabaseVolumeName)
+	require.NotNil(t, volume)
+	require.NotNil(t, volume.Image)
+	assert.Equal(t, "init-appdb:1.0", volume.Image.Reference)
+
+	agent := container.GetByName(util.AgentContainerName, spec.Containers)
+	require.NotNil(t, agent)
+	assert.Contains(t, agent.VolumeMounts, initDatabaseImageVolumeMount())
+	assert.Equal(t, []string{staticDatabaseReadinessProbeCmd}, agent.ReadinessProbe.Exec.Command)
+	// Legacy static still mounts /opt/scripts, so the volume it mounts must be in the pod.
+	assert.True(t, containerMountsVolume(agent.VolumeMounts, "agent-scripts"))
+	assert.NotNil(t, findVolumeByName(spec.Volumes, "agent-scripts"))
+}
+
+func TestAppDbStatefulSet_StaticIgnoresHolderContainerInPodTemplate(t *testing.T) {
+	podTemplate := corev1.PodTemplateSpec{}
+	podTemplate.Spec.Containers = []corev1.Container{{Name: util.AgentContainerUtilitiesName}, {Name: "my-sidecar", Image: "sidecar:1.0"}}
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	om.Spec.AppDB.PodSpec.PodTemplateWrapper = v1.PodTemplateSpecWrapper{PodTemplate: &podTemplate}
+
+	scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
+	sts, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.Static, zap.S())
+	require.NoError(t, err)
+
+	assert.Nil(t, container.GetByName(util.AgentContainerUtilitiesName, sts.Spec.Template.Spec.Containers))
+	assert.NotNil(t, container.GetByName("my-sidecar", sts.Spec.Template.Spec.Containers))
+	assert.Len(t, podTemplate.Spec.Containers, 2, "the resource's pod template must not be modified")
+}
+
+func TestAppDBManagedCATLSConfigMapName(t *testing.T) {
+	t.Run("managed certificate uses the operator-owned server CA bundle", func(t *testing.T) {
+		om := omv1.NewOpsManagerBuilderDefault().Build()
+		om.Spec.AppDB.Security = &mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}
+
+		assert.Equal(t, "default-om-db-managed-server-ca-bundle", CAConfigMapName(*om.Spec.AppDB, zap.S()))
+
+		volumes, _ := getTLSVolumesAndVolumeMounts(*om.Spec.AppDB, nil, zap.S())
+		var caVolume *corev1.Volume
+		for i := range volumes {
+			if volumes[i].Name == tls.ConfigMapVolumeCAName {
+				caVolume = &volumes[i]
+			}
+		}
+		require.NotNil(t, caVolume, "the AppDB pod must mount a CA ConfigMap")
+		require.NotNil(t, caVolume.ConfigMap)
+		assert.Equal(t, "default-om-db-managed-server-ca-bundle", caVolume.ConfigMap.Name)
+	})
+
+	t.Run("legacy explicit CA is unchanged", func(t *testing.T) {
+		om := omv1.NewOpsManagerBuilderDefault().Build()
+		om.Spec.AppDB.Security = &mdbv1.Security{TLSConfig: &mdbv1.TLSConfig{Enabled: true, CA: "explicit-ca"}}
+		assert.Equal(t, "explicit-ca", CAConfigMapName(*om.Spec.AppDB, zap.S()))
+	})
+
+	t.Run("legacy default CA is unchanged", func(t *testing.T) {
+		om := omv1.NewOpsManagerBuilderDefault().Build()
+		om.Spec.AppDB.Security = &mdbv1.Security{TLSConfig: &mdbv1.TLSConfig{Enabled: true}}
+		assert.Equal(t, "default-om-db-ca", CAConfigMapName(*om.Spec.AppDB, zap.S()))
 	})
 }
 
@@ -485,4 +790,51 @@ func TestAppDbStatefulSet_LabelsNotPropagatedToVolumeClaimTemplates(t *testing.T
 		sts := buildStatefulSet(t, om)
 		assertNoClaimLabels(t, sts, 3)
 	})
+}
+
+func TestAppDbStatefulSet_ProxyTailsTheMongodLogFile(t *testing.T) {
+	t.Setenv(util.ImagePullPolicyEnv, string(corev1.PullIfNotPresent))
+	om := omv1.NewOpsManagerBuilderDefault().Build()
+	opts := AppDBStatefulSetOptions{
+		InitAppDBImage:    "init-database:1.0.0",
+		MongodbImage:      "mongodb-enterprise-server:8.0.0",
+		AgentImage:        "example.com/mongodb-agent:release",
+		MongodbProxyImage: "mongodb-proxy:1.0.0",
+		ImagePullPolicy:   corev1.PullIfNotPresent,
+	}
+
+	logFile := func(t *testing.T) (corev1.EnvVar, bool) {
+		t.Helper()
+		sts, err := AppDbStatefulSet(*om, nil, opts,
+			scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+			appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
+		require.NoError(t, err)
+		database := findContainerByName(t, sts.Spec.Template.Spec.Containers, util.MongodbContainerName)
+		for _, variable := range database.Env {
+			if variable.Name == LogFileMongoDBEnv {
+				return variable, true
+			}
+		}
+		return corev1.EnvVar{}, false
+	}
+
+	variable, found := logFile(t)
+	require.True(t, found)
+	assert.Equal(t, path.Join(util.PvcMountPathLogs, "mongodb.log"), variable.Value, "the mongod default log file")
+
+	om.Spec.AppDB.AutomationAgent.SystemLog = &automationconfig.SystemLog{Destination: automationconfig.File, Path: "/deprecated/mongod.log"}
+	variable, found = logFile(t)
+	require.True(t, found)
+	assert.Equal(t, "/deprecated/mongod.log", variable.Value)
+
+	// The mongod systemLog takes precedence over the deprecated one.
+	om.Spec.AppDB.AutomationAgent.Mongod.SystemLog = &automationconfig.SystemLog{Destination: automationconfig.File, Path: "/mongod/system.log"}
+	variable, found = logFile(t)
+	require.True(t, found)
+	assert.Equal(t, "/mongod/system.log", variable.Value)
+
+	// mongod writes no file, so there is nothing to tail.
+	om.Spec.AppDB.AutomationAgent.Mongod.SystemLog = &automationconfig.SystemLog{Destination: automationconfig.Syslog}
+	_, found = logFile(t)
+	assert.False(t, found)
 }

@@ -15,6 +15,12 @@ source scripts/funcs/operator_deployment
 
 check_env_var "TEST_NAME" "The 'TEST_NAME' must be specified to run the Operator single e2e test"
 
+# The operator and test pod use the proxy image built with this operator version.
+if [[ -z "${MDB_MONGODB_PROXY_IMAGE:-}" ]]; then
+    MDB_MONGODB_PROXY_IMAGE="${REGISTRY}/mongodb-kubernetes-mongodb-proxy:${OPERATOR_VERSION}"
+    export MDB_MONGODB_PROXY_IMAGE
+fi
+
 
 # Create a kubeconfig secret so the test pod can use kubectl / kubectl-mongodb.
 # Multi-cluster tests already do this in configure_multi_cluster_environment;
@@ -108,7 +114,13 @@ deploy_test_app() {
         "--set" "registry=${REGISTRY}"
         "--set" "mdbDefaultArchitecture=${MDB_DEFAULT_ARCHITECTURE:-non-static}"
         "--set" "mdbDefaultImageType=${MDB_DEFAULT_IMAGE_TYPE:-}"
+        "--set" "mongodbProxyImage=${MDB_MONGODB_PROXY_IMAGE:-}"
         "--set" "clusterDomain=${CLUSTER_DOMAIN:-cluster.local}"
+        "--set" "kindMetallbRanges.single=${KIND_METALLB_RANGE_SINGLE}"
+        "--set" "kindMetallbRanges.operator=${KIND_METALLB_RANGE_OPERATOR}"
+        "--set" "kindMetallbRanges.cluster_1=${KIND_METALLB_RANGE_CLUSTER_1}"
+        "--set" "kindMetallbRanges.cluster_2=${KIND_METALLB_RANGE_CLUSTER_2}"
+        "--set" "kindMetallbRanges.cluster_3=${KIND_METALLB_RANGE_CLUSTER_3}"
         "--set" "cognito_user_pool_id=${cognito_user_pool_id}"
         "--set" "cognito_workload_federation_client_id=${cognito_workload_federation_client_id}"
         "--set" "cognito_user_name=${cognito_user_name}"

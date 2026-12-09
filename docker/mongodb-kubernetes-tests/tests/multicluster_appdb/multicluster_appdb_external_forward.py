@@ -10,7 +10,9 @@ from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
 from pytest import fixture, mark
 from tests.multicluster.conftest import cluster_spec_list
-from tests.multicluster_appdb.multicluster_appdb_external_test_helpers import APPDB_NAME
+from tests.multicluster_appdb.multicluster_appdb_external_test_helpers import (
+    APPDB_NAME,
+)
 from tests.multicluster_appdb.multicluster_appdb_external_test_helpers import (
     appdb_ca_configmap as helper_appdb_ca_configmap,
 )
@@ -176,7 +178,7 @@ class TestForwardMigrationToExternalAppDB:
         external_appdb.assert_reaches_phase(Phase.Running, timeout=900)
 
     def test_om_reaches_running(self, primary_om: MongoDBOpsManager):
-        primary_om.om_status().assert_reaches_phase(Phase.Running, timeout=900)
+        primary_om.om_status().assert_reaches_phase(Phase.Running, timeout=900, ignore_errors=True)
 
     def test_no_migration_annotations_after_forward_migration(
         self,

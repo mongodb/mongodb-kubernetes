@@ -26,6 +26,7 @@ variables:
       - github_pr_head_branch
       - image_name
       - is_patch
+      - mdb_mongodb_proxy_image
       - mms_eng_test_aws_access_key
       - mms_eng_test_aws_region
       - mms_eng_test_aws_secret
@@ -38,7 +39,6 @@ variables:
       - REGISTRY  # patch param: dryrun-release destination override, consumed by scripts/dev/contexts/evg-private-context
       - requester
       - task_name
-      - tag_description_override  # only used for "[new]" pipeline selection by decide_release_process
       - triggered_by_git_tag
       - version_id
       - workdir
@@ -119,6 +119,16 @@ functions:
       working_dir: src/github.com/mongodb/mongodb-kubernetes
       binary: scripts/evergreen/download_jitter.sh
 
+  check_custom_agent_url: &check_custom_agent_url
+    command: subprocess.exec
+    type: setup
+    params:
+      working_dir: src/github.com/mongodb/mongodb-kubernetes
+      env:
+        PARENT_PATCH_ID: ${parent_patch_id}
+        MDB_CUSTOM_AGENT_URL: ${mdb_custom_agent_url}
+      binary: scripts/evergreen/check_custom_agent_url.sh
+
   "clone":
     - command: subprocess.exec
       type: setup
@@ -136,6 +146,7 @@ functions:
       type: setup
       params:
         command: "git config --global user.email 'kubernetes-hosted-team@mongodb.com'"
+    - *check_custom_agent_url
     - *download_jitter # the first download of the task is the jq below
     - *setup_jq # we need jq in the context
     - *setup_context

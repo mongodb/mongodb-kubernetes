@@ -35,6 +35,9 @@ def _load_env_from_local_file_for_development():
         print(f"NAMESPACE already set, skipping loading environment variables from {env_file}")
         return
 
+    # The file of this side goes first: load_dotenv keeps the value a key already has.
+    side = "devc" if Path("/.dockerenv").exists() else "host"
+    load_dotenv(env_file.with_name(f"context.{side}.env"))
     load_dotenv(env_file)
     print(f"Loaded environment variables from file {env_file}")
 
@@ -60,7 +63,7 @@ from kubetester.awss3client import AwsS3Client
 from kubetester.helm import helm_chart_path_and_version, helm_install_from_chart, helm_repo_add
 from kubetester.kubetester import KubernetesTester
 from kubetester.kubetester import fixture as _fixture
-from kubetester.kubetester import running_locally
+from kubetester.kubetester import kube_config_proxy_url, running_locally
 from kubetester.multicluster_client import MultiClusterClient
 from kubetester.omtester import OMContext, OMTester
 from kubetester.operator import Operator
@@ -84,10 +87,7 @@ from tests.constants import (
 )
 from tests.multicluster import prepare_multi_cluster_namespaces
 
-try:
-    kubernetes.config.load_kube_config()
-except Exception:
-    kubernetes.config.load_incluster_config()
+KubernetesTester.load_configuration()
 
 from urllib3.util.retry import Retry
 
@@ -436,7 +436,7 @@ def issuer_ca_plus(issuer_ca_filepath: str, namespace: str) -> Iterator[str]:
     data = {"ca-pem": ca + plus_ca, "mms-ca.crt": ca + plus_ca}
 
     name = "issuer-plus-ca"
-    create_or_update_configmap(namespace, name, data)
+    create_or_update_configmap(namespace, name, data, api_client=get_central_cluster_client())
     yield name
 
 
@@ -679,12 +679,19 @@ def get_multi_cluster_operator(
     member_cluster_names: List[str],
     apply_crds_first: bool = False,
     watched_resources: Optional[List[str]] = None,
+    create_managed_certificate_roles: bool = False,
 ) -> Operator:
     os.environ["HELM_KUBECONTEXT"] = central_cluster_name
 
     # when running with the local operator, this is executed by scripts/dev/prepare_local_e2e_run.sh
     if not local_operator():
-        run_kube_config_creation_tool(member_cluster_names, namespace, namespace, member_cluster_names)
+        run_kube_config_creation_tool(
+            member_cluster_names,
+            namespace,
+            namespace,
+            member_cluster_names,
+            create_managed_certificate_roles=create_managed_certificate_roles,
+        )
     helm_opts = {
         "operator.name": MULTI_CLUSTER_OPERATOR_NAME,
         # override the serviceAccountName for the operator deployment
@@ -883,6 +890,7 @@ def _install_multi_cluster_operator(
         central_cluster_name,
         skip_central_cluster=True,
         helm_chart_path=helm_chart_path,
+        helm_chart_version=operator_version,
     )
 
     operator = Operator(
@@ -1227,11 +1235,13 @@ def _get_client_for_cluster(
         raise ValueError(f"No token found for cluster {cluster_name}")
 
     configuration = kubernetes.client.Configuration()
+    kube_config_file = os.environ.get("KUBECONFIG", KUBECONFIG_FILEPATH)
     kubernetes.config.load_kube_config(
         context=cluster_name,
-        config_file=os.environ.get("KUBECONFIG", KUBECONFIG_FILEPATH),
+        config_file=kube_config_file,
         client_configuration=configuration,
     )
+    configuration.proxy = kube_config_proxy_url(kube_config_file, cluster_name)
     configuration.host = CLUSTER_HOST_MAPPING.get(cluster_name, configuration.host)
 
     configuration.verify_ssl = False
@@ -1359,6 +1369,7 @@ def run_kube_config_creation_tool(
     cluster_scoped: bool = False,
     service_account_name: str = "mongodb-kubernetes-operator-multi-cluster",
     operator_name: str = OPERATOR_NAME,
+    create_managed_certificate_roles: bool = False,
 ):
     central_cluster = _read_multi_cluster_config_value("central_cluster")
     member_clusters_str = ",".join(member_clusters)
@@ -1395,6 +1406,12 @@ def run_kube_config_creation_tool(
 
     if cluster_scoped:
         args.append("--cluster-scoped")
+
+    # In multi-cluster mode the chart does not create the operator RBAC (the operator is installed
+    # with operator.createOperatorServiceAccount=false), this tool does. So the cert-manager RBAC
+    # that operator-managed certificates need has to be asked for here.
+    if create_managed_certificate_roles:
+        args.append("--create-managed-certificate-roles")
 
     try:
         print(f"Running multi-cluster cli setup tool: {' '.join(args)}")
@@ -1492,7 +1509,6 @@ def create_issuer(
     certificates. This is based on a Cert-Manager CA Issuer.
     More info here: https://cert-manager.io/docs/configuration/ca/
 
-    Please note, this cert will expire on Dec 8 07:53:14 2023 GMT.
     """
     issuer_data = {
         "tls.key": open(_fixture("ca-tls.key")).read(),

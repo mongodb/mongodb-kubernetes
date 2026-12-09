@@ -418,6 +418,7 @@ type EnvoyRetryPolicy struct {
 	// Defaults to 2 if not specified (3 total attempts including the original).
 	// +optional
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483646
 	NumRetries *uint32 `json:"numRetries,omitempty"`
 	// PerTryTimeout is the timeout for each retry attempt (including the original).
 	// Specified as a Go duration string (e.g., "60s", "30s").
@@ -1008,6 +1009,12 @@ func (s *MongoDBSearch) IsX509Auth() bool {
 // IsOIDCAuth returns true if OIDC client-credentials authentication is configured for the sync source.
 func (s *MongoDBSearch) IsOIDCAuth() bool {
 	return s.Spec.Source != nil && s.Spec.Source.OIDC != nil
+}
+
+// IsSCRAMAuth returns true unless the source uses x509 or OIDC. SCRAM is the default,
+// including a search with no spec.source, which syncs from the same-named MongoDB.
+func (s *MongoDBSearch) IsSCRAMAuth() bool {
+	return !s.IsX509Auth() && !s.IsOIDCAuth()
 }
 
 // X509ClientCertSecret returns the namespaced name of the user-provided x509 client certificate secret.

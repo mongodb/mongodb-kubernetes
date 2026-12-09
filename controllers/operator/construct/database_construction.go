@@ -2,13 +2,10 @@ package construct
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
-	"strconv"
-	"strings"
 
 	"go.uber.org/zap"
 
@@ -18,7 +15,6 @@ import (
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
-	"github.com/mongodb/mongodb-kubernetes/controllers/operator/agents"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
@@ -62,6 +58,14 @@ const (
 	AgentAPIKeySecretPath = "/mongodb-automation/agent-api-key" //nolint
 	AgentAPIKeyVolumeName = "agent-api-key"                     //nolint
 
+	// ManagedServerCABundleHashAnnotation is the database pod template annotation holding the
+	// hash of the operator-managed server CA bundle the members trust.
+	ManagedServerCABundleHashAnnotation = "managedServerCABundleHash"
+
+	// ManagedClientCABundleHashAnnotation is the database pod template annotation holding the
+	// hash of the operator-managed client CA bundle, set only when the members mount it.
+	ManagedClientCABundleHashAnnotation = "managedClientCABundleHash"
+
 	LogFileAutomationAgentEnv        = "MDB_LOG_FILE_AUTOMATION_AGENT"
 	LogFileAutomationAgentVerboseEnv = "MDB_LOG_FILE_AUTOMATION_AGENT_VERBOSE"
 	LogFileMongoDBAuditEnv           = "MDB_LOG_FILE_MONGODB_AUDIT"
@@ -69,6 +73,9 @@ const (
 	LogFileAgentMonitoringEnv        = "MDB_LOG_FILE_MONITORING_AGENT"
 	LogFileAgentBackupEnv            = "MDB_LOG_FILE_BACKUP_AGENT"
 	DownloadBaseEnv                  = "MMS_DOWNLOAD_BASE"
+	MmsHomeEnv                       = "MMS_HOME"
+	MmsLogDirEnv                     = "MMS_LOG_DIR"
+	StaticContainersArchitectureEnv  = "MDB_STATIC_CONTAINERS_ARCHITECTURE"
 )
 
 type StsType int
@@ -87,8 +94,17 @@ const (
 // StatefulSets. Depending on which StatefulSet is being built, a number of these will be pre-set,
 // while the remainder will be configurable via configuration functions which modify this type.
 type DatabaseStatefulSetOptions struct {
-	Replicas                int
-	Name                    string
+	Replicas int
+	Name     string
+
+	// We use one common CA bundle ConfigMap per resource/deployment (<resource>-managed-{server,client}-ca-bundle).
+	// DatabaseStatefulSetOptions.Name differs per sharded component (mongos, configserver, each shard)
+	// because it's set to the STS name, so it can't be used to find that ConfigMap. OwnerResourceName
+	// holds the owning resource name for the lookup of the CA bundle. Only the sharded components set it,
+	// elsewhere (e.g. RS) it's empty and the volume builder falls back to DatabaseStatefulSetOptions.Name,
+	// which already equals the resource name there.
+	OwnerResourceName string
+
 	ServiceName             string
 	PodSpec                 *mdbv1.PodSpecWrapper
 	PodVars                 *env.PodEnvVars
@@ -123,6 +139,12 @@ type DatabaseStatefulSetOptions struct {
 	AgentImage             string
 	CustomAgentURL         string
 
+	// ManagedServerCABundleHash and ManagedClientCABundleHash are the hashes of the
+	// operator-managed CA bundles the members mount. A running member keeps the TLS client state
+	// it built with the bundle it loaded, so a widened or pruned bundle has to replace the pods.
+	ManagedServerCABundleHash string
+	ManagedClientCABundleHash string
+
 	Annotations map[string]string
 	VaultConfig vault.VaultConfiguration
 	ExtraEnvs   []corev1.EnvVar
@@ -149,13 +171,30 @@ type DatabaseStatefulSetOptions struct {
 	AgentDebugImage     string
 	DefaultArchitecture architectures.DefaultArchitecture
 
+	// MongodbProxyImage is the full reference of the internal mongodb-proxy image.
+	MongodbProxyImage string
+	// ImagePullPolicy is the pull policy the operator applies to every image it renders.
+	ImagePullPolicy corev1.PullPolicy
+
 	DownloadBase string
+
+	// AgentCredentialHash covers the API key the agent reads at startup, so rotating the key rolls
+	// the pods. The controller sets it with the WithAgentCredentialHash option.
+	AgentCredentialHash string
+	// VaultInjectsAgentAPIKey leaves out the Kubernetes key Secret volume because Vault injects the key.
+	// The WithVaultInjectedAgentAPIKey option sets it, so the zero value keeps the volume.
+	VaultInjectsAgentAPIKey bool
 }
 
 func WithDefaultArchitecture(defaultArchitecture architectures.DefaultArchitecture) func(options *DatabaseStatefulSetOptions) {
 	return func(options *DatabaseStatefulSetOptions) {
 		options.DefaultArchitecture = defaultArchitecture
 	}
+}
+
+// AgentSettingsSource returns the agent config and StatefulSet override the options carry.
+func (d DatabaseStatefulSetOptions) AgentSettingsSource() AgentSettingsSource {
+	return AgentSettingsSource{Config: d.AgentConfig, Override: d.StatefulSetSpecOverride}
 }
 
 func (d DatabaseStatefulSetOptions) IsMongos() bool {
@@ -194,6 +233,24 @@ type databaseStatefulSetSource interface {
 	GetDownloadBase() string
 
 	IsRoleAppDB() bool
+}
+
+// DatabaseAgentSettingsSource returns the agent settings source of a single-cluster database.
+func DatabaseAgentSettingsSource(mdb mdbv1.MongoDB) AgentSettingsSource {
+	source := AgentSettingsSource{Config: &mdb.Spec.Agent}
+	if mdb.Spec.PodSpec.PodTemplateWrapper.PodTemplate != nil {
+		source.Override = &appsv1.StatefulSetSpec{Template: *mdb.Spec.PodSpec.PodTemplateWrapper.PodTemplate}
+	}
+	return source
+}
+
+// ShardedAgentSettingsSource returns the agent settings source of a sharded cluster component in a member cluster.
+func ShardedAgentSettingsSource(componentSpec *mdbv1.ShardedClusterComponentSpec, memberClusterName string) AgentSettingsSource {
+	source := AgentSettingsSource{Config: componentSpec.GetAgentConfig()}
+	if configuration := componentSpec.GetClusterSpecItem(memberClusterName).StatefulSetConfiguration; configuration != nil {
+		source.Override = &configuration.SpecWrapper.Spec
+	}
+	return source
 }
 
 // StandaloneOptions returns a set of options which will configure a Standalone StatefulSet
@@ -292,6 +349,7 @@ func shardedOptions(cfg shardedOptionCfg, additionalOpts ...func(options *Databa
 
 	opts := DatabaseStatefulSetOptions{
 		Name:                    cfg.rsName,
+		OwnerResourceName:       cfg.mdb.Name,
 		ServiceName:             cfg.serviceName,
 		Annotations:             map[string]string{"type": "ShardedCluster"},
 		PodSpec:                 NewDefaultPodSpecWrapper(podSpec),
@@ -395,27 +453,32 @@ func MongosOptions(mongosSpec *mdbv1.ShardedClusterComponentSpec, memberClusterN
 	}
 }
 
+// ApplyManagedCABundleHashAnnotations puts the effective managed CA bundle hashes on the pod
+// template. It runs after user StatefulSet/StatefulSetSpec overrides, so an override cannot remove
+// the annotation and silently disable the rollout a widened or pruned bundle requires.
+func ApplyManagedCABundleHashAnnotations(sts *appsv1.StatefulSet, serverHash, clientHash string) {
+	annotations := map[string]string{}
+	if serverHash != "" {
+		annotations[ManagedServerCABundleHashAnnotation] = serverHash
+	}
+	if clientHash != "" {
+		annotations[ManagedClientCABundleHashAnnotation] = clientHash
+	} else if serverHash != "" {
+		delete(sts.Spec.Template.Annotations, ManagedClientCABundleHashAnnotation)
+	}
+	if len(annotations) > 0 {
+		podtemplatespec.WithAnnotations(annotations)(&sts.Spec.Template)
+	}
+}
+
 func DatabaseStatefulSet(mdb mdbv1.MongoDB, stsOptFunc func(mdb mdbv1.MongoDB) DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
-	stsOptions := stsOptFunc(mdb)
-	dbSts := DatabaseStatefulSetHelper(&mdb, &stsOptions, log)
+	return DatabaseStatefulSetFromOptions(mdb, stsOptFunc(mdb), log)
+}
 
-	if len(stsOptions.Annotations) > 0 {
-		dbSts.Annotations = merge.StringToStringMap(dbSts.Annotations, stsOptions.Annotations)
-	}
-
-	if len(stsOptions.Labels) > 0 {
-		dbSts.Labels = merge.StringToStringMap(dbSts.Labels, util.StripOwnerLabels(stsOptions.Labels))
-	}
-
-	if len(stsOptions.StsLabels) > 0 {
-		dbSts.Labels = merge.StringToStringMap(dbSts.Labels, stsOptions.StsLabels)
-	}
-
-	if stsOptions.StatefulSetSpecOverride != nil {
-		dbSts.Spec = merge.StatefulSetSpecs(dbSts.Spec, *stsOptions.StatefulSetSpecOverride)
-	}
-
-	return dbSts
+// DatabaseStatefulSetFromOptions builds the StatefulSet from options that are already final. Callers
+// that read a Secret to fill the options in build them once and pass the value here.
+func DatabaseStatefulSetFromOptions(mdb mdbv1.MongoDB, stsOptions DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
+	return DatabaseStatefulSetHelper(&mdb, &stsOptions, log)
 }
 
 func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
@@ -433,6 +496,25 @@ func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseS
 
 	templateFunc := buildMongoDBPodTemplateSpec(*stsOpts, mdb)
 	sts := statefulset.New(buildDatabaseStatefulSetConfigurationFunction(mdb, templateFunc, *stsOpts, log))
+
+	if len(stsOpts.Annotations) > 0 {
+		sts.Annotations = merge.StringToStringMap(sts.Annotations, stsOpts.Annotations)
+	}
+
+	if len(stsOpts.Labels) > 0 {
+		sts.Labels = merge.StringToStringMap(sts.Labels, util.StripOwnerLabels(stsOpts.Labels))
+	}
+
+	if len(stsOpts.StsLabels) > 0 {
+		sts.Labels = merge.StringToStringMap(sts.Labels, stsOpts.StsLabels)
+	}
+
+	if stsOpts.StatefulSetSpecOverride != nil {
+		sts.Spec = merge.StatefulSetSpecs(sts.Spec, WithoutHolderContainer(*stsOpts.StatefulSetSpecOverride, log))
+	}
+
+	applyAgentSettings(&sts, *stsOpts)
+	ApplyManagedCABundleHashAnnotations(&sts, stsOpts.ManagedServerCABundleHash, stsOpts.ManagedClientCABundleHash)
 	return sts
 }
 
@@ -464,7 +546,10 @@ func buildVaultDatabaseSecretsToInject(mdb databaseStatefulSetSource, opts Datab
 	}
 
 	// add vault specific annotations
-	secretsToInject.AgentApiKey = agents.ApiKeySecretName(opts.PodVars.ProjectID)
+	secretsToInject.AgentApiKey = mdbv1.AgentAPIKeySecretName(opts.PodVars.ProjectID)
+	if _, ok := opts.AgentSettingsSource().APIKeyOverride(); ok {
+		secretsToInject.AgentApiKey = AgentAPIKeyOverrideSecretName(opts.GetStatefulSetName())
+	}
 	if mdb.GetSecurity().IsTLSEnabled() {
 		secretName := mdb.GetSecurity().MemberCertificateSecretName(opts.Name)
 		secretsToInject.MemberClusterAuth = fmt.Sprintf("%s%s", secretName, certs.OperatorGeneratedCertSuffix)
@@ -555,12 +640,16 @@ func buildDatabaseStatefulSetConfigurationFunction(mdb databaseStatefulSetSource
 
 	shareProcessNs := statefulset.NOOP()
 
-	var databaseImage string
-	var staticMods []podtemplatespec.Modification
-	if architectures.IsRunningStaticArchitecture(mdb.GetAnnotations(), opts.DefaultArchitecture) {
+	architecture := architectures.GetArchitecture(mdb.GetAnnotations(), opts.DefaultArchitecture)
+	if architecture == architectures.Static {
 		shareProcessNs = func(sts *appsv1.StatefulSet) {
 			sts.Spec.Template.Spec.ShareProcessNamespace = new(true)
 		}
+	}
+
+	var databaseImage string
+	var staticMods []podtemplatespec.Modification
+	if architecture != architectures.NonStatic {
 		// Add volume mounts to all containers in static architecture
 		// This runs after all containers have been added to the spec
 		staticMods = append(staticMods, func(spec *corev1.PodTemplateSpec) {
@@ -600,7 +689,7 @@ func buildDatabaseStatefulSetConfigurationFunction(mdb databaseStatefulSetSource
 		podtemplatespec.WithAffinity(podAntiAffinityName(mdb, opts), PodAntiAffinityLabelKey, 100),
 		podtemplatespec.WithTerminationGracePeriodSeconds(util.DefaultPodTerminationPeriodSeconds),
 		podtemplatespec.WithPodLabels(podLabels),
-		podtemplatespec.WithContainerByIndex(0, sharedDatabaseContainerFunc(databaseImage, *opts.PodSpec, volumeMounts, configureContainerSecurityContext, opts.ServicePort)),
+		podtemplatespec.WithContainerByIndex(0, sharedDatabaseContainerFunc(databaseImage, opts.ImagePullPolicy, *opts.PodSpec, volumeMounts, configureContainerSecurityContext, opts.ServicePort)),
 		volumesFunc,
 		configurePodSpecSecurityContext,
 		configureImagePullSecrets,
@@ -650,11 +739,11 @@ func buildPersistentVolumeClaimsFuncs(opts DatabaseStatefulSetOptions) (map[stri
 	return claims, mounts
 }
 
-func sharedDatabaseContainerFunc(databaseImage string, podSpecWrapper mdbv1.PodSpecWrapper, volumeMounts []corev1.VolumeMount, configureContainerSecurityContext container.Modification, port int32) container.Modification {
+func sharedDatabaseContainerFunc(databaseImage string, pullPolicy corev1.PullPolicy, podSpecWrapper mdbv1.PodSpecWrapper, volumeMounts []corev1.VolumeMount, configureContainerSecurityContext container.Modification, port int32) container.Modification {
 	return container.Apply(
 		container.WithResourceRequirements(buildRequirementsFromPodSpec(podSpecWrapper)),
 		container.WithPorts([]corev1.ContainerPort{{ContainerPort: port}}),
-		container.WithImagePullPolicy(corev1.PullPolicy(env.ReadOrPanic(util.ImagePullPolicyEnv))), // nolint:forbidigo
+		container.WithImagePullPolicy(pullPolicy),
 		container.WithVolumeMounts(volumeMounts),
 		container.WithImage(databaseImage),
 		container.WithLivenessProbe(DatabaseLivenessProbe()),
@@ -771,8 +860,8 @@ func getVolumesAndVolumeMounts(mdb databaseStatefulSetSource, databaseOpts Datab
 		volumesToAdd = append(volumesToAdd, internalClusterAuthVolume)
 	}
 
-	if !vault.IsVaultSecretBackend() {
-		volumesToAdd = append(volumesToAdd, statefulset.CreateVolumeFromSecret(AgentAPIKeyVolumeName, agents.ApiKeySecretName(databaseOpts.PodVars.ProjectID)))
+	if !databaseOpts.VaultInjectsAgentAPIKey && databaseOpts.PodVars != nil {
+		volumesToAdd = append(volumesToAdd, statefulset.CreateVolumeFromSecret(AgentAPIKeyVolumeName, mdbv1.AgentAPIKeySecretName(databaseOpts.PodVars.ProjectID)))
 		volumeMounts = append(volumeMounts, statefulset.CreateVolumeMount(AgentAPIKeyVolumeName, AgentAPIKeySecretPath))
 	}
 
@@ -781,26 +870,61 @@ func getVolumesAndVolumeMounts(mdb databaseStatefulSetSource, databaseOpts Datab
 	return volumesToAdd, volumeMounts
 }
 
+func ValidateStaticGAPod(architecture architectures.DefaultArchitecture, spec corev1.PodSpec, proxyImage, databaseContainer string, security *mdbv1.Security) error {
+	if architecture != architectures.StaticGA {
+		return nil
+	}
+	if proxyImage == "" {
+		return fmt.Errorf("static-ga requires %s to contain the mongodb-proxy image reference", util.MongodbProxyImageEnv)
+	}
+	// X.509 does not use the Agent-created 0600 keyfile, so skip the UID comparison.
+	if security.GetInternalClusterAuthenticationMode() == util.X509 {
+		return nil
+	}
+	agentUID := effectiveRunAsUser(spec, util.AgentContainerName)
+	databaseUID := effectiveRunAsUser(spec, databaseContainer)
+	if agentUID != databaseUID {
+		return fmt.Errorf("static-ga requires the %s and %s containers to run as the same user, because the keyfile is mode 0600 and mongod reads it; they are set to %d and %d. Set the same securityContext.runAsUser on both containers, or remove the per-container override", util.AgentContainerName, databaseContainer, agentUID, databaseUID)
+	}
+	return nil
+}
+
+// effectiveRunAsUser returns the configured user, including the UID used by the operator images.
+func effectiveRunAsUser(spec corev1.PodSpec, containerName string) int64 {
+	for _, c := range spec.Containers {
+		if c.Name == containerName && c.SecurityContext != nil && c.SecurityContext.RunAsUser != nil {
+			return *c.SecurityContext.RunAsUser
+		}
+	}
+	if spec.SecurityContext != nil && spec.SecurityContext.RunAsUser != nil {
+		return *spec.SecurityContext.RunAsUser
+	}
+	return util.RunAsUser
+}
+
 // buildMongoDBPodTemplateSpec constructs the podTemplateSpec for the MongoDB resource
 func buildMongoDBPodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseStatefulSetSource) podtemplatespec.Modification {
 	var modifications podtemplatespec.Modification
-	if architectures.IsRunningStaticArchitecture(mdb.GetAnnotations(), opts.DefaultArchitecture) {
-		modifications = buildStaticArchitecturePodTemplateSpec(opts, mdb)
-	} else {
+	switch architectures.GetArchitecture(mdb.GetAnnotations(), opts.DefaultArchitecture) {
+	case architectures.NonStatic:
 		modifications = buildNonStaticArchitecturePodTemplateSpec(opts, mdb)
+	case architectures.StaticGA:
+		modifications = buildStaticArchitecturePodTemplateSpec(opts, mdb, true)
+	default:
+		modifications = buildStaticArchitecturePodTemplateSpec(opts, mdb, false)
 	}
 	sharedModifications := sharedDatabaseConfiguration(opts, mdb)
 	return podtemplatespec.Apply(sharedModifications, modifications)
 }
 
-// buildStaticArchitecturePodTemplateSpec constructs the podTemplateSpec for static architecture
-func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseStatefulSetSource) podtemplatespec.Modification {
-	// scripts volume is needed for agent-launcher-shim.sh to copy scripts
-	scriptsVolume := statefulset.CreateVolumeFromEmptyDir("database-scripts")
-	databaseScriptsVolumeMount := databaseScriptsVolumeMount(false) // writable for shim script
-
-	volumes := []corev1.Volume{scriptsVolume}
-	volumeMounts := []corev1.VolumeMount{databaseScriptsVolumeMount}
+// buildStaticArchitecturePodTemplateSpec constructs the podTemplateSpec for a static architecture.
+func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb databaseStatefulSetSource, usesProxy bool) podtemplatespec.Modification {
+	volumes := []corev1.Volume{initDatabaseImageVolume(opts.InitDatabaseImage, opts.ImagePullPolicy)}
+	var volumeMounts []corev1.VolumeMount
+	if !usesProxy {
+		volumes = append(volumes, statefulset.CreateVolumeFromEmptyDir("database-scripts"))
+		volumeMounts = append(volumeMounts, databaseScriptsVolumeMount(false), initDatabaseImageVolumeMount())
+	}
 
 	_, configureContainerSecurityContext := podtemplatespec.WithDefaultSecurityContextsModifications()
 
@@ -809,13 +933,14 @@ func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb
 		container.WithImage(opts.AgentImage),
 		container.WithEnvs(databaseEnvVars(opts)...),
 		container.WithArgs([]string{}),
-		container.WithImagePullPolicy(corev1.PullPolicy(env.ReadOrPanic(util.ImagePullPolicyEnv))), // nolint:forbidigo
-		container.WithLivenessProbe(DatabaseLivenessProbe()),
-		container.WithEnvs(startupParametersToAgentFlag(opts.AgentConfig.StartupParameters)),
+		container.WithImagePullPolicy(opts.ImagePullPolicy),
+		container.WithLivenessProbe(probes.Apply(DatabaseLivenessProbe(), probes.WithExecCommand([]string{staticDatabaseLivenessProbeCmd}))),
+		container.WithReadinessProbe(probes.Apply(DatabaseReadinessProbe(), probes.WithExecCommand([]string{staticDatabaseReadinessProbeCmd}))),
+		container.WithStartupProbe(probes.Apply(DatabaseStartupProbe(), probes.WithExecCommand([]string{staticDatabaseLivenessProbeCmd}))),
 		container.WithEnvs(logConfigurationToEnvVars(opts.AgentConfig.StartupParameters, opts.AdditionalMongodConfig)...),
-		container.WithEnvs(staticContainersEnvVars(mdb, opts.DefaultArchitecture)...),
+		container.WithEnvs(staticContainersEnvVars(usesProxy)...),
 		container.WithEnvs(readinessEnvironmentVariablesToEnvVars(opts.AgentConfig.ReadinessProbe.EnvironmentVariables)...),
-		container.WithCommand([]string{"/usr/local/bin/agent-launcher-shim.sh"}),
+		container.WithCommand(staticAgentLauncherCommand(usesProxy)),
 		container.WithVolumeMounts(volumeMounts),
 		configureContainerSecurityContext,
 	)}
@@ -830,14 +955,30 @@ func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb
 		configureContainerSecurityContext,
 	)}
 
-	agentUtilitiesHolderModifications := []func(*corev1.Container){container.Apply(
-		container.WithName(util.AgentContainerUtilitiesName),
-		container.WithArgs([]string{""}),
-		container.WithImage(opts.InitDatabaseImage),
-		container.WithEnvs(databaseEnvVars(opts)...),
-		container.WithCommand([]string{"bash", "-c", "touch /tmp/agent-utilities-holder_marker && tail -F -n0 /tmp/agent-utilities-holder_marker"}),
-		configureContainerSecurityContext,
-	)}
+	if usesProxy {
+		volumes = append(volumes,
+			imageVolume(mongodbProxyVolumeName, opts.MongodbProxyImage, opts.ImagePullPolicy),
+			mongodbProxySocketVolume(),
+		)
+		agentContainerModifications = append(agentContainerModifications,
+			container.WithVolumeMounts([]corev1.VolumeMount{
+				initDatabaseImageVolumeMount(),
+				mongodbProxySocketMount(),
+			}),
+			container.WithLivenessProbe(staticGAAgentLivenessProbe()),
+			container.WithStartupProbe(staticGAAgentStartupProbe()),
+			container.WithReadinessProbe(staticGAAgentReadinessProbe()),
+		)
+		// The proxy replaces the marker command: it starts mongod/mongos only when the agent asks for it.
+		mongodContainerModifications = append(mongodContainerModifications,
+			container.WithCommand([]string{mongodbProxyBinaryPath}),
+			container.WithArgs([]string{"-listen", MongodbProxyAddress}),
+			container.WithVolumeMounts([]corev1.VolumeMount{
+				readOnlyMount(mongodbProxyVolumeName, mongodbProxyMountPath),
+				mongodbProxySocketMount(),
+			}),
+		)
+	}
 
 	if opts.HostNameOverrideConfigmapName != "" {
 		volumes = append(volumes, statefulset.CreateVolumeFromConfigMap(opts.HostNameOverrideConfigmapName, opts.HostNameOverrideConfigmapName))
@@ -849,7 +990,6 @@ func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb
 		})
 		agentContainerModifications = append(agentContainerModifications, hostnameOverrideModification)
 		mongodContainerModifications = append(mongodContainerModifications, hostnameOverrideModification)
-		agentUtilitiesHolderModifications = append(agentUtilitiesHolderModifications, hostnameOverrideModification)
 	}
 
 	mods := []podtemplatespec.Modification{
@@ -858,7 +998,6 @@ func buildStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, mdb
 		podtemplatespec.WithVolumes(volumes),
 		podtemplatespec.WithContainerByIndex(0, agentContainerModifications...),
 		podtemplatespec.WithContainerByIndex(1, mongodContainerModifications...),
-		podtemplatespec.WithContainerByIndex(2, agentUtilitiesHolderModifications...),
 	}
 
 	return podtemplatespec.Apply(mods...)
@@ -869,12 +1008,12 @@ func buildNonStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, 
 	// scripts volume is shared by the init container and the AppDB, so the startup
 	// script can be copied over
 	scriptsVolume := statefulset.CreateVolumeFromEmptyDir("database-scripts")
-	databaseScriptsVolumeMount := databaseScriptsVolumeMount(true)
+	scriptsMount := databaseScriptsVolumeMount(true)
 
 	volumes := []corev1.Volume{scriptsVolume}
-	volumeMounts := []corev1.VolumeMount{databaseScriptsVolumeMount}
+	volumeMounts := []corev1.VolumeMount{scriptsMount}
 
-	initContainerModifications := []func(*corev1.Container){buildDatabaseInitContainer(opts.InitDatabaseImage)}
+	initContainerModifications := []func(*corev1.Container){buildDatabaseInitContainer(opts.InitDatabaseImage, []corev1.VolumeMount{databaseScriptsVolumeMount(false)})}
 
 	databaseContainerModifications := []func(*corev1.Container){container.Apply(
 		container.WithName(util.DatabaseContainerName),
@@ -882,11 +1021,9 @@ func buildNonStaticArchitecturePodTemplateSpec(opts DatabaseStatefulSetOptions, 
 		container.WithEnvs(databaseEnvVars(opts)...),
 		container.WithCommand([]string{"/opt/scripts/agent-launcher.sh"}),
 		container.WithVolumeMounts(volumeMounts),
-		container.WithImagePullPolicy(corev1.PullPolicy(env.ReadOrPanic(util.ImagePullPolicyEnv))), // nolint:forbidigo
+		container.WithImagePullPolicy(opts.ImagePullPolicy),
 		container.WithLivenessProbe(DatabaseLivenessProbe()),
-		container.WithEnvs(startupParametersToAgentFlag(opts.AgentConfig.StartupParameters)),
 		container.WithEnvs(logConfigurationToEnvVars(opts.AgentConfig.StartupParameters, opts.AdditionalMongodConfig)...),
-		container.WithEnvs(staticContainersEnvVars(mdb, opts.DefaultArchitecture)...),
 		container.WithEnvs(readinessEnvironmentVariablesToEnvVars(opts.AgentConfig.ReadinessProbe.EnvironmentVariables)...),
 	)}
 
@@ -950,36 +1087,6 @@ func sharedDatabaseConfiguration(opts DatabaseStatefulSetOptions, mdb databaseSt
 	)
 }
 
-// StartupParametersToAgentFlag takes a map representing key-value pairs
-// of startup parameters
-// and concatenates them into a single string that is then
-// returned as env variable AGENT_FLAGS
-func startupParametersToAgentFlag(parameters mdbv1.StartupParameters) corev1.EnvVar {
-	var agentParams strings.Builder
-	finalParameters := mdbv1.StartupParameters{}
-	// add default parameters if not already set
-	for key, value := range defaultAgentParameters() {
-		if _, ok := parameters[key]; !ok {
-			// add the default parameter
-			finalParameters[key] = value
-		}
-	}
-	maps.Copy(finalParameters, parameters)
-	// sort the parameters by key
-	keys := make([]string, 0, len(finalParameters))
-	for k := range finalParameters {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		// Using comma as delimiter to split the string later
-		// in the agentlauncher script
-		agentParams.WriteString("-" + key + "=" + finalParameters[key] + ",")
-	}
-
-	return corev1.EnvVar{Name: "AGENT_FLAGS", Value: agentParams.String()}
-}
-
 // readinessEnvironmentVariablesToEnvVars returns the environment variables to bet set in the readinessProbe container
 func readinessEnvironmentVariablesToEnvVars(parameters mdbv1.EnvironmentVariables) []corev1.EnvVar {
 	var finalParameters []corev1.EnvVar
@@ -996,8 +1103,12 @@ func readinessEnvironmentVariablesToEnvVars(parameters mdbv1.EnvironmentVariable
 	return finalParameters
 }
 
-func defaultAgentParameters() mdbv1.StartupParameters {
-	return map[string]string{"logFile": path.Join(util.PvcMountPathLogs, "automation-agent.log")}
+// AgentContainer returns the container that hosts the automation agent, or nil.
+func AgentContainer(sts appsv1.StatefulSet) *corev1.Container {
+	if agent := container.GetByName(util.AgentContainerName, sts.Spec.Template.Spec.Containers); agent != nil {
+		return agent
+	}
+	return container.GetByName(util.DatabaseContainerName, sts.Spec.Template.Spec.Containers)
 }
 
 func logConfigurationToEnvVars(parameters mdbv1.StartupParameters, additionalMongodConfig *mdbv1.AdditionalMongodConfig) []corev1.EnvVar {
@@ -1013,12 +1124,14 @@ func logConfigurationToEnvVars(parameters mdbv1.StartupParameters, additionalMon
 	return envVars
 }
 
-func staticContainersEnvVars(mdb databaseStatefulSetSource, defaultArchitecture architectures.DefaultArchitecture) []corev1.EnvVar {
-	var envVars []corev1.EnvVar
-	if architectures.IsRunningStaticArchitecture(mdb.GetAnnotations(), defaultArchitecture) {
-		envVars = append(envVars, corev1.EnvVar{Name: "MDB_STATIC_CONTAINERS_ARCHITECTURE", Value: "true"})
+// staticContainersEnvVars returns the architecture value the launcher and the agent read from the pod environment.
+func staticContainersEnvVars(usesProxy bool) []corev1.EnvVar {
+	// Legacy static keeps the historical "true" value. Static-ga uses its own value.
+	value := "true"
+	if usesProxy {
+		value = string(architectures.StaticGA)
 	}
-	return envVars
+	return []corev1.EnvVar{{Name: StaticContainersArchitectureEnv, Value: value}}
 }
 
 func getAuditLogEnvVar(additionalMongodConfig *mdbv1.AdditionalMongodConfig) corev1.EnvVar {
@@ -1038,7 +1151,7 @@ func getAuditLogEnvVar(additionalMongodConfig *mdbv1.AdditionalMongodConfig) cor
 
 func getAutomationLogEnvVars(parameters mdbv1.StartupParameters) []corev1.EnvVar {
 	automationLogFile := path.Join(util.PvcMountPathLogs, "automation-agent.log")
-	if logFileValue, ok := parameters["logFile"]; ok && len(logFileValue) > 0 {
+	if logFileValue, ok := AgentSettingsOverrides(parameters)["logFile"]; ok && len(logFileValue) > 0 {
 		automationLogFile = logFileValue
 	}
 
@@ -1064,15 +1177,13 @@ func databaseScriptsVolumeMount(readOnly bool) corev1.VolumeMount {
 }
 
 // buildDatabaseInitContainer builds the container specification for mongodb-enterprise-init-database image
-func buildDatabaseInitContainer(initDatabaseImage string) container.Modification {
+func buildDatabaseInitContainer(initDatabaseImage string, volumeMounts []corev1.VolumeMount) container.Modification {
 	_, configureContainerSecurityContext := podtemplatespec.WithDefaultSecurityContextsModifications()
 
 	return container.Apply(
 		container.WithName(InitDatabaseContainerName),
 		container.WithImage(initDatabaseImage),
-		container.WithVolumeMounts([]corev1.VolumeMount{
-			databaseScriptsVolumeMount(false),
-		}),
+		container.WithVolumeMounts(volumeMounts),
 		configureContainerSecurityContext,
 	)
 }
@@ -1084,34 +1195,13 @@ func databaseEnvVars(opts DatabaseStatefulSetOptions) []corev1.EnvVar {
 	}
 	vars := []corev1.EnvVar{
 		{
-			Name:  util.EnvVarLogLevel,
-			Value: podVars.LogLevel,
-		},
-		{
 			Name:  util.EnvVarBaseUrl,
 			Value: podVars.BaseURL,
-		},
-		{
-			Name:  util.EnvVarProjectId,
-			Value: podVars.ProjectID,
 		},
 		{
 			Name:  util.EnvVarUser,
 			Value: podVars.User,
 		},
-		{
-			Name:  util.EnvVarMultiClusterMode,
-			Value: fmt.Sprintf("%t", opts.MultiClusterMode),
-		},
-	}
-
-	if opts.PodVars.SSLRequireValidMMSServerCertificates {
-		vars = append(vars,
-			corev1.EnvVar{
-				Name:  util.EnvVarSSLRequireValidMMSCertificates,
-				Value: strconv.FormatBool(opts.PodVars.SSLRequireValidMMSServerCertificates),
-			},
-		)
 	}
 
 	if opts.CustomAgentURL != "" {
@@ -1144,8 +1234,28 @@ func databaseEnvVars(opts DatabaseStatefulSetOptions) []corev1.EnvVar {
 }
 
 func DatabaseLivenessProbe() probes.Modification {
+	return databaseLivenessProbe(databaseLivenessProbeCommand)
+}
+
+// staticGAAgentLivenessProbe keeps the pod alive while the agent runs. It does not prove that mongod is alive: the
+// proxy starts mongod only after the agent asks for it, so a liveness check of mongod would restart the pod during
+// that window. The agent reports a dead mongod through its own status and readiness.
+func staticGAAgentLivenessProbe() probes.Modification {
+	return databaseLivenessProbe(staticDatabaseLivenessProbeCmd)
+}
+
+// staticGAAgentStartupProbe uses the liveness script, as DatabaseStartupProbe does for the shared agent container.
+func staticGAAgentStartupProbe() probes.Modification {
+	return databaseStartupProbe(staticDatabaseLivenessProbeCmd)
+}
+
+func staticGAAgentReadinessProbe() probes.Modification {
+	return databaseReadinessProbe(staticDatabaseReadinessProbeCmd)
+}
+
+func databaseLivenessProbe(command string) probes.Modification {
 	return probes.Apply(
-		probes.WithExecCommand([]string{databaseLivenessProbeCommand}),
+		probes.WithExecCommand([]string{command}),
 		probes.WithInitialDelaySeconds(10),
 		probes.WithTimeoutSeconds(30),
 		probes.WithPeriodSeconds(30),
@@ -1155,8 +1265,12 @@ func DatabaseLivenessProbe() probes.Modification {
 }
 
 func DatabaseReadinessProbe() probes.Modification {
+	return databaseReadinessProbe(databaseReadinessProbeCommand)
+}
+
+func databaseReadinessProbe(command string) probes.Modification {
 	return probes.Apply(
-		probes.WithExecCommand([]string{databaseReadinessProbeCommand}),
+		probes.WithExecCommand([]string{command}),
 		probes.WithFailureThreshold(4),
 		probes.WithInitialDelaySeconds(5),
 		probes.WithPeriodSeconds(5),
@@ -1164,8 +1278,12 @@ func DatabaseReadinessProbe() probes.Modification {
 }
 
 func DatabaseStartupProbe() probes.Modification {
+	return databaseStartupProbe(databaseLivenessProbeCommand)
+}
+
+func databaseStartupProbe(command string) probes.Modification {
 	return probes.Apply(
-		probes.WithExecCommand([]string{databaseLivenessProbeCommand}),
+		probes.WithExecCommand([]string{command}),
 		probes.WithInitialDelaySeconds(1),
 		probes.WithTimeoutSeconds(30),
 		probes.WithPeriodSeconds(20),

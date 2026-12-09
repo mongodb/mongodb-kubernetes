@@ -3,6 +3,7 @@ package construct
 import (
 	"fmt"
 	"os"
+	"path"
 	"strconv"
 
 	"go.uber.org/zap"
@@ -11,14 +12,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
+	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
-	"github.com/mongodb/mongodb-kubernetes/controllers/operator/agents"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct/scalers/interfaces"
 	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	"github.com/mongodb/mongodb-kubernetes/pkg/handler"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
+	"github.com/mongodb/mongodb-kubernetes/pkg/kube/probes"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
 	"github.com/mongodb/mongodb-kubernetes/pkg/tls"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
@@ -39,6 +41,10 @@ const (
 	headlessAgentEnv             = "HEADLESS_AGENT"
 	clusterDomainEnv             = "CLUSTER_DOMAIN"
 	monitoringAgentContainerName = "mongodb-agent-monitoring"
+
+	// OpsManagerCABundleHashAnnotation is the AppDB pod template annotation holding the hash of the
+	// operator-managed Ops Manager CA bundle the agent trusts through -httpsCAFile.
+	OpsManagerCABundleHashAnnotation = "opsManagerCABundleHash"
 )
 
 type AppDBStatefulSetOptions struct {
@@ -49,8 +55,24 @@ type AppDBStatefulSetOptions struct {
 	MongodbImage   string
 	AgentImage     string
 
+	// MongodbProxyImage is the full reference of the internal mongodb-proxy image.
+	MongodbProxyImage string
+	// ImagePullPolicy is the pull policy the operator applies to every image it renders.
+	ImagePullPolicy corev1.PullPolicy
+
 	PrometheusTLSCertHash string
 	CustomAgentURL        string
+
+	// OpsManagerCABundleHash is the hash of the operator-managed Ops Manager CA bundle. The
+	// monitoring connection is initialized with -httpsCAFile, so a changed bundle (a CA rotation
+	// widening it, or a prune) must restart the AppDB pods before Ops Manager serves a leaf on the
+	// new CA.
+	OpsManagerCABundleHash string
+
+	// ManagedServerCABundleHash is the hash of the operator-managed AppDB server CA bundle. A
+	// running member keeps the TLS client state it built with the bundle it loaded, so a widened or
+	// pruned bundle must replace the AppDB pods.
+	ManagedServerCABundleHash string
 }
 
 // getContainerIndexByName returns the index of a container with the given name in a slice of containers.
@@ -205,6 +227,10 @@ func getTLSVolumesAndVolumeMounts(appDb om.AppDBSpec, podVars *env.PodEnvVars, l
 }
 
 func CAConfigMapName(appDb om.AppDBSpec, log *zap.SugaredLogger) string {
+	if appDb.GetSecurity().IsManagedCertificateEnabled() {
+		return appDb.GetCAConfigMapName()
+	}
+
 	caName := fmt.Sprintf("%s-ca", appDb.Name())
 
 	tlsConfig := appDb.GetTLSConfig()
@@ -223,7 +249,7 @@ func tlsVolumes(appDb om.AppDBSpec, podVars *env.PodEnvVars, log *zap.SugaredLog
 	volumesToAdd, volumeMounts := getTLSVolumesAndVolumeMounts(appDb, podVars, log)
 
 	// In non-Vault mode the agent-api-key secret is mounted directly so the single agent can read it
-	// for the -mmsApiKey monitoring flag. In Vault mode the key is injected via annotations instead.
+	// for the -mmsApiKeyExec monitoring flag. In Vault mode the key is injected via annotations instead.
 	if !vault.IsVaultSecretBackend() && ShouldEnableMonitoring(podVars) {
 		volumeMounts = append(volumeMounts, statefulset.CreateVolumeMount(AgentAPIKeyVolumeName, AgentAPIKeySecretPath))
 	}
@@ -252,7 +278,7 @@ func vaultModification(appDB om.AppDBSpec, podVars *env.PodEnvVars, opts AppDBSt
 	if vault.IsVaultSecretBackend() {
 		appDBSecretsToInject := vault.AppDBSecretsToInject{Config: opts.VaultConfig}
 		if ShouldEnableMonitoring(podVars) {
-			appDBSecretsToInject.AgentApiKey = agents.ApiKeySecretName(podVars.ProjectID)
+			appDBSecretsToInject.AgentApiKey = mdbv1.AgentAPIKeySecretName(podVars.ProjectID)
 		}
 		if appDB.GetSecurity().IsTLSEnabled() {
 			secretName := appDB.GetSecurity().MemberCertificateSecretName(appDB.Name()) + certs.OperatorGeneratedCertSuffix
@@ -278,7 +304,7 @@ func vaultModification(appDB om.AppDBSpec, podVars *env.PodEnvVars, opts AppDBSt
 		if ShouldEnableMonitoring(podVars) {
 			modification = podtemplatespec.Apply(
 				modification,
-				podtemplatespec.WithVolume(statefulset.CreateVolumeFromSecret(AgentAPIKeyVolumeName, agents.ApiKeySecretName(podVars.ProjectID))),
+				podtemplatespec.WithVolume(statefulset.CreateVolumeFromSecret(AgentAPIKeyVolumeName, mdbv1.AgentAPIKeySecretName(podVars.ProjectID))),
 			)
 		}
 	}
@@ -349,6 +375,27 @@ func customPersistenceConfig(om *om.MongoDBOpsManager) statefulset.Modification 
 	}
 }
 
+// appdbMongodLogEnv tells the proxy which mongod log file to tail. The proxy starts mongod but does not
+// configure it, so the file comes from the effective AppDB agent systemLog: the deprecated AppDB value unless
+// the mongod one is set, and the mongod default when neither is. A mongod that logs to syslog writes no file,
+// so the variable stays unset and the proxy tails nothing.
+func appdbMongodLogEnv(appDb *om.AppDBSpec) []corev1.EnvVar {
+	systemLog := &automationconfig.SystemLog{
+		Destination: automationconfig.File,
+		Path:        path.Join(util.PvcMountPathLogs, "mongodb.log"),
+	}
+	if appDb.AutomationAgent.SystemLog != nil {
+		systemLog = appDb.AutomationAgent.SystemLog
+	}
+	if appDb.AutomationAgent.Mongod.SystemLog != nil {
+		systemLog = appDb.AutomationAgent.Mongod.SystemLog
+	}
+	if systemLog.Destination == automationconfig.Syslog || systemLog.Path == "" {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: LogFileMongoDBEnv, Value: systemLog.Path}}
+}
+
 // ShouldEnableMonitoring returns true if monitoring should be configured in the automation config's monitoringVersions.
 func ShouldEnableMonitoring(podVars *env.PodEnvVars) bool {
 	return GlobalMonitoringSettingEnabled() && podVars != nil && podVars.ProjectID != ""
@@ -381,17 +428,41 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 		if len(podSpec.Spec.Containers) < originalLen {
 			log.Warnf("Removed deprecated container %q from user-supplied podTemplateSpec; monitoring is now handled by the single automation agent", monitoringAgentContainerName)
 		}
+		podSpec.Spec = WithoutHolderContainer(appsv1.StatefulSetSpec{Template: *podSpec}, log).Template.Spec
 	}
 
+	architecture := architectures.GetArchitecture(opsManager.Annotations, defaultArchitecture)
+	usesProxy := architecture == architectures.StaticGA
+	// Static-ga only for now. KUBE-760 finalizes the release and unifies this, because a global grace rolls every AppDB.
+	terminationGrace := podtemplatespec.NOOP()
+	if usesProxy {
+		terminationGrace = podtemplatespec.WithTerminationGracePeriodSeconds(util.DefaultPodTerminationPeriodSeconds)
+	}
 	// We copy the Automation Agent command from community and add the agent startup parameters
-	automationAgentCommand := AutomationAgentCommand(architectures.IsRunningStaticArchitecture(opsManager.Annotations, defaultArchitecture), ShouldEnableMonitoring(podVars), opsManager.Spec.AppDB.GetAgentLogLevel(), opsManager.Spec.AppDB.GetAgentLogFile(), opsManager.Spec.AppDB.GetAgentMaxLogFileDurationHours())
+	automationAgentCommand := AutomationAgentCommand(architecture, opsManager.Spec.AppDB.GetAgentLogLevel(), opsManager.Spec.AppDB.GetAgentLogFile(), opsManager.Spec.AppDB.GetAgentMaxLogFileDurationHours())
 	idx := len(automationAgentCommand) - 1
 	automationAgentCommand[idx] += appDb.AutomationAgent.StartupParameters.ToCommandLineArgs()
 
-	// Deliver the AppDB monitoring credentials to the single agent as CLI flags (sourced from the
-	// mounted agent-api-key secret via ${AGENT_API_KEY}) instead of embedding them in the automation config.
+	// Deliver the AppDB monitoring credentials to the single agent as CLI flags instead of embedding
+	// them in the automation config. The agent reads the key from the mounted agent-api-key secret,
+	// so it never appears in the process arguments. A customer mmsApiKeyExec wins, as on database pods.
 	if ShouldEnableMonitoring(podVars) {
-		automationAgentCommand[idx] += " -mmsGroupId=" + podVars.ProjectID + " -mmsApiKey=${AGENT_API_KEY}"
+		automationAgentCommand[idx] += " -mmsGroupId=" + podVars.ProjectID
+		if (AgentSettingsSource{Config: &appDb.AutomationAgent}).CustomerAPIKeyExec() == "" {
+			automationAgentCommand[idx] += ` -mmsApiKeyExec="` + agentAPIKeyExecCommand() + `"`
+		}
+	}
+
+	// Trust the Ops Manager CA for the monitoring connection to Ops Manager. The agent hands
+	// this to its monitoring module; without it the module only trusts the system root CAs.
+	opsManagerCABundleAnnotation := podtemplatespec.NOOP()
+	if ShouldMountSSLMMSCAConfigMap(podVars) {
+		automationAgentCommand[idx] += " -httpsCAFile=" + path.Join(caCertMountPath, util.CaCertMMS)
+		if opts.OpsManagerCABundleHash != "" {
+			opsManagerCABundleAnnotation = podtemplatespec.WithAnnotations(map[string]string{
+				OpsManagerCABundleHashAnnotation: opts.OpsManagerCABundleHash,
+			})
+		}
 	}
 
 	automationAgentCommand[idx] += overrideLocalHostFlag(appDb, externalDomain)
@@ -431,8 +502,16 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 	scriptsVolumeMount := statefulset.CreateVolumeMount(scriptsVolume.Name, "/opt/scripts", statefulset.WithReadOnly(false))
 
 	hooksVolumeMod := podtemplatespec.WithVolume(hooksVolume)
-	scriptsVolumeMod := podtemplatespec.WithVolume(scriptsVolume)
+	// Only the non-static architecture reads /opt/scripts: its init containers copy the launcher, the probes
+	// and the version upgrade hook there. Static-ga runs everything from the init-database image.
+	scriptsVolumeMod := podtemplatespec.NOOP()
+	if !usesProxy {
+		scriptsVolumeMod = podtemplatespec.WithVolume(scriptsVolume)
+	}
 	withStaticContainerModification := podtemplatespec.NOOP()
+	withProxyAgentModification := podtemplatespec.NOOP()
+	withProxyMongodbModification := podtemplatespec.NOOP()
+	proxyVolumes := []corev1.Volume{}
 	shareProcessNs := statefulset.NOOP()
 
 	withInitContainers := !architectures.IsRunningStaticArchitecture(opsManager.Annotations, defaultArchitecture)
@@ -442,14 +521,47 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 	if withInitContainers {
 		mongodVolumeMounts = append(mongodVolumeMounts, hooksVolumeMount)
 		mongodbAgentVolumeMounts = append(mongodbAgentVolumeMounts, scriptsVolumeMount)
-		upgradeInitContainer = podtemplatespec.WithInitContainer(appdbVersionUpgradeHookName, appdbVersionUpgradeHookInit([]corev1.VolumeMount{hooksVolumeMount}, ""))
-		readinessInitContainer = podtemplatespec.WithInitContainer(AppDBReadinessProbeContainerName, appdbReadinessProbeInit([]corev1.VolumeMount{scriptsVolumeMount}, ""))
+		upgradeInitContainer = podtemplatespec.WithInitContainer(appdbVersionUpgradeHookName, appdbVersionUpgradeHookInit([]corev1.VolumeMount{hooksVolumeMount}, "", opts.ImagePullPolicy))
+		readinessInitContainer = podtemplatespec.WithInitContainer(AppDBReadinessProbeContainerName, appdbReadinessProbeInit([]corev1.VolumeMount{scriptsVolumeMount}, "", opts.ImagePullPolicy))
 	} else {
-		staticMounts := []corev1.VolumeMount{hooksVolumeMount, scriptsVolumeMount, tmpVolumeMount}
-		withStaticContainerModification = podtemplatespec.WithContainer(util.AgentContainerUtilitiesName, appdbMongodbAgentUtilitiesContainer(staticMounts, opts.InitAppDBImage))
+		staticMounts := []corev1.VolumeMount{hooksVolumeMount, tmpVolumeMount, initDatabaseImageVolumeMount()}
+		if !usesProxy {
+			staticMounts = append(staticMounts, scriptsVolumeMount)
+		}
+		withStaticContainerModification = podtemplatespec.Apply(
+			podtemplatespec.WithVolume(initDatabaseImageVolume(opts.InitAppDBImage, opts.ImagePullPolicy)),
+			podtemplatespec.WithContainer(util.AgentContainerName, container.WithReadinessProbe(probes.WithExecCommand([]string{staticDatabaseReadinessProbeCmd}))),
+		)
 		mongodbAgentVolumeMounts = append(mongodbAgentVolumeMounts, staticMounts...)
-		shareProcessNs = func(sts *appsv1.StatefulSet) {
-			sts.Spec.Template.Spec.ShareProcessNamespace = new(true)
+		if usesProxy {
+			proxyVolumes = append(proxyVolumes,
+				imageVolume(mongodbProxyVolumeName, opts.MongodbProxyImage, opts.ImagePullPolicy),
+				mongodbProxySocketVolume(),
+			)
+			withProxyAgentModification = podtemplatespec.WithContainer(
+				util.AgentContainerName,
+				container.Apply(
+					container.WithVolumeMounts([]corev1.VolumeMount{mongodbProxySocketMount()}),
+				),
+			)
+			withProxyMongodbModification = podtemplatespec.WithContainer(
+				util.MongodbContainerName,
+				container.Apply(
+					container.WithEnvs(appdbMongodLogEnv(appDb)...),
+					container.WithCommand([]string{mongodbProxyBinaryPath}),
+					container.WithArgs([]string{"-listen", MongodbProxyAddress}),
+					container.WithVolumeMounts([]corev1.VolumeMount{
+						readOnlyMount(mongodbProxyVolumeName, mongodbProxyMountPath),
+						mongodbProxySocketMount(),
+					}),
+				),
+			)
+		} else if architecture == architectures.Static {
+			// Legacy static shares the process namespace between the Agent and mongod. Static-ga runs mongod
+			// under the proxy and the Agent reaches it over HTTP, so it does not share.
+			shareProcessNs = func(sts *appsv1.StatefulSet) {
+				sts.Spec.Template.Spec.ShareProcessNamespace = new(true)
+			}
 		}
 	}
 
@@ -490,16 +602,20 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 		statefulset.WithPodSpecTemplate(
 			podtemplatespec.Apply(
 				podSecurityContext,
+				terminationGrace,
 				podtemplatespec.WithServiceAccount(appDBServiceAccount),
 				podtemplatespec.WithVolume(healthStatusVolume),
 				automationConfigVolumeFunc,
 				hooksVolumeMod,
 				scriptsVolumeMod,
+				podtemplatespec.WithVolumes(proxyVolumes),
 				podtemplatespec.WithVolume(tmpVolume),
 				podtemplatespec.WithVolume(keyFileVolume),
 				podtemplatespec.WithVolume(acVersionConfigMapVolume),
-				podtemplatespec.WithContainer(util.AgentContainerName, appdbMongodbAgentContainer(appDb.AutomationConfigSecretName(), mongodbAgentVolumeMounts, opts.AgentImage, automationAgentCommand)),
-				podtemplatespec.WithContainer(util.MongodbContainerName, appdbMongodbContainer(opts.MongodbImage, mongodVolumeMounts, appDb.GetMongodConfiguration(), !withInitContainers)),
+				podtemplatespec.WithContainer(util.AgentContainerName, appdbMongodbAgentContainer(appDb.AutomationConfigSecretName(), mongodbAgentVolumeMounts, opts.AgentImage, opts.ImagePullPolicy, automationAgentCommand)),
+				podtemplatespec.WithContainer(util.MongodbContainerName, appdbMongodbContainer(opts.MongodbImage, mongodVolumeMounts, appDb.GetMongodConfiguration(), !withInitContainers && !usesProxy)),
+				withProxyAgentModification,
+				withProxyMongodbModification,
 				withStaticContainerModification,
 				upgradeInitContainer,
 				readinessInitContainer,
@@ -507,6 +623,7 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 					container.WithEnvs(appdbContainerEnv(*appDb, opts.CustomAgentURL)...),
 				),
 				vaultModification(*appDb, podVars, opts),
+				opsManagerCABundleAnnotation,
 				appDbPodSpec(opts.InitAppDBImage, opsManager, defaultArchitecture),
 				tlsVolumes(*appDb, podVars, log),
 			),
@@ -525,9 +642,13 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 	if appDb.IsMultiCluster() {
 		clusterSpecItem := appDb.GetMemberClusterSpecByName(scaler.MemberClusterName())
 		if clusterSpecItem.StatefulSetConfiguration != nil {
-			sts.Spec = merge.StatefulSetSpecs(sts.Spec, clusterSpecItem.StatefulSetConfiguration.SpecWrapper.Spec)
+			sts.Spec = merge.StatefulSetSpecs(sts.Spec, WithoutHolderContainer(clusterSpecItem.StatefulSetConfiguration.SpecWrapper.Spec, log))
 		}
 		sts.Annotations = merge.StringToStringMap(sts.Annotations, handler.MultiClusterStatefulSetAnnotations(opsManager.Name))
+	}
+	ApplyManagedCABundleHashAnnotations(&sts, opts.ManagedServerCABundleHash, "")
+	if err := ValidateStaticGAPod(architecture, sts.Spec.Template.Spec, opts.MongodbProxyImage, util.MongodbContainerName, appDb.GetSecurity()); err != nil {
+		return appsv1.StatefulSet{}, err
 	}
 	return sts, nil
 }

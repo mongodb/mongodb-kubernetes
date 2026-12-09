@@ -16,8 +16,8 @@ Usage:
   setup_kind_cluster.sh [-n <cluster_name>] [-e] [-r]
 
 Options:
-  -n <cluster_name>    (optional) Set kind cluster name to <cluster_name>. Creates kubeconfig in ~/.kube/<cluster_name>. The default name is 'kind' if not set.
-  -e                   (optional) Export newly created kind cluster's credentials to ~/.kube/<cluster_name> and set current kubectl context.
+  -n <cluster_name>    (optional) Set kind cluster name to <cluster_name>. Creates kubeconfig in .generated/kind-kubeconfigs/<cluster_name>. The default name is 'kind' if not set.
+  -e                   (optional) Export newly created kind cluster's credentials to the kubeconfig of the checkout (KUBECONFIG) and set current kubectl context.
   -h                   (optional) Shows this screen.
   -r                   (optional) Recreate cluster if needed
   -p <pod network>     (optional) Network reserved for Pods, e.g. 10.244.0.0/16
@@ -36,7 +36,7 @@ export_kubeconfig=0
 recreate=0
 pod_network="10.244.0.0/16"
 service_network="10.96.0.0/16"
-metallb_ip_range="172.18.255.200-172.18.255.250"
+metallb_ip_range="${KIND_METALLB_RANGE_SINGLE}"
 install_registry=0
 configure_docker_network=0
 while getopts ':n:p:s:c:l:egrhk' opt; do
@@ -56,7 +56,8 @@ while getopts ':n:p:s:c:l:egrhk' opt; do
 done
 shift "$((OPTIND - 1))"
 
-kubeconfig_path="${HOME}/.kube/${cluster_name}"
+kubeconfig_path="${PROJECT_DIR}/.generated/kind-kubeconfigs/${cluster_name}"
+mkdir -p "$(dirname "${kubeconfig_path}")"
 
 metallb_version="v0.13.7"
 metrics_server_version="v0.7.2"
@@ -66,6 +67,24 @@ reg_name='kind-registry'
 reg_port='5000'
 # kind image source
 kind_image="${KIND_NODE_IMAGE:-$(scripts/get-kind-image.sh max)}"
+
+# The devcontainer reaches each apiserver as host.docker.internal. A kubeadm patch replaces certSANs rather than
+# extending it, so repeat kind's own entries; kind applies only the patch matching its kubeadm apiVersion.
+kubeadm_cert_sans_patches() {
+  local version
+  for version in v1beta3 v1beta4; do
+    cat <<EOF
+- |
+  apiVersion: kubeadm.k8s.io/${version}
+  kind: ClusterConfiguration
+  apiServer:
+    certSANs:
+    - localhost
+    - 127.0.0.1
+    - host.docker.internal
+EOF
+  done
+}
 
 kind_delete_cluster() {
   kind delete cluster --name "${cluster_name}" || true
@@ -116,6 +135,7 @@ kubeadmConfigPatches:
   kind: ClusterConfiguration
   networking:
     dnsDomain: "${cluster_domain}"
+$(kubeadm_cert_sans_patches)
 EOF
 }
 
@@ -138,6 +158,7 @@ kubeadmConfigPatches:
   kind: ClusterConfiguration
   networking:
     dnsDomain: "${cluster_domain}"
+$(kubeadm_cert_sans_patches)
 EOF
   echo "finished installing kind"
 }
@@ -185,7 +206,7 @@ function kind_wait_for_rbac_bootstrap() {
 }
 
 function kind_install_metallb() {
-  echo "installing metallb"
+  echo "installing metallb with address pool ${metallb_ip_range}"
   kubectl get --kubeconfig "${kubeconfig_path}" nodes -owide
   kubectl_apply_retry --kubeconfig "${kubeconfig_path}" --timeout=600s -f https://raw.githubusercontent.com/metallb/metallb/${metallb_version}/config/manifests/metallb-native.yaml
 

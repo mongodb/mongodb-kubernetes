@@ -1,6 +1,8 @@
 package operator
 
 import (
+	corev1 "k8s.io/api/core/v1"
+
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
@@ -34,6 +36,20 @@ func WithExternalAgentVersion(version string) func(options *construct.DatabaseSt
 func WithAgentCertPath(path string) func(options *construct.DatabaseStatefulSetOptions) {
 	return func(options *construct.DatabaseStatefulSetOptions) {
 		options.AgentCertPath = path
+	}
+}
+
+// WithAgentCredentialHash sets the hash of the key the agent reads at startup, so rotating it rolls the pods.
+func WithAgentCredentialHash(hash string) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.AgentCredentialHash = hash
+	}
+}
+
+// WithVaultInjectedAgentAPIKey leaves out the Kubernetes key Secret volume when a Vault client injects the key.
+func WithVaultInjectedAgentAPIKey(injected bool) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.VaultInjectsAgentAPIKey = injected
 	}
 }
 
@@ -74,6 +90,20 @@ func AgentCertHash(hash string) func(options *construct.DatabaseStatefulSetOptio
 func InternalClusterHash(hash string) func(options *construct.DatabaseStatefulSetOptions) {
 	return func(options *construct.DatabaseStatefulSetOptions) {
 		options.InternalClusterHash = hash
+	}
+}
+
+// ManagedServerCABundleHash sets the operator-managed server CA bundle hash the members trust.
+func ManagedServerCABundleHash(hash string) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.ManagedServerCABundleHash = hash
+	}
+}
+
+// ManagedClientCABundleHash sets the operator-managed client CA bundle hash the members mount.
+func ManagedClientCABundleHash(hash string) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.ManagedClientCABundleHash = hash
 	}
 }
 
@@ -166,6 +196,18 @@ func WithAgentDebugImage(debugImage string) func(options *construct.DatabaseStat
 func WithDefaultArchitecture(defaultArchitecture architectures.DefaultArchitecture) func(options *construct.DatabaseStatefulSetOptions) {
 	return func(options *construct.DatabaseStatefulSetOptions) {
 		options.DefaultArchitecture = defaultArchitecture
+	}
+}
+
+func WithMongodbProxyImage(image string) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.MongodbProxyImage = image
+	}
+}
+
+func WithImagePullPolicy(policy corev1.PullPolicy) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.ImagePullPolicy = policy
 	}
 }
 

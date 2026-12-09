@@ -6,6 +6,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 )
 
@@ -14,18 +15,41 @@ func init() {
 }
 
 // VoyageAIModel defines the supported VoyageAI model types.
-// +kubebuilder:validation:Enum=voyage-4-large;voyage-4;voyage-4-lite;rerank-2.5;rerank-2.5-lite;voyage-context-4;voyage-code-3
+// +kubebuilder:validation:Enum=voyage-4-large;voyage-4;voyage-4-lite;rerank-2.5;rerank-2.5-lite;rerank-3;rerank-3-lite;rerank-3-pubsec;voyage-context-4;voyage-code-3;voyage-code-4;voyage-multimodal-3.5
 type VoyageAIModel string
 
 const (
-	VoyageAIModelVoyage4Large   VoyageAIModel = "voyage-4-large"
-	VoyageAIModelVoyage4        VoyageAIModel = "voyage-4"
-	VoyageAIModelVoyage4Lite    VoyageAIModel = "voyage-4-lite"
-	VoyageAIModelRerank25       VoyageAIModel = "rerank-2.5"
-	VoyageAIModelRerank25Lite   VoyageAIModel = "rerank-2.5-lite"
-	VoyageAIModelVoyageContext4 VoyageAIModel = "voyage-context-4"
-	VoyageAIModelVoyageCode3    VoyageAIModel = "voyage-code-3"
+	VoyageAIModelVoyage4Large       VoyageAIModel = "voyage-4-large"
+	VoyageAIModelVoyage4            VoyageAIModel = "voyage-4"
+	VoyageAIModelVoyage4Lite        VoyageAIModel = "voyage-4-lite"
+	VoyageAIModelRerank25           VoyageAIModel = "rerank-2.5"
+	VoyageAIModelRerank25Lite       VoyageAIModel = "rerank-2.5-lite"
+	VoyageAIModelRerank3            VoyageAIModel = "rerank-3"
+	VoyageAIModelRerank3Lite        VoyageAIModel = "rerank-3-lite"
+	VoyageAIModelRerank3PubSec      VoyageAIModel = "rerank-3-pubsec"
+	VoyageAIModelVoyageContext4     VoyageAIModel = "voyage-context-4"
+	VoyageAIModelVoyageCode3        VoyageAIModel = "voyage-code-3"
+	VoyageAIModelVoyageCode4        VoyageAIModel = "voyage-code-4"
+	VoyageAIModelVoyageMultimodal35 VoyageAIModel = "voyage-multimodal-3.5"
 )
+
+// SupportedVoyageAIModels returns the models accepted by the VoyageAI API.
+func SupportedVoyageAIModels() []VoyageAIModel {
+	return []VoyageAIModel{
+		VoyageAIModelVoyage4Large,
+		VoyageAIModelVoyage4,
+		VoyageAIModelVoyage4Lite,
+		VoyageAIModelRerank25,
+		VoyageAIModelRerank25Lite,
+		VoyageAIModelRerank3,
+		VoyageAIModelRerank3Lite,
+		VoyageAIModelRerank3PubSec,
+		VoyageAIModelVoyageContext4,
+		VoyageAIModelVoyageCode3,
+		VoyageAIModelVoyageCode4,
+		VoyageAIModelVoyageMultimodal35,
+	}
+}
 
 // +k8s:deepcopy-gen=true
 // +kubebuilder:object:root=true
@@ -96,6 +120,10 @@ type VoyageAISpec struct {
 	// NodeAffinity configures node affinity scheduling rules for VoyageAI pods.
 	// +optional
 	NodeAffinity *corev1.NodeAffinity `json:"nodeAffinity,omitempty"`
+
+	// Deployment holds overrides merged into the operator-created Deployment.
+	// +optional
+	Deployment *mdbv1.DeploymentConfiguration `json:"deployment,omitempty"`
 }
 type ServerConfig struct {
 	// Port is the port the VoyageAI server listens on.

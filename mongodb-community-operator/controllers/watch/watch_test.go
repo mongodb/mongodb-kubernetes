@@ -154,3 +154,47 @@ func TestWatcherAdd(t *testing.T) {
 		mdb2.NamespacedName(),
 	}, watcher.watched[watchedName])
 }
+
+// Concurrent reconciles call Watch while event handlers read the same map.
+// Run with -race. Before the lock this crashed with "concurrent map writes".
+func TestWatcherConcurrentAccess(t *testing.T) {
+	ctx := context.Background()
+	watcher := New()
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+
+	const (
+		workers    = 8
+		iterations = 26
+	)
+	watched := types.NamespacedName{Name: "secret", Namespace: "ns"}
+	obj := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: watched.Name, Namespace: watched.Namespace}}
+	expected := make([]types.NamespacedName, 0, workers*iterations)
+	for i := range workers {
+		for j := range iterations {
+			expected = append(expected, types.NamespacedName{
+				Name:      "mdb-" + string(rune('a'+j)),
+				Namespace: "ns-" + string(rune('a'+i)),
+			})
+		}
+	}
+
+	start := make(chan struct{})
+	done := make(chan struct{})
+	for i := range workers {
+		go func(i int) {
+			defer func() { done <- struct{}{} }()
+			<-start
+			for _, dependent := range expected[i*iterations : (i+1)*iterations] {
+				watcher.Watch(ctx, watched, dependent)
+				watcher.Create(ctx, event.CreateEvent{Object: obj}, queue)
+			}
+		}(i)
+	}
+	close(start)
+	for range workers {
+		<-done
+	}
+
+	assert.ElementsMatch(t, expected, watcher.watched[watched])
+	assert.Equal(t, len(expected), queue.Len())
+}

@@ -61,8 +61,14 @@ ensure_required_python() {
 
 cd "${PROJECT_DIR}"
 if [[ -d "${venv_path}" ]]; then
+    if [[ -n "${PROJECT_VENV_PATH:-}" && ! -f "${venv_path}/bin/activate" && -n "$(ls -A "${venv_path}")" ]]; then
+        echo "Refusing to replace ${venv_path}: PROJECT_VENV_PATH points at a directory that is not a venv (no bin/activate)" >&2
+        exit 1
+    fi
     echo "Removing existing venv at ${venv_path}..." >&2
-    rm -rf "${venv_path}"
+    # In the devcontainer the venv is a docker volume mount point, which rm -rf cannot remove.
+    find "${venv_path}" -mindepth 1 -delete
+    rmdir "${venv_path}" 2>/dev/null || true
     echo "Existing venv removed" >&2
 else
     echo "No existing venv found" >&2
