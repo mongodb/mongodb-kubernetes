@@ -23,7 +23,7 @@ jobs:
         env:
           LABEL_NAMES: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
-          if printf '%s\n' "$LABEL_NAMES" | grep -Eq '(^|,)evergreen:e2e(-|$)'; then
+          if printf '%s\n' "$LABEL_NAMES" | grep -Eq '(^|,)evergreen:e2e(-|,|$)'; then
             exit 0
           fi
           echo "::error title=Missing e2e label::Add a label whose name starts with evergreen:e2e. evergreen:e2e-skip and evergreen:e2e-all MUST only be applied manually by a human engineer. See https://github.com/mongodb/mongodb-kubernetes/blob/master/EVERGREEN.md#pr-labels"
