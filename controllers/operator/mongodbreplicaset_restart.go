@@ -97,6 +97,10 @@ func decideNextRestart(expectedPods int, members []restartMember, cluster agents
 	}
 
 	if podToDelete != nil {
+		if podToDelete.DeletionTimestamp != nil {
+			decision.Reason = fmt.Sprintf("pod %s is terminating", podToDelete.Name)
+			return decision
+		}
 		decision.PodToDelete = podToDelete
 		decision.Reason = fmt.Sprintf("agent on pod %s is waiting for node replacement", podToDelete.Name)
 		return decision
