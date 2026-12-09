@@ -6,6 +6,9 @@ export CTX_CLUSTER1=${CTX_CLUSTER1:-e2e.cluster1.mongokubernetes.com}
 export CTX_CLUSTER2=${CTX_CLUSTER2:-e2e.cluster2.mongokubernetes.com}
 export CTX_CLUSTER3=${CTX_CLUSTER3:-e2e.cluster3.mongokubernetes.com}
 export VERSION=${VERSION:-1.30.8}
+# registry.istio.io is retired (istio/istio#61467). Copy new images to our mirror on a version bump:
+#   for i in pilot proxyv2 install-cni; do skopeo copy --all --preserve-digests docker://docker.io/istio/$i:${VERSION} docker://268558157000.dkr.ecr.eu-west-1.amazonaws.com/docker-hub-mirrors/istio/$i:${VERSION}; done
+export ISTIO_HUB=${ISTIO_HUB:-268558157000.dkr.ecr.eu-west-1.amazonaws.com/docker-hub-mirrors/istio}
 
 IS_KIND="false"
 if [[ ${CTX_CLUSTER1} = kind* ]]; then
@@ -69,6 +72,7 @@ cat <<EOF >cluster1.yaml
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
+  hub: ${ISTIO_HUB}
   tag: ${VERSION}
   components:
     cni:
@@ -97,6 +101,7 @@ cat <<EOF >cluster2.yaml
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
+  hub: ${ISTIO_HUB}
   tag: ${VERSION}
   components:
     cni:
@@ -125,6 +130,7 @@ cat <<EOF >cluster3.yaml
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
+  hub: ${ISTIO_HUB}
   tag: ${VERSION}
   components:
     cni:
