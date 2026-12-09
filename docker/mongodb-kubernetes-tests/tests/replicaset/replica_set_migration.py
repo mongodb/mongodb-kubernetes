@@ -1,8 +1,10 @@
+import os
+
 import pytest
 from kubetester import try_load
 from kubetester.kubetester import assert_statefulset_architecture, ensure_ent_version
 from kubetester.kubetester import fixture as load_fixture
-from kubetester.kubetester import get_default_architecture, get_migration_target_architecture, run_periodically
+from kubetester.kubetester import get_migration_target_architecture, run_periodically
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_proxy import query_proxy, wait_until
 from kubetester.mongotester import MongoDBBackgroundTester, MongoTester
@@ -13,8 +15,8 @@ from tests.vm_migration.vm_migration_common_helper import assert_migration_data_
 MDB_RESOURCE_NAME = "replica-set-migration"
 
 skip_unless_static_ga = pytest.mark.skipif(
-    get_default_architecture() != "static-ga",
-    reason="Runs only where the variant default architecture is static-ga",
+    os.getenv("MDB_STATIC_GA_INTERNAL", "false").lower() != "true",
+    reason="Runs only where the operator selects static-ga",
 )
 
 
