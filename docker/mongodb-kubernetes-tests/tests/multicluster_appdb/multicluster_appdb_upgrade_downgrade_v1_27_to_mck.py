@@ -283,7 +283,7 @@ class TestOperatorDowngrade:
     """
 
     def test_downscale_default_operator(
-        self, namespace: str, ops_manager: MongoDBOpsManager, operator_installation_config: dict[str, str]
+        self, namespace: str
     ):
         downscale_operator_deployment(deployment_name=MULTI_CLUSTER_OPERATOR_NAME, namespace=namespace)
 

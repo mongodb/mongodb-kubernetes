@@ -3,8 +3,6 @@ from unittest.mock import MagicMock
 
 import kubernetes.client
 from kubeobject import CustomObject
-from kubetester.kubetester import with_static_ga_internal
-
 
 class TestCreateOrUpdate(unittest.TestCase):
     def test_create_or_update_is_not_bound(self):
@@ -158,12 +156,3 @@ class TestCreateOrUpdate(unittest.TestCase):
 
         # assert status is taken from object_from_api_server
         assert object_to_api_server["status"] == {"status": "running"}
-
-
-class TestStaticGAArchitecture(unittest.TestCase):
-    def test_operator_install_selects_static_ga_through_the_internal_switch(self):
-        config = with_static_ga_internal(
-            {"operator.mdbDefaultArchitecture": "static-ga", "customEnvVars": "OM_DEBUG_HTTP=true"}
-        )
-        self.assertEqual(config["operator.mdbDefaultArchitecture"], "static")
-        self.assertEqual(config["customEnvVars"], r"OM_DEBUG_HTTP=true\&MDB_STATIC_GA_INTERNAL=true")

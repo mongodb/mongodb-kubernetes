@@ -355,7 +355,6 @@ def test_operator_upgrade_to_fast(
     namespace: str,
     catalog_source: CustomObject,
     subscription: CustomObject,
-    operator_installation_config: dict[str, str],
 ):
     current_operator_version = get_current_operator_version()
 
