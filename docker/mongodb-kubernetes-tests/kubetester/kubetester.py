@@ -82,17 +82,6 @@ def is_default_architecture_static() -> bool:
     return get_default_architecture() in {"static", "static-ga"}
 
 
-def assert_database_pod_container_count(current_container_count: int):
-    """Database pod containers per architecture: legacy static 3, static-ga 3, non-static 2.
-
-    The init-database image is an OCI image volume in both static architectures, so neither adds a container.
-    Static-ga passes the proxy as an image volume too.
-    """
-    architecture = get_default_architecture()
-    expected = 3 if architecture in {"static", "static-ga"} else 2
-    assert current_container_count == expected, (current_container_count, expected, architecture)
-
-
 def get_default_architecture() -> str:
     return os.getenv("MDB_DEFAULT_ARCHITECTURE", "non-static")
 
@@ -175,15 +164,10 @@ def assert_statefulset_architecture(statefulset: client.V1StatefulSet, architect
     assert env.get("MDB_STATIC_CONTAINERS_ARCHITECTURE") == ("true" if architecture == "static" else "static-ga")
 
 
-def _static_container_skip_marker():
-    """The marker is a function so a test can evaluate it under a given architecture."""
-    return pytest.mark.skipif(
-        get_default_architecture() == "static",
-        reason="Skip if this test is executed using the legacy Static Containers architecture",
-    )
-
-
-skip_if_static_containers = _static_container_skip_marker()
+skip_if_static_containers = pytest.mark.skipif(
+    get_default_architecture() == "static",
+    reason="Skip if this test is executed using the legacy Static Containers architecture",
+)
 
 skip_if_local = pytest.mark.skipif(running_locally(), reason="Only run in Kubernetes cluster")
 skip_if_multi_cluster = pytest.mark.skipif(is_multi_cluster(), reason="Only run in Kubernetes single cluster")
