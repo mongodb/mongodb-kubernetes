@@ -674,13 +674,13 @@ functions:
       working_dir: src/github.com/mongodb/mongodb-kubernetes
       command: scripts/evergreen/write-aws-profile.sh devprod-platforms-ecr
 
-  # Logs Docker into the search rapid-release ECR. The search OIDC e2e pulls the enterprise mongot
+  # Logs Docker into the DevProd Platforms ECR. The search OIDC e2e pulls the enterprise mongot
   # image from there, and needs the auth in config.json before the pull secret is created.
-  login_search_rapid_releases_ecr:
+  login_devprod_platforms_ecr:
     - *assume_devprod_platforms_ecr_role
     - *write_devprod_platforms_ecr_aws_profile
     - command: subprocess.exec
-      display_name: Log in to the search rapid-release ECR
+      display_name: Log in to the DevProd Platforms ECR
       type: setup
       retry_on_failure: true
       params:
@@ -688,7 +688,7 @@ functions:
         add_to_path:
           - ${workdir}/bin
         working_dir: src/github.com/mongodb/mongodb-kubernetes
-        binary: scripts/evergreen/login-search-rapid-releases-ecr.sh
+        binary: scripts/evergreen/login-devprod-platforms-ecr.sh
 
   pipeline:
     - *assume_devprod_platforms_ecr_role
