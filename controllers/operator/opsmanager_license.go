@@ -159,9 +159,12 @@ func (h *LicenseReconcilerHelper) reconcileLicense(ctx context.Context) workflow
 		return st
 	}
 
-	// Only LicenseActive depends on the read, so a failed read keeps the phase and is retried.
+	// Only LicenseActive depends on the read, so a read Ops Manager gave no answer to keeps the phase and is retried.
 	if err := h.observeLicense(ctx); err != nil {
 		h.readErr = err
+		if !licenseRequestUnanswered(err) {
+			return licenseFailed(err)
+		}
 		h.log.Warnf("%v, retrying in %d seconds", err, util.RetryTimeSec)
 		return workflow.OK().WithRetry(util.RetryTimeSec)
 	}

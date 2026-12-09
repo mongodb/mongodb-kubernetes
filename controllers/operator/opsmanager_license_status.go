@@ -100,8 +100,14 @@ func licenseFailed(err error) workflow.Status {
 // licenseRequestFailed returns Pending when Ops Manager gave no answer or a server error, such as while
 // its AppDB has no primary.
 func licenseRequestFailed(err error) workflow.Status {
-	if apiErr, ok := errors.AsType[*apierror.Error](err); ok && (apiErr.Status == nil || apiErr.IsServerError()) {
+	if licenseRequestUnanswered(err) {
 		return workflow.Pending("Waiting for Ops Manager to handle the license request: %s", err.Error())
 	}
 	return licenseFailed(err)
+}
+
+// licenseRequestUnanswered reports whether Ops Manager gave no answer or a server error to a license request.
+func licenseRequestUnanswered(err error) bool {
+	apiErr, ok := errors.AsType[*apierror.Error](err)
+	return ok && (apiErr.Status == nil || apiErr.IsServerError())
 }
