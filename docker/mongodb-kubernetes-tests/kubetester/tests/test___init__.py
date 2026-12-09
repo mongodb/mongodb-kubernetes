@@ -1,8 +1,15 @@
+import os
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import kubernetes.client
 from kubeobject import CustomObject
+from kubetester.kubetester import (
+    assert_database_pod_container_count,
+    assert_statefulset_architecture,
+    get_migration_target_architecture,
+    with_static_ga_internal,
+)
 
 
 class TestCreateOrUpdate(unittest.TestCase):
@@ -157,3 +164,67 @@ class TestCreateOrUpdate(unittest.TestCase):
 
         # assert status is taken from object_from_api_server
         assert object_to_api_server["status"] == {"status": "running"}
+
+
+class TestStaticGAArchitecture(unittest.TestCase):
+    def test_operator_install_selects_static_ga_through_the_internal_switch(self):
+        config = with_static_ga_internal(
+            {"operator.mdbDefaultArchitecture": "static-ga", "customEnvVars": "OM_DEBUG_HTTP=true"}
+        )
+        self.assertEqual(config["operator.mdbDefaultArchitecture"], "static")
+        self.assertEqual(config["customEnvVars"], r"OM_DEBUG_HTTP=true\&MDB_STATIC_GA_INTERNAL=true")
+
+    def test_operator_install_leaves_the_public_defaults_unchanged(self):
+        for architecture in ("static", "non-static"):
+            with self.subTest(architecture=architecture):
+                source = {"operator.mdbDefaultArchitecture": architecture}
+                config = with_static_ga_internal(source)
+                self.assertEqual(config, source)
+                self.assertIsNot(config, source)
+
+    def test_migration_target(self):
+        for current, expected in (
+            ("non-static", "static-ga"),
+            ("static-ga", "non-static"),
+        ):
+            with self.subTest(current=current), patch.dict(os.environ, {"MDB_DEFAULT_ARCHITECTURE": current}):
+                self.assertEqual(get_migration_target_architecture(), expected)
+
+    def test_architecture_assertion_reads_the_agent_label(self):
+        def statefulset(architecture: str | None) -> kubernetes.client.V1StatefulSet:
+            containers = [kubernetes.client.V1Container(name="mongodb-enterprise-database")]
+            if architecture is not None:
+                containers.append(
+                    kubernetes.client.V1Container(
+                        name="mongodb-agent",
+                        env=[kubernetes.client.V1EnvVar(name="MDB_STATIC_CONTAINERS_ARCHITECTURE", value=architecture)],
+                    )
+                )
+            return kubernetes.client.V1StatefulSet(
+                spec=kubernetes.client.V1StatefulSetSpec(
+                    selector=kubernetes.client.V1LabelSelector(match_labels={"app": "test"}),
+                    service_name="test",
+                    template=kubernetes.client.V1PodTemplateSpec(
+                        spec=kubernetes.client.V1PodSpec(containers=containers),
+                    ),
+                )
+            )
+
+        assert_statefulset_architecture(statefulset("static-ga"), "static-ga")
+        assert_statefulset_architecture(statefulset("true"), "static")
+        with self.assertRaises(AssertionError):
+            assert_statefulset_architecture(statefulset(None), "static-ga")
+        with self.assertRaises(AssertionError):
+            assert_statefulset_architecture(statefulset("true"), "static-ga")
+
+
+class TestDatabasePodContainerCount(unittest.TestCase):
+    def test_the_count_per_architecture(self):
+        for architecture, expected in (("static", 3), ("static-ga", 3), ("non-static", 2)):
+            with (
+                self.subTest(architecture=architecture),
+                patch.dict(os.environ, {"MDB_DEFAULT_ARCHITECTURE": architecture}),
+            ):
+                assert_database_pod_container_count(expected)
+                with self.assertRaises(AssertionError):
+                    assert_database_pod_container_count(expected + 1)
