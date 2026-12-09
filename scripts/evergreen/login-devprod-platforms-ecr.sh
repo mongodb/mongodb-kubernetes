@@ -13,8 +13,8 @@ if [[ "${CLUSTER_TYPE:-}" != "kind" ]]; then
   exit 0
 fi
 
-SEARCH_RAPID_RELEASES_REGISTRY="${SEARCH_RAPID_RELEASES_REGISTRY:-901841024863.dkr.ecr.us-east-1.amazonaws.com}"
-SEARCH_RAPID_RELEASES_AWS_PROFILE="${SEARCH_RAPID_RELEASES_AWS_PROFILE:-devprod-platforms-ecr}"
+DEVPROD_PLATFORMS_ECR_REGISTRY="${DEVPROD_PLATFORMS_ECR_REGISTRY:-901841024863.dkr.ecr.us-east-1.amazonaws.com}"
+DEVPROD_PLATFORMS_ECR_AWS_PROFILE="${DEVPROD_PLATFORMS_ECR_AWS_PROFILE:-devprod-platforms-ecr}"
 
-aws --profile "${SEARCH_RAPID_RELEASES_AWS_PROFILE}" ecr get-login-password --region us-east-1 \
-  | docker login --username AWS --password-stdin "${SEARCH_RAPID_RELEASES_REGISTRY}"
+aws --profile "${DEVPROD_PLATFORMS_ECR_AWS_PROFILE}" ecr get-login-password --region us-east-1 \
+  | docker login --username AWS --password-stdin "${DEVPROD_PLATFORMS_ECR_REGISTRY}"

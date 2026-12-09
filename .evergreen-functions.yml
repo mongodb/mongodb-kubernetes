@@ -678,7 +678,7 @@ functions:
 
   # Logs Docker into the DevProd Platforms ECR before the kind clusters are created, since kind nodes
   # read config.json at creation. Istio pulls through its Docker Hub cache and search pulls enterprise mongot.
-  login_search_rapid_releases_ecr:
+  login_devprod_platforms_ecr:
     - *assume_devprod_platforms_ecr_role
     - *write_devprod_platforms_ecr_aws_profile
     - command: subprocess.exec
@@ -690,7 +690,7 @@ functions:
         add_to_path:
           - ${workdir}/bin
         working_dir: src/github.com/mongodb/mongodb-kubernetes
-        binary: scripts/evergreen/login-search-rapid-releases-ecr.sh
+        binary: scripts/evergreen/login-devprod-platforms-ecr.sh
 
   pipeline:
     - *assume_devprod_platforms_ecr_role

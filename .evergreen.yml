@@ -120,7 +120,7 @@ variables:
     setup_task:
       - func: cleanup_exec_environment
       - func: configure_docker_auth
-      - func: login_search_rapid_releases_ecr
+      - func: login_devprod_platforms_ecr
       - func: switch_context
       - func: setup_kubernetes_environment
       - func: setup_cloud_qa
@@ -135,7 +135,7 @@ variables:
     setup_task:
       - func: cleanup_exec_environment
       - func: configure_docker_auth
-      - func: login_search_rapid_releases_ecr
+      - func: login_devprod_platforms_ecr
       - func: setup_kubernetes_environment
       - func: switch_context
     teardown_task_can_fail_task: true
@@ -1749,7 +1749,7 @@ task_groups:
       # we need to repeat them because we are overriding the setup_task variable of the YAML anchor
       - func: cleanup_exec_environment
       - func: configure_docker_auth
-      - func: login_search_rapid_releases_ecr
+      - func: login_devprod_platforms_ecr
       - func: setup_kubernetes_environment
       - func: setup_prepare_openshift_bundles
       - func: install_olm
