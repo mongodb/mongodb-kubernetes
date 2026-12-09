@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -27,6 +28,12 @@ func createdAt(mc *operatorv1.MemberCluster, ts time.Time) *operatorv1.MemberClu
 	return mc
 }
 
+// centralClientBuilder serves the MemberCluster status subresource like a real API server,
+// so the Reconciler's status patches succeed.
+func centralClientBuilder() *fake.ClientBuilder {
+	return fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(&operatorv1.MemberCluster{})
+}
+
 func reconcileOnce(t *testing.T, r *Reconciler, name string) ctrl.Result {
 	t.Helper()
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: testNamespace}})
@@ -34,11 +41,21 @@ func reconcileOnce(t *testing.T, r *Reconciler, name string) ctrl.Result {
 	return result
 }
 
+// registeredCondition returns the Registered condition of the named MemberCluster CR.
+func registeredCondition(t *testing.T, c client.Client, name string) metav1.Condition {
+	t.Helper()
+	mc := &operatorv1.MemberCluster{}
+	require.NoError(t, c.Get(t.Context(), types.NamespacedName{Name: name, Namespace: testNamespace}, mc))
+	condition := meta.FindStatusCondition(mc.Status.Conditions, operatorv1.MemberClusterConditionTypeRegistered)
+	require.NotNil(t, condition)
+	return *condition
+}
+
 // Transient failures are returned so controller-runtime requeues the CR, unlike expected
 // outcomes (conflict, invalid credentials) which are not.
 func TestReconcileTransientErrorRequeues(t *testing.T) {
 	ctx := t.Context()
-	central := fake.NewClientBuilder().WithScheme(testScheme()).
+	central := centralClientBuilder().
 		WithObjects(memberClusterCR("cluster-a", "cluster-a", "mck-credential-cluster-a")).
 		WithInterceptorFuncs(interceptor.Funcs{
 			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
@@ -49,11 +66,41 @@ func TestReconcileTransientErrorRequeues(t *testing.T) {
 
 	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster-a", Namespace: testNamespace}})
 	require.ErrorContains(t, err, "connection refused")
+	mc := &operatorv1.MemberCluster{}
+	require.NoError(t, central.Get(ctx, types.NamespacedName{Name: "cluster-a", Namespace: testNamespace}, mc))
+	assert.Empty(t, mc.Status.Conditions, "a transient failure must not touch status")
+}
+
+func TestReconcileSetsRegisteredCondition(t *testing.T) {
+	ctx := t.Context()
+	var statusPatches int
+	central := centralClientBuilder().
+		WithObjects(withGeneration(memberClusterCR("cluster-a", "cluster-a", "mck-credential-cluster-a"), 3), credentialSecret("mck-credential-cluster-a", "https://a.example.com:6443")).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				statusPatches++
+				return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+			},
+		}).Build()
+	r := NewReconciler(ctx, central, testNamespace, testClientTimeout, multicluster.NewProvider(), newTestCluster)
+
+	reconcileOnce(t, r, "cluster-a")
+
+	condition := registeredCondition(t, central, "cluster-a")
+	assert.Equal(t, metav1.ConditionTrue, condition.Status)
+	assert.Equal(t, operatorv1.MemberClusterConditionReasonRegistered, condition.Reason)
+	assert.Equal(t, `Member cluster "cluster-a" is registered`, condition.Message)
+	assert.Equal(t, int64(3), condition.ObservedGeneration)
+	assert.Equal(t, 1, statusPatches)
+
+	// An unchanged condition is not patched again.
+	reconcileOnce(t, r, "cluster-a")
+	assert.Equal(t, 1, statusPatches)
 }
 
 func TestReconcileCredentialSecretMissing(t *testing.T) {
 	ctx := t.Context()
-	central := fake.NewClientBuilder().WithScheme(testScheme()).
+	central := centralClientBuilder().
 		WithObjects(memberClusterCR("cluster-a", "cluster-a", "mck-credential-cluster-a")).Build()
 	provider := multicluster.NewProvider()
 	r := NewReconciler(ctx, central, testNamespace, testClientTimeout, provider, newTestCluster)
@@ -62,11 +109,46 @@ func TestReconcileCredentialSecretMissing(t *testing.T) {
 
 	assert.Equal(t, ctrl.Result{}, result)
 	assert.Empty(t, provider.Entries())
+	condition := registeredCondition(t, central, "cluster-a")
+	assert.Equal(t, metav1.ConditionFalse, condition.Status)
+	assert.Equal(t, operatorv1.MemberClusterConditionReasonInvalidCredentials, condition.Reason)
+	assert.Equal(t, `invalid credentials: credential secret "mck-credential-cluster-a" not found`, condition.Message)
+
+	// Once the Secret appears, the reconcile registers the cluster.
+	require.NoError(t, central.Create(ctx, credentialSecret("mck-credential-cluster-a", "https://a.example.com:6443")))
+	reconcileOnce(t, r, "cluster-a")
+
+	assert.Contains(t, provider.Entries(), "cluster-a")
+	assert.Equal(t, metav1.ConditionTrue, registeredCondition(t, central, "cluster-a").Status)
+}
+
+func TestReconcileUnparsableCredentialSecretKeepsEntry(t *testing.T) {
+	ctx := t.Context()
+	central := centralClientBuilder().
+		WithObjects(memberClusterCR("cluster-a", "cluster-a", "mck-credential-cluster-a"), credentialSecret("mck-credential-cluster-a", "https://a.example.com:6443")).Build()
+	provider := multicluster.NewProvider()
+	r := NewReconciler(ctx, central, testNamespace, testClientTimeout, provider, newTestCluster)
+
+	reconcileOnce(t, r, "cluster-a")
+	require.Contains(t, provider.Entries(), "cluster-a")
+
+	secret := &corev1.Secret{}
+	require.NoError(t, central.Get(ctx, types.NamespacedName{Name: "mck-credential-cluster-a", Namespace: testNamespace}, secret))
+	secret.Data[util.MemberClusterCredentialSecretKubeconfigKey] = []byte("not: [valid")
+	require.NoError(t, central.Update(ctx, secret))
+
+	reconcileOnce(t, r, "cluster-a")
+
+	assert.Contains(t, provider.Entries(), "cluster-a")
+	condition := registeredCondition(t, central, "cluster-a")
+	assert.Equal(t, metav1.ConditionFalse, condition.Status)
+	assert.Equal(t, operatorv1.MemberClusterConditionReasonInvalidCredentials, condition.Reason)
+	assert.Contains(t, condition.Message, `building REST config from credential secret "mck-credential-cluster-a"`)
 }
 
 func TestReconcileCredentialSecretDeletedKeepsEntry(t *testing.T) {
 	ctx := t.Context()
-	central := fake.NewClientBuilder().WithScheme(testScheme()).
+	central := centralClientBuilder().
 		WithObjects(memberClusterCR("cluster-a", "cluster-a", "mck-credential-cluster-a"), credentialSecret("mck-credential-cluster-a", "https://a.example.com:6443")).Build()
 	provider := multicluster.NewProvider()
 	r := NewReconciler(ctx, central, testNamespace, testClientTimeout, provider, newTestCluster)
@@ -91,7 +173,7 @@ func TestReconcileCredentialSecretDeletedKeepsEntry(t *testing.T) {
 
 func TestReconcileCredentialRotationRebuildsEntry(t *testing.T) {
 	ctx := t.Context()
-	central := fake.NewClientBuilder().WithScheme(testScheme()).
+	central := centralClientBuilder().
 		WithObjects(memberClusterCR("cluster-a", "cluster-a", "mck-credential-cluster-a"), credentialSecret("mck-credential-cluster-a", "https://a.example.com:6443")).Build()
 	provider := multicluster.NewProvider()
 	r := NewReconciler(ctx, central, testNamespace, testClientTimeout, provider, newTestCluster)
@@ -117,7 +199,7 @@ func TestReconcileCredentialRotationRebuildsEntry(t *testing.T) {
 
 func TestReconcileDeletedCRRemovesEntry(t *testing.T) {
 	ctx := t.Context()
-	central := fake.NewClientBuilder().WithScheme(testScheme()).
+	central := centralClientBuilder().
 		WithObjects(memberClusterCR("cluster-a", "cluster-a", "mck-credential-cluster-a"), credentialSecret("mck-credential-cluster-a", "https://a.example.com:6443")).Build()
 	provider := multicluster.NewProvider()
 	r := NewReconciler(ctx, central, testNamespace, testClientTimeout, provider, newTestCluster)
@@ -134,7 +216,7 @@ func TestReconcileDeletedCRRemovesEntry(t *testing.T) {
 }
 
 func TestMapCredentialSecretToMemberClusters(t *testing.T) {
-	central := fake.NewClientBuilder().WithScheme(testScheme()).
+	central := centralClientBuilder().
 		WithObjects(
 			memberClusterCR("cluster-a", "cluster-a", "mck-credential-cluster-a"),
 			memberClusterCR("cluster-b", "cluster-b", "mck-credential-cluster-b"),
@@ -188,7 +270,7 @@ func TestReconcileDuplicateClusterNamePicksClaimant(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
-			central := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(
+			central := centralClientBuilder().WithObjects(
 				createdAt(memberClusterCR("cr-a", "shared-name", "mck-credential-a"), tt.createdA),
 				createdAt(memberClusterCR("cr-b", "shared-name", "mck-credential-b"), tt.createdB),
 				credentialSecret("mck-credential-a", "https://a.example.com:6443"),
@@ -211,7 +293,7 @@ func TestReconcileDuplicateClusterNamePicksClaimant(t *testing.T) {
 func TestReconcileDuplicateClusterNameLoserReleasesEntry(t *testing.T) {
 	ctx := t.Context()
 	newer := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
-	central := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(
+	central := centralClientBuilder().WithObjects(
 		createdAt(memberClusterCR("cr-b", "shared-name", "mck-credential-b"), newer),
 		credentialSecret("mck-credential-a", "https://a.example.com:6443"),
 		credentialSecret("mck-credential-b", "https://b.example.com:6443"),
@@ -227,13 +309,18 @@ func TestReconcileDuplicateClusterNameLoserReleasesEntry(t *testing.T) {
 	assert.Equal(t, ctrl.Result{}, reconcileOnce(t, r, "cr-b"))
 	assert.Empty(t, provider.Entries())
 	assert.Empty(t, r.providerMgr.entries)
+	condition := registeredCondition(t, central, "cr-b")
+	assert.Equal(t, metav1.ConditionFalse, condition.Status)
+	assert.Equal(t, operatorv1.MemberClusterConditionReasonClusterNameConflict, condition.Reason)
+	assert.Equal(t, `cluster name conflict: spec.clusterName "shared-name" is already claimed by MemberCluster "cr-a"`, condition.Message)
 
 	reconcileOnce(t, r, "cr-a")
 	assert.Equal(t, "cr-a", provider.Entries()["shared-name"].ResourceName)
+	assert.Equal(t, metav1.ConditionTrue, registeredCondition(t, central, "cr-a").Status)
 }
 
 func TestMapMemberClusterToSameClusterNameClaimants(t *testing.T) {
-	central := fake.NewClientBuilder().WithScheme(testScheme()).
+	central := centralClientBuilder().
 		WithObjects(
 			memberClusterCR("cr-a", "shared-name", "mck-credential-a"),
 			memberClusterCR("cr-b", "shared-name", "mck-credential-b"),

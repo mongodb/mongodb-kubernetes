@@ -5,9 +5,12 @@ package membercluster
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"go.uber.org/zap"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -19,6 +22,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	restclient "k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 
@@ -117,8 +121,8 @@ func (r *Reconciler) mapCredentialSecretToMemberClusters(ctx context.Context, ob
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := zap.S().With("membercluster", req.NamespacedName)
 
-	mc := &operatorv1.MemberCluster{}
-	if err := r.client.Get(ctx, req.NamespacedName, mc); err != nil {
+	existing := &operatorv1.MemberCluster{}
+	if err := r.client.Get(ctx, req.NamespacedName, existing); err != nil {
 		if apierrors.IsNotFound(err) {
 			// The CR was deleted, so we need to remove the provider entry.
 			r.providerMgr.remove(ctx, req.Name, log)
@@ -127,21 +131,43 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{}, r.reconcile(ctx, mc, log)
+	reconciled := existing.DeepCopy()
+	reconcileErr := r.reconcile(ctx, reconciled, log)
+
+	if !equality.Semantic.DeepEqual(existing.Status, reconciled.Status) {
+		if err := r.client.Status().Patch(ctx, reconciled, client.MergeFrom(existing)); err != nil {
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("error updating status: %w", err))
+		}
+	}
+	return ctrl.Result{}, reconcileErr
 }
 
 func (r *Reconciler) reconcile(ctx context.Context, mc *operatorv1.MemberCluster, log *zap.SugaredLogger) error {
 	err := r.providerMgr.sync(ctx, mc, log)
 	switch {
 	case err == nil:
+		setRegisteredCondition(mc, metav1.ConditionTrue, operatorv1.MemberClusterConditionReasonRegistered,
+			fmt.Sprintf("Member cluster %q is registered", mc.Spec.ClusterName))
 		return nil
 	case errors.Is(err, errClusterNameConflict):
 		log.Warnf("Ignoring MemberCluster: %v", err)
+		setRegisteredCondition(mc, metav1.ConditionFalse, operatorv1.MemberClusterConditionReasonClusterNameConflict, err.Error())
 		return nil
 	case errors.Is(err, errInvalidCredentials):
 		log.Warnf("Member cluster %q credentials unusable: %v", mc.Spec.ClusterName, err)
+		setRegisteredCondition(mc, metav1.ConditionFalse, operatorv1.MemberClusterConditionReasonInvalidCredentials, err.Error())
 		return nil
 	default:
 		return err
 	}
+}
+
+func setRegisteredCondition(mc *operatorv1.MemberCluster, status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&mc.Status.Conditions, metav1.Condition{
+		Type:               operatorv1.MemberClusterConditionTypeRegistered,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: mc.Generation,
+	})
 }
