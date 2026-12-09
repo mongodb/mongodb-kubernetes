@@ -4,6 +4,7 @@ package membercluster
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.uber.org/zap"
@@ -57,7 +58,35 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		For(&operatorv1.MemberCluster{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapCredentialSecretToMemberClusters)).
+		// For() enqueues only the changed MemberCluster. When CRs duplicate spec.clusterName
+		// (an edge case), a change to one of them (e.g. deleting the winner) must also
+		// re-reconcile the others claiming the same name.
+		Watches(&operatorv1.MemberCluster{}, handler.EnqueueRequestsFromMapFunc(r.mapMemberClusterToSameClusterNameClaimants), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Complete(r)
+}
+
+// mapMemberClusterToSameClusterNameClaimants enqueues every other MemberCluster CR that
+// claims the same spec.clusterName as the given one. On update it is invoked for both the
+// old and the new object, so a clusterName change notifies both groups.
+func (r *Reconciler) mapMemberClusterToSameClusterNameClaimants(ctx context.Context, obj client.Object) []reconcile.Request {
+	changed, ok := obj.(*operatorv1.MemberCluster)
+	if !ok || changed.Namespace != r.namespace {
+		return nil
+	}
+	var list operatorv1.MemberClusterList
+	if err := r.client.List(ctx, &list, client.InNamespace(r.namespace)); err != nil {
+		zap.S().Errorf("failed to list MemberCluster resources in %s: %v", r.namespace, err)
+		return nil
+	}
+	var requests []reconcile.Request
+	for _, mc := range list.Items {
+		if mc.Name != changed.Name && mc.Spec.ClusterName == changed.Spec.ClusterName {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: types.NamespacedName{Name: mc.Name, Namespace: mc.Namespace},
+			})
+		}
+	}
+	return requests
 }
 
 // mapCredentialSecretToMemberClusters enqueues every MemberCluster CR that references
@@ -102,15 +131,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func (r *Reconciler) reconcile(ctx context.Context, mc *operatorv1.MemberCluster, log *zap.SugaredLogger) error {
-	creds, err := r.providerMgr.loadCredentials(ctx, mc)
-	if err != nil {
-		// The entry cannot be (re)built without usable credentials; an entry from an
-		// earlier successful reconcile keeps running. The Secret read goes through the
-		// cached client, and the Secret watch re-triggers the reconcile on any fix.
+	err := r.providerMgr.sync(ctx, mc, log)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errClusterNameConflict):
+		log.Warnf("Ignoring MemberCluster: %v", err)
+		return nil
+	case errors.Is(err, errInvalidCredentials):
 		log.Warnf("Member cluster %q credentials unusable: %v", mc.Spec.ClusterName, err)
 		return nil
+	default:
+		return err
 	}
-	// TODO(m1kola): surface a duplicate clusterName refusal on the CR's status via a
-	// dedicated condition (e.g. Accepted) instead of only erroring here.
-	return r.providerMgr.ensure(ctx, mc, creds, log)
 }
