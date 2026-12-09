@@ -17,6 +17,7 @@ from kubetester.helm import (
     helm_uninstall,
     helm_upgrade,
 )
+from kubetester.kubetester import with_static_ga_internal
 from tests import test_logger
 
 OPERATOR_CRDS = (
@@ -56,6 +57,7 @@ class Operator(object):
         if helm_args is None:
             helm_args = {}
 
+        helm_args = with_static_ga_internal(helm_args)
         helm_args["namespace"] = namespace
         helm_args["operator.env"] = "dev"
 

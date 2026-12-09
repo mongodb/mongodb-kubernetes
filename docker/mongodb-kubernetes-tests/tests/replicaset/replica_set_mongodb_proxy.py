@@ -41,17 +41,13 @@ from kubetester.mongodb_proxy import (
 )
 from kubetester.operator import Operator
 from kubetester.phase import Phase
-from pytest import fixture, mark, skip
+from pytest import fixture, mark
 from tests.conftest import get_default_operator, local_operator
 
 
 @fixture(scope="module", autouse=True)
 def operator_with_proxy(namespace: str, operator_installation_config: dict[str, str]) -> Operator:
     image = proxy_image()
-    if image is None:
-        skip("MDB_MONGODB_PROXY_IMAGE is not set")
-    if not operator_installation_config.get("agent.customAgentUrl"):
-        skip("the operator has no custom Agent URL")
     config = {
         **operator_installation_config,
         **proxy_helm_values(image),
@@ -73,7 +69,7 @@ def replica_set(namespace: str, custom_mdb_version: str) -> MongoDB:
     # The Ops Manager project keeps the authentication of an earlier run (also of one that failed half way), and a
     # new resource then starts with it. Asking for no authentication makes the operator switch it off.
     resource["spec"]["security"] = {"authentication": {"enabled": False}}
-    # The proxy only exists in the static-ga architecture, whatever the default of the test run is.
+    # The proxy is part of static-ga, whatever the default of the test run is.
     resource["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = "static-ga"
     try_load(resource)
     return resource
