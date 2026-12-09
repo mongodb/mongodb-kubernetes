@@ -161,6 +161,7 @@ func (h *LicenseReconcilerHelper) reconcileLicense(ctx context.Context) workflow
 
 	// Only LicenseActive depends on the read, so a failed read keeps the phase and is retried.
 	if err := h.observeLicense(ctx); err != nil {
+		h.readErr = err
 		h.log.Warnf("%v, retrying in %d seconds", err, util.RetryTimeSec)
 		return workflow.OK().WithRetry(util.RetryTimeSec)
 	}
@@ -311,7 +312,7 @@ func (h *LicenseReconcilerHelper) reconcileReleaseReceipts(ctx context.Context, 
 	return workflow.OK()
 }
 
-// observeLicense reads the license state and identity, and keeps a failed read in readErr for LicenseActive.
+// observeLicense reads the license state and identity.
 func (h *LicenseReconcilerHelper) observeLicense(ctx context.Context) error {
 	state, err := h.omAdmin.ReadLicenseState(ctx)
 	if err != nil {
@@ -319,16 +320,14 @@ func (h *LicenseReconcilerHelper) observeLicense(ctx context.Context) error {
 		if h.lastInstallSecretRef == "" && apierror.NewNonNil(err).IsNotFound() {
 			return nil
 		}
-		h.readErr = xerrors.Errorf("failed to read the Ops Manager license state: %w", err)
-		return h.readErr
+		return xerrors.Errorf("failed to read the Ops Manager license state: %w", err)
 	}
 
 	h.observed = &state
 	// Ops Manager versions with the license API but without the identity API are fine, the holder stays unset.
 	identity, err := h.omAdmin.ReadLicenseIdentity(ctx)
 	if err != nil && !apierror.NewNonNil(err).IsNotFound() {
-		h.readErr = xerrors.Errorf("failed to read the Ops Manager license identity: %w", err)
-		return h.readErr
+		return xerrors.Errorf("failed to read the Ops Manager license identity: %w", err)
 	}
 	h.holderID = identity.HolderID
 	return nil

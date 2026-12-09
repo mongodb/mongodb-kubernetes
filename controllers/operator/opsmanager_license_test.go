@@ -59,7 +59,7 @@ func ensureLicense(r *OpsManagerReconciler, om *omv1.MongoDBOpsManager, admin ap
 // assertReadFailureKeepsPhase checks that a failed license read is retried and only reported on LicenseActive.
 func assertReadFailureKeepsPhase(t *testing.T, om *omv1.MongoDBOpsManager, st workflow.Status) {
 	t.Helper()
-	assert.True(t, st.IsOK())
+	assert.Equal(t, status.PhaseRunning, st.Phase())
 	result, err := st.ReconcileResult()
 	require.NoError(t, err)
 	assert.Equal(t, util.RetryTimeSec*time.Second, result.RequeueAfter)
