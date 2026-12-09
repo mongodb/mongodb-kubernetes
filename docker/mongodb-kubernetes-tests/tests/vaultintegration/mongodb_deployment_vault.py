@@ -8,9 +8,9 @@ from kubernetes.client.rest import ApiException
 from kubetester import create_configmap, delete_secret, get_statefulset, random_k8s_name, read_secret, try_load
 from kubetester.certs import create_mongodb_tls_certs, create_x509_agent_tls_certs, create_x509_mongodb_tls_certs
 from kubetester.http import https_endpoint_is_reachable
-from kubetester.kubetester import KubernetesTester, is_default_architecture_static
+from kubetester.kubetester import KubernetesTester
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import get_pods
+from kubetester.kubetester import get_pods, is_default_architecture_static
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_user import MongoDBUser
 from kubetester.operator import Operator

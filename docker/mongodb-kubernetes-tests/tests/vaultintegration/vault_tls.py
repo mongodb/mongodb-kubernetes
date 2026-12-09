@@ -4,9 +4,9 @@ from kubernetes import client
 from kubernetes.client import V1ConfigMap
 from kubetester import create_secret, delete_secret, get_statefulset, read_secret, try_load
 from kubetester.certs import Certificate
-from kubetester.kubetester import KubernetesTester, is_default_architecture_static
+from kubetester.kubetester import KubernetesTester
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import get_pods
+from kubetester.kubetester import get_pods, is_default_architecture_static
 from kubetester.mongodb import MongoDB
 from kubetester.operator import Operator
 from kubetester.opsmanager import MongoDBOpsManager
