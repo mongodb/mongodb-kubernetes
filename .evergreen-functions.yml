@@ -413,7 +413,7 @@ functions:
       add_to_path:
         - ${workdir}/bin
       env:
-        DEVPROD_PLATFORMS_ECR_REGISTRY: &devprod_platforms_ecr_registry 901841024863.dkr.ecr.us-east-1.amazonaws.com
+        DEVPROD_PLATFORMS_ECR_REGISTRY: 901841024863.dkr.ecr.us-east-1.amazonaws.com
       binary: scripts/evergreen/setup_kubernetes_environment.sh
 
   setup_kubernetes_environment:
@@ -682,7 +682,7 @@ functions:
     - *assume_devprod_platforms_ecr_role
     - *write_devprod_platforms_ecr_aws_profile
     - command: subprocess.exec
-      display_name: Log in to the search rapid-release ECR
+      display_name: Log in to the DevProd Platforms ECR
       type: setup
       retry_on_failure: true
       params:
@@ -690,8 +690,6 @@ functions:
         add_to_path:
           - ${workdir}/bin
         working_dir: src/github.com/mongodb/mongodb-kubernetes
-        env:
-          SEARCH_RAPID_RELEASES_REGISTRY: *devprod_platforms_ecr_registry
         binary: scripts/evergreen/login-search-rapid-releases-ecr.sh
 
   pipeline:

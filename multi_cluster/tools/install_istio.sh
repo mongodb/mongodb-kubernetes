@@ -6,7 +6,6 @@ export CTX_CLUSTER1=${CTX_CLUSTER1:-e2e.cluster1.mongokubernetes.com}
 export CTX_CLUSTER2=${CTX_CLUSTER2:-e2e.cluster2.mongokubernetes.com}
 export CTX_CLUSTER3=${CTX_CLUSTER3:-e2e.cluster3.mongokubernetes.com}
 export VERSION=${VERSION:-1.30.8}
-# registry.istio.io is retired on 2026-12-16, see https://github.com/istio/istio/issues/61467
 export ISTIO_HUB=${ISTIO_HUB:-docker.io/istio}
 
 IS_KIND="false"

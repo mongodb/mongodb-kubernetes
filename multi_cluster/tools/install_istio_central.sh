@@ -3,7 +3,6 @@
 set -eux
 
 export VERSION=${VERSION:-1.30.8}
-# registry.istio.io is retired on 2026-12-16, see https://github.com/istio/istio/issues/61467
 export ISTIO_HUB=${ISTIO_HUB:-docker.io/istio}
 
 export CTX_CLUSTER=${CTX_CLUSTER:-e2e.operator.mongokubernetes.com}

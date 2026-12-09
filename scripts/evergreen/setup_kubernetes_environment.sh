@@ -14,6 +14,12 @@ if [[ "${KUBE_ENVIRONMENT_NAME}" == "vanilla" || ("${KUBE_ENVIRONMENT_NAME}" == 
     export AWS_DEFAULT_REGION="${mms_eng_test_aws_region:?}"
 fi
 
+if [[ "${CLUSTER_TYPE:-}" == "kind" ]]; then
+    # Pull Docker Hub images through DevProd's cache, so CI avoids anonymous Docker Hub rate limits.
+    export ISTIO_HUB="${DEVPROD_PLATFORMS_ECR_REGISTRY:?}/dockerhub/istio"
+    export KIND_REGISTRY_IMAGE="${DEVPROD_PLATFORMS_ECR_REGISTRY}/dockerhub/library/registry:2"
+fi
+
 if [ "${KUBE_ENVIRONMENT_NAME}" = "openshift_4" ]; then
     echo "Downloading OC & setting up Openshift 4 cluster"
     OC_PKG=oc-linux.tar.gz
@@ -29,8 +35,6 @@ if [ "${KUBE_ENVIRONMENT_NAME}" = "openshift_4" ]; then
 elif [ "${KUBE_ENVIRONMENT_NAME}" = "kind" ] || [ "${KUBE_ENVIRONMENT_NAME}" = "performance" ]; then
     scripts/dev/recreate_kind_cluster.sh "kind"
 elif [[ "${KUBE_ENVIRONMENT_NAME}" = "multi" && "${CLUSTER_TYPE}" == "kind" ]]; then
-    # Pull Istio through DevProd's Docker Hub cache, so CI avoids anonymous Docker Hub rate limits.
-    export ISTIO_HUB="${DEVPROD_PLATFORMS_ECR_REGISTRY:?}/dockerhub/istio"
     scripts/dev/recreate_kind_clusters.sh
 elif [[ "${KUBE_ENVIRONMENT_NAME}" = "minikube" ]]; then
     echo "Nothing to do for minikube"
