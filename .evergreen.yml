@@ -1775,74 +1775,6 @@ task_groups:
       - e2e_olm_meko_operator_upgrade_with_resources
 
 buildvariants:
-  - name: e2e_static_om80_kind_ubi_large
-    display_name: e2e_static_om80_kind_ubi_large
-    tags: [ "staging", "e2e_test_suite", "static" ]
-    run_on:
-      - ubuntu2404-large
-    <<: *base_om8_dependency
-    tasks:
-      - name: e2e_om_kind_search_task_group
-      - name: e2e_om_kind_search_large_task_group
-      - name: e2e_om_kind_deployment_mappings_task_group
-
-  - name: e2e_static_om80_kind_ubi9_slim
-    display_name: e2e_static_om80_kind_ubi9_slim
-    tags: [ "staging", "e2e_test_suite", "static" ]
-    run_on:
-      - ubuntu2404-large
-    <<: *base_om8_dependency
-    tasks:
-      - name: e2e_static_ops_manager_kind_only_task_group
-
-  - name: e2e_static_om80_kind_ubi
-    display_name: e2e_static_om80_kind_ubi
-    tags: [ "staging", "e2e_test_suite", "static" ]
-    run_on:
-      - ubuntu2404-large
-    <<: *base_om8_dependency
-    tasks:
-      - name: e2e_static_ops_manager_kind_only_task_group
-      - name: e2e_static_ops_manager_kind_6_0_only_task_group
-      - name: e2e_ops_manager_upgrade_only_task_group
-      - name: e2e_operator_upgrade_only_task_group
-
-  - name: e2e_static_om70_kind_ubi
-    display_name: e2e_static_om70_kind_ubi
-    tags: [ "staging", "e2e_test_suite", "om7", "static" ]
-    run_on:
-      - ubuntu2404-large
-    <<: *base_om7_dependency
-    tasks:
-      - name: e2e_static_ops_manager_kind_only_task_group
-      - name: e2e_static_ops_manager_kind_6_0_only_task_group
-      - name: e2e_ops_manager_upgrade_only_task_group
-      - name: e2e_operator_upgrade_only_task_group
-
-  - name: e2e_static_om60_kind_ubi
-    display_name: e2e_static_om60_kind_ubi
-    tags: [ "manual_patch", "e2e_test_suite" ]
-    allowed_requesters: [ "patch" ] # only on demand
-    run_on:
-      - ubuntu2404-large
-    <<: *base_om6_dependency
-    tasks:
-      - name: e2e_static_ops_manager_kind_only_task_group
-      - name: e2e_static_ops_manager_kind_6_0_only_task_group
-      - name: e2e_operator_upgrade_only_task_group
-
-  - name: e2e_static_multi_cluster_om70_appdb_upgrade
-    display_name: e2e_static_multi_cluster_om70_appdb_upgrade
-    tags: [ "staging", "e2e_test_suite", "static" ]
-    run_on:
-      - ubuntu2404-large
-    <<: *base_om7_dependency
-    tasks:
-      - name: e2e_multi_cluster_om70_appdb_upgrade_task_group
-
-  ## OCP version drift check — opens a PR if the cluster version has changed
-  ## and kubernetes-versions.json is out of date.
-
   - name: check_ocp_version_drift
     display_name: check_ocp_version_drift
     tags: [ "staging", "ocp_version_drift" ]
@@ -2009,7 +1941,7 @@ buildvariants:
   - name: e2e_static_openshift_mdb_ubi_cloudqa
     batchtime: 60
     display_name: e2e_static_openshift_mdb_ubi_cloudqa
-    tags: [ "staging", "e2e_openshift_test_suite", "static" ]
+    tags: [ "staging", "e2e_openshift_test_suite" ]
     <<: *base_no_om_image_dependency
     run_on:
       - ubuntu2404-small
@@ -2054,6 +1986,18 @@ buildvariants:
       - name: e2e_ops_manager_kind_6_0_only_task_group
       - name: e2e_operator_upgrade_only_task_group
 
+  - name: e2e_static_om60_kind_ubi
+    display_name: e2e_static_om60_kind_ubi
+    tags: [ "manual_patch", "e2e_test_suite" ]
+    allowed_requesters: [ "patch" ] # only on demand
+    run_on:
+      - ubuntu2404-large
+    <<: *base_om6_dependency
+    tasks:
+      - name: e2e_static_ops_manager_kind_only_task_group
+      - name: e2e_static_ops_manager_kind_6_0_only_task_group
+      - name: e2e_operator_upgrade_only_task_group
+
   - name: e2e_om70_kind_ubi
     display_name: e2e_om70_kind_ubi
     tags: [ "staging", "e2e_test_suite", "om7", "patch", "non_static" ]
@@ -2064,6 +2008,18 @@ buildvariants:
       - name: e2e_ops_manager_kind_only_task_group
       - name: e2e_ops_manager_kind_5_0_only_task_group
       - name: e2e_ops_manager_kind_6_0_only_task_group
+      - name: e2e_ops_manager_upgrade_only_task_group
+      - name: e2e_operator_upgrade_only_task_group
+
+  - name: e2e_static_om70_kind_ubi
+    display_name: e2e_static_om70_kind_ubi
+    tags: [ "staging", "e2e_test_suite", "om7", "static" ]
+    run_on:
+      - ubuntu2404-large
+    <<: *base_om7_dependency
+    tasks:
+      - name: e2e_static_ops_manager_kind_only_task_group
+      - name: e2e_static_ops_manager_kind_6_0_only_task_group
       - name: e2e_ops_manager_upgrade_only_task_group
       - name: e2e_operator_upgrade_only_task_group
 
@@ -2142,6 +2098,27 @@ buildvariants:
       - name: e2e_om_kind_search_task_group
       - name: e2e_om_kind_search_large_task_group
 
+  - name: e2e_static_om80_kind_ubi
+    display_name: e2e_static_om80_kind_ubi
+    tags: [ "staging", "e2e_test_suite", "static" ]
+    run_on:
+      - ubuntu2404-large
+    <<: *base_om8_dependency
+    tasks:
+      - name: e2e_static_ops_manager_kind_only_task_group
+      - name: e2e_static_ops_manager_kind_6_0_only_task_group
+      - name: e2e_ops_manager_upgrade_only_task_group
+      - name: e2e_operator_upgrade_only_task_group
+
+  - name: e2e_static_om80_kind_ubi9_slim
+    display_name: e2e_static_om80_kind_ubi9_slim
+    tags: [ "staging", "e2e_test_suite", "static" ]
+    run_on:
+      - ubuntu2404-large
+    <<: *base_om8_dependency
+    tasks:
+      - name: e2e_static_ops_manager_kind_only_task_group
+
   - name: e2e_static_om90_kind_ubi9_slim
     display_name: e2e_static_om90_kind_ubi9_slim
     tags: [ "staging", "e2e_test_suite", "om9", "static" ]
@@ -2157,6 +2134,17 @@ buildvariants:
     <<: *base_om8_dependency
     run_on:
       - ubuntu2404-large
+    tasks:
+      - name: e2e_om_kind_search_task_group
+      - name: e2e_om_kind_search_large_task_group
+      - name: e2e_om_kind_deployment_mappings_task_group
+
+  - name: e2e_static_om80_kind_ubi_large
+    display_name: e2e_static_om80_kind_ubi_large
+    tags: [ "staging", "e2e_test_suite", "static" ]
+    run_on:
+      - ubuntu2404-large
+    <<: *base_om8_dependency
     tasks:
       - name: e2e_om_kind_search_task_group
       - name: e2e_om_kind_search_large_task_group
@@ -2323,7 +2311,7 @@ buildvariants:
 
   - name: e2e_static_smoke_arm
     display_name: e2e_static_smoke_arm
-    tags: [ "staging", "e2e_smoke_test_suite" ]
+    tags: [ "staging", "e2e_smoke_test_suite", "static" ]
     run_on:
       - ubuntu2404-arm64-large
     allowed_requesters: [ "patch", "commit" ]
@@ -2343,7 +2331,7 @@ buildvariants:
 
   - name: e2e_static_smoke_arm_ubi9_slim
     display_name: e2e_static_smoke_arm_ubi9_slim
-    tags: [ "staging", "e2e_smoke_test_suite" ]
+    tags: [ "staging", "e2e_smoke_test_suite", "static" ]
     run_on:
       - ubuntu2404-arm64-large
     allowed_requesters: [ "patch", "commit" ]
@@ -2456,9 +2444,21 @@ buildvariants:
     tasks:
       - name: e2e_multi_cluster_om70_appdb_upgrade_task_group
 
+  - name: e2e_static_multi_cluster_om70_appdb_upgrade
+    display_name: e2e_static_multi_cluster_om70_appdb_upgrade
+    tags: [ "staging", "e2e_test_suite", "static" ]
+    run_on:
+      - ubuntu2404-large
+    <<: *base_om7_dependency
+    tasks:
+      - name: e2e_multi_cluster_om70_appdb_upgrade_task_group
+
+  ## OCP version drift check — opens a PR if the cluster version has changed
+  ## and kubernetes-versions.json is out of date.
+
   - name: e2e_static_multi_cluster_om_appdb_ubi9_slim
     display_name: e2e_static_multi_cluster_om_appdb_ubi9_slim
-    tags: [ "staging", "e2e_test_suite", "om9", "static" ]
+    tags: [ "staging", "e2e_test_suite", "static" ]
     run_on:
       - ubuntu2404-large
     <<: *base_om9_dependency
@@ -2736,7 +2736,7 @@ buildvariants:
 
   - name: build_om70_images
     display_name: build_om70_images
-    tags:  [ "staging", "om7", "non_static" ]
+    tags:  [ "staging", "om7", "static", "non_static" ]
     run_on:
       - ubuntu2404-small
     tasks:
@@ -2744,7 +2744,7 @@ buildvariants:
 
   - name: build_om80_images
     display_name: build_om80_images
-    tags: [ "staging", "om8", "non_static" ]
+    tags: [ "staging", "om8", "static", "non_static" ]
     run_on:
       - ubuntu2404-small
     tasks:
