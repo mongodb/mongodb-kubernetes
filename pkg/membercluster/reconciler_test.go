@@ -1,12 +1,17 @@
 package membercluster
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,11 +22,33 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 )
 
+func createdAt(mc *operatorv1.MemberCluster, ts time.Time) *operatorv1.MemberCluster {
+	mc.CreationTimestamp = metav1.NewTime(ts)
+	return mc
+}
+
 func reconcileOnce(t *testing.T, r *Reconciler, name string) ctrl.Result {
 	t.Helper()
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: testNamespace}})
 	require.NoError(t, err)
 	return result
+}
+
+// Transient failures are returned so controller-runtime requeues the CR, unlike expected
+// outcomes (conflict, invalid credentials) which are not.
+func TestReconcileTransientErrorRequeues(t *testing.T) {
+	ctx := t.Context()
+	central := fake.NewClientBuilder().WithScheme(testScheme()).
+		WithObjects(memberClusterCR("cluster-a", "cluster-a", "mck-credential-cluster-a")).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return errors.New("connection refused")
+			},
+		}).Build()
+	r := NewReconciler(ctx, central, testNamespace, testClientTimeout, multicluster.NewProvider(), newTestCluster)
+
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster-a", Namespace: testNamespace}})
+	require.ErrorContains(t, err, "connection refused")
 }
 
 func TestReconcileCredentialSecretMissing(t *testing.T) {
@@ -142,4 +169,93 @@ func TestMapCredentialSecretToMemberClusters(t *testing.T) {
 	// Secrets are read from the referencing CR's namespace, and CRs are only listed
 	// from the operator namespace.
 	assert.Empty(t, requests("mck-credential-cluster-a", "other-namespace"))
+}
+
+func TestReconcileDuplicateClusterNamePicksClaimant(t *testing.T) {
+	older := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	newer := older.Add(time.Hour)
+	tests := []struct {
+		name           string
+		createdA       time.Time
+		createdB       time.Time
+		reconcileOrder []string
+		wantClaimant   string
+	}{
+		{name: "older wins when reconciled last", createdA: newer, createdB: older, reconcileOrder: []string{"cr-a", "cr-b"}, wantClaimant: "cr-b"},
+		{name: "older wins when reconciled first", createdA: newer, createdB: older, reconcileOrder: []string{"cr-b", "cr-a"}, wantClaimant: "cr-b"},
+		{name: "same timestamp, smaller name wins", createdA: older, createdB: older, reconcileOrder: []string{"cr-b", "cr-a"}, wantClaimant: "cr-a"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			central := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(
+				createdAt(memberClusterCR("cr-a", "shared-name", "mck-credential-a"), tt.createdA),
+				createdAt(memberClusterCR("cr-b", "shared-name", "mck-credential-b"), tt.createdB),
+				credentialSecret("mck-credential-a", "https://a.example.com:6443"),
+				credentialSecret("mck-credential-b", "https://b.example.com:6443"),
+			).Build()
+			provider := multicluster.NewProvider()
+			r := NewReconciler(ctx, central, testNamespace, testClientTimeout, provider, newTestCluster)
+
+			for _, name := range tt.reconcileOrder {
+				assert.Equal(t, ctrl.Result{}, reconcileOnce(t, r, name))
+			}
+
+			assert.Equal(t, tt.wantClaimant, provider.Entries()["shared-name"].ResourceName)
+			assert.Len(t, r.providerMgr.entries, 1)
+			assert.Contains(t, r.providerMgr.entries, tt.wantClaimant)
+		})
+	}
+}
+
+func TestReconcileDuplicateClusterNameLoserReleasesEntry(t *testing.T) {
+	ctx := t.Context()
+	newer := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
+	central := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(
+		createdAt(memberClusterCR("cr-b", "shared-name", "mck-credential-b"), newer),
+		credentialSecret("mck-credential-a", "https://a.example.com:6443"),
+		credentialSecret("mck-credential-b", "https://b.example.com:6443"),
+	).Build()
+	provider := multicluster.NewProvider()
+	r := NewReconciler(ctx, central, testNamespace, testClientTimeout, provider, newTestCluster)
+
+	reconcileOnce(t, r, "cr-b")
+	require.Equal(t, "cr-b", provider.Entries()["shared-name"].ResourceName)
+
+	// An older CR claiming the same clusterName appears: cr-b loses and releases its entry.
+	require.NoError(t, central.Create(ctx, createdAt(memberClusterCR("cr-a", "shared-name", "mck-credential-a"), newer.Add(-time.Hour))))
+	assert.Equal(t, ctrl.Result{}, reconcileOnce(t, r, "cr-b"))
+	assert.Empty(t, provider.Entries())
+	assert.Empty(t, r.providerMgr.entries)
+
+	reconcileOnce(t, r, "cr-a")
+	assert.Equal(t, "cr-a", provider.Entries()["shared-name"].ResourceName)
+}
+
+func TestMapMemberClusterToSameClusterNameClaimants(t *testing.T) {
+	central := fake.NewClientBuilder().WithScheme(testScheme()).
+		WithObjects(
+			memberClusterCR("cr-a", "shared-name", "mck-credential-a"),
+			memberClusterCR("cr-b", "shared-name", "mck-credential-b"),
+			memberClusterCR("cr-c", "other-name", "mck-credential-c"),
+		).Build()
+	r := NewReconciler(t.Context(), central, testNamespace, testClientTimeout, multicluster.NewProvider(), newTestCluster)
+
+	requests := func(obj *operatorv1.MemberCluster) []types.NamespacedName {
+		t.Helper()
+		mapped := r.mapMemberClusterToSameClusterNameClaimants(t.Context(), obj)
+		names := make([]types.NamespacedName, 0, len(mapped))
+		for _, req := range mapped {
+			names = append(names, req.NamespacedName)
+		}
+		return names
+	}
+
+	assert.Equal(t, []types.NamespacedName{{Name: "cr-b", Namespace: testNamespace}}, requests(memberClusterCR("cr-a", "shared-name", "")))
+	// A CR with a clusterName nobody else claims enqueues nothing.
+	assert.Empty(t, requests(memberClusterCR("cr-c", "other-name", "")))
+
+	outside := memberClusterCR("cr-a", "shared-name", "")
+	outside.Namespace = "other-namespace"
+	assert.Empty(t, requests(outside))
 }

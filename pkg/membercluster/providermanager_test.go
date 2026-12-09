@@ -2,7 +2,10 @@ package membercluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 
 	corev1 "k8s.io/api/core/v1"
@@ -231,14 +235,17 @@ func TestRemoveDeregistersEntry(t *testing.T) {
 
 func TestLoadCredentialsErrors(t *testing.T) {
 	tests := []struct {
-		name          string
-		secret        *corev1.Secret
-		wantErrSubstr string
+		name                   string
+		secret                 *corev1.Secret
+		getErr                 error
+		wantErrSubstr          string
+		wantInvalidCredentials bool
 	}{
 		{
-			name:          "secret missing",
-			secret:        nil,
-			wantErrSubstr: `reading credential secret "mck-credential-cluster-bad"`,
+			name:                   "secret missing",
+			secret:                 nil,
+			wantErrSubstr:          `credential secret "mck-credential-cluster-bad" not found`,
+			wantInvalidCredentials: true,
 		},
 		{
 			name: "kubeconfig key missing",
@@ -246,7 +253,8 @@ func TestLoadCredentialsErrors(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "mck-credential-cluster-bad", Namespace: testNamespace},
 				Data:       map[string][]byte{"other": []byte("x")},
 			},
-			wantErrSubstr: `credential secret "mck-credential-cluster-bad" has no "kubeconfig" key`,
+			wantErrSubstr:          `credential secret "mck-credential-cluster-bad" has no "kubeconfig" key`,
+			wantInvalidCredentials: true,
 		},
 		{
 			name: "kubeconfig malformed",
@@ -254,7 +262,13 @@ func TestLoadCredentialsErrors(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "mck-credential-cluster-bad", Namespace: testNamespace},
 				Data:       map[string][]byte{util.MemberClusterCredentialSecretKubeconfigKey: []byte("not: [valid")},
 			},
-			wantErrSubstr: `building REST config from credential secret`,
+			wantErrSubstr:          `building REST config from credential secret "mck-credential-cluster-bad"`,
+			wantInvalidCredentials: true,
+		},
+		{
+			name:          "transient read failure",
+			getErr:        errors.New("connection refused"),
+			wantErrSubstr: `reading credential secret "mck-credential-cluster-bad": connection refused`,
 		},
 	}
 	for _, tt := range tests {
@@ -264,11 +278,19 @@ func TestLoadCredentialsErrors(t *testing.T) {
 			if tt.secret != nil {
 				builder = builder.WithObjects(tt.secret)
 			}
+			if tt.getErr != nil {
+				builder = builder.WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+						return tt.getErr
+					},
+				})
+			}
 			m := newTestProviderManager(ctx, builder.Build(), multicluster.NewProvider())
 
 			mc := memberClusterCR("cluster-bad", "cluster-bad", "mck-credential-cluster-bad")
 			_, err := m.loadCredentials(ctx, mc)
 			require.ErrorContains(t, err, tt.wantErrSubstr)
+			assert.Equal(t, tt.wantInvalidCredentials, errors.Is(err, errInvalidCredentials))
 			assert.Empty(t, m.provider.Entries())
 		})
 	}
@@ -282,7 +304,7 @@ func TestLoadCredentialsRecoversWhenSecretAppears(t *testing.T) {
 
 	mc := memberClusterCR("cluster-bad", "cluster-bad", "mck-credential-cluster-bad")
 	_, err := m.loadCredentials(ctx, mc)
-	require.ErrorContains(t, err, `reading credential secret "mck-credential-cluster-bad"`)
+	require.ErrorIs(t, err, errInvalidCredentials)
 
 	// Once the Secret appears, the requeued reconcile registers the cluster.
 	require.NoError(t, c.Create(ctx, credentialSecret("mck-credential-cluster-bad", "https://bad.example.com:6443")))
@@ -290,7 +312,7 @@ func TestLoadCredentialsRecoversWhenSecretAppears(t *testing.T) {
 	assert.Contains(t, provider.Entries(), "cluster-bad")
 }
 
-func TestEnsureRefusesDuplicateClusterName(t *testing.T) {
+func TestEnsureEvictsOtherEntryWithSameClusterName(t *testing.T) {
 	ctx := t.Context()
 	c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(
 		credentialSecret("mck-credential-a", "https://a.example.com:6443"),
@@ -304,19 +326,18 @@ func TestEnsureRefusesDuplicateClusterName(t *testing.T) {
 	mcA := memberClusterCR("cr-a", "shared-name", "mck-credential-a")
 	require.NoError(t, m.ensure(ctx, mcA, mustLoadCredentials(t, ctx, m, mcA), zap.S()))
 
-	// A second CR claiming the same clusterName is refused: first writer wins.
 	mcB := memberClusterCR("cr-b", "shared-name", "mck-credential-b")
-	err := m.ensure(ctx, mcB, mustLoadCredentials(t, ctx, m, mcB), zap.S())
-	require.ErrorContains(t, err, `clusterName "shared-name" is already registered by MemberCluster "cr-a"`)
+	require.NoError(t, m.ensure(ctx, mcB, mustLoadCredentials(t, ctx, m, mcB), zap.S()))
 	entry := provider.Entries()["shared-name"]
-	assert.Equal(t, "cr-a", entry.ResourceName)
-	assert.Equal(t, "https://a.example.com:6443", entry.Cluster.GetConfig().Host)
-	assert.Equal(t, []string{"add:shared-name"}, hook.events)
+	assert.Equal(t, "cr-b", entry.ResourceName)
+	assert.Equal(t, "https://b.example.com:6443", entry.Cluster.GetConfig().Host)
+	assert.Equal(t, []string{"add:shared-name", "remove:shared-name", "add:shared-name"}, hook.events)
+	assert.NotContains(t, m.entries, "cr-a")
 
-	// Deleting the losing CR is a no-op; deleting the owner deregisters the entry.
-	m.remove(ctx, "cr-b", zap.S())
-	assert.Len(t, provider.Entries(), 1)
+	// Removing the evicted CR is a no-op; removing the owner deregisters the entry.
 	m.remove(ctx, "cr-a", zap.S())
+	assert.Len(t, provider.Entries(), 1)
+	m.remove(ctx, "cr-b", zap.S())
 	assert.Empty(t, provider.Entries())
 }
 
@@ -328,25 +349,54 @@ func TestEnsureConcurrentDuplicateClusterName(t *testing.T) {
 	).Build()
 	provider := multicluster.NewProvider()
 
-	// A barrier in the factory holds both ensures open until each has passed its initial
-	// state checks, forcing the race on the committing critical section.
+	// Once racing, a barrier in the factory holds both ensures open until each has passed
+	// its initial state checks, forcing the race on the committing critical section.
+	var racing atomic.Bool
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
 	factory := func(restConfig *restclient.Config) (cluster.Cluster, error) {
-		entered <- struct{}{}
-		<-release
+		if racing.Load() {
+			entered <- struct{}{}
+			<-release
+		}
 		return newTestCluster(restConfig)
 	}
 	m := newProviderManager(ctx, c, testClientTimeout, provider, factory)
 
 	mcA := memberClusterCR("cr-a", "shared-name", "mck-credential-a")
-	credsA := mustLoadCredentials(t, ctx, m, mcA)
+	require.NoError(t, m.ensure(ctx, mcA, mustLoadCredentials(t, ctx, m, mcA), zap.S()))
+
+	// Whichever ensure commits first deletes cr-a's original provider entry before its own
+	// Set. Stalling that OnRemove until the other ensure returns would let the stale Set
+	// land last if the operations were not serialised; when they are, the stall times out.
+	firstDone := make(chan struct{})
+	var removes atomic.Int32
+	provider.RegisterHooks(ctx, multicluster.Hooks{
+		OnRemove: func(context.Context, string, multicluster.Entry) {
+			if removes.Add(1) == 1 {
+				select {
+				case <-firstDone:
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+		},
+	})
+
+	mcARebuilt := withGeneration(memberClusterCR("cr-a", "shared-name", "mck-credential-a"), 2)
+	credsA := mustLoadCredentials(t, ctx, m, mcARebuilt)
 	mcB := memberClusterCR("cr-b", "shared-name", "mck-credential-b")
 	credsB := mustLoadCredentials(t, ctx, m, mcB)
 
+	racing.Store(true)
+	var once sync.Once
 	errs := make(chan error, 2)
-	go func() { errs <- m.ensure(ctx, mcA, credsA, zap.S()) }()
-	go func() { errs <- m.ensure(ctx, mcB, credsB, zap.S()) }()
+	run := func(mc *operatorv1.MemberCluster, creds *credentials) {
+		err := m.ensure(ctx, mc, creds, zap.S())
+		once.Do(func() { close(firstDone) })
+		errs <- err
+	}
+	go run(mcARebuilt, credsA)
+	go run(mcB, credsB)
 	for range 2 {
 		select {
 		case <-entered:
@@ -355,18 +405,19 @@ func TestEnsureConcurrentDuplicateClusterName(t *testing.T) {
 		}
 	}
 	close(release)
-	errA, errB := <-errs, <-errs
+	require.NoError(t, <-errs)
+	require.NoError(t, <-errs)
 
-	succeeded := 0
-	for _, err := range []error{errA, errB} {
-		if err == nil {
-			succeeded++
-		} else {
-			assert.ErrorContains(t, err, "already registered")
-		}
+	// The later commit evicts the earlier one, and the provider serves the same CR that
+	// m.entries holds.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	require.Len(t, m.entries, 1)
+	entries := provider.Entries()
+	require.Len(t, entries, 1)
+	for resourceName := range m.entries {
+		assert.Equal(t, resourceName, entries["shared-name"].ResourceName)
 	}
-	assert.Equal(t, 1, succeeded, "exactly one of the racing ensures must win")
-	assert.Len(t, provider.Entries(), 1)
 }
 
 func TestRemoveKeepsProviderEntryOwnedByAnotherCR(t *testing.T) {
@@ -445,6 +496,7 @@ func TestEnsureKeepsOldEntryWhenRebuildFails(t *testing.T) {
 	mcV2 := withGeneration(memberClusterCR("cluster-east", "cluster-east", "mck-credential-cluster-east"), 2)
 	err := m.ensure(ctx, mcV2, mustLoadCredentials(t, ctx, m, mcV2), zap.S())
 	require.ErrorContains(t, err, "bad config")
+	require.ErrorIs(t, err, errInvalidCredentials)
 	assert.Equal(t, "https://east.example.com:6443", provider.Entries()["cluster-east"].Cluster.GetConfig().Host)
 }
 
