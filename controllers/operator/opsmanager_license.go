@@ -39,6 +39,8 @@ type LicenseReconcilerHelper struct {
 	installedSecretRef   string
 	observed             *api.LicenseView
 	holderID             string
+	// readErr is set when the license state or identity could not be read.
+	readErr error
 	// receiptLicenseSecrets maps each listed released artifact to its license Secret.
 	receiptLicenseSecrets map[string]string
 }
@@ -157,8 +159,10 @@ func (h *LicenseReconcilerHelper) reconcileLicense(ctx context.Context) workflow
 		return st
 	}
 
-	if st := h.observeLicense(ctx); !st.IsOK() {
-		return st
+	// Only LicenseActive depends on the read, so a failed read keeps the phase and is retried.
+	if err := h.observeLicense(ctx); err != nil {
+		h.log.Warnf("%v, retrying in %d seconds", err, util.RetryTimeSec)
+		return workflow.OK().WithRetry(util.RetryTimeSec)
 	}
 
 	requestedID, releasedID, st := h.reconcileLicenseIntent(ctx, receipts)
@@ -211,8 +215,8 @@ func (h *LicenseReconcilerHelper) releaseOnDeletion(ctx context.Context) workflo
 		return st
 	}
 
-	if st := h.observeLicense(ctx); !st.IsOK() {
-		return st
+	if err := h.observeLicense(ctx); err != nil {
+		return licenseRequestFailed(err)
 	}
 
 	releasedID, st := h.releaseInstalledLicense(ctx)
@@ -307,24 +311,27 @@ func (h *LicenseReconcilerHelper) reconcileReleaseReceipts(ctx context.Context, 
 	return workflow.OK()
 }
 
-func (h *LicenseReconcilerHelper) observeLicense(ctx context.Context) workflow.Status {
+// observeLicense reads the license state and identity, and keeps a failed read in readErr for LicenseActive.
+func (h *LicenseReconcilerHelper) observeLicense(ctx context.Context) error {
 	state, err := h.omAdmin.ReadLicenseState(ctx)
 	if err != nil {
 		// Older Ops Manager versions without the license API are fine when the operator never recorded an install.
 		if h.lastInstallSecretRef == "" && apierror.NewNonNil(err).IsNotFound() {
-			return workflow.OK()
+			return nil
 		}
-		return licenseRequestFailed(xerrors.Errorf("failed to read the Ops Manager license state: %w", err))
+		h.readErr = xerrors.Errorf("failed to read the Ops Manager license state: %w", err)
+		return h.readErr
 	}
 
 	h.observed = &state
 	// Ops Manager versions with the license API but without the identity API are fine, the holder stays unset.
 	identity, err := h.omAdmin.ReadLicenseIdentity(ctx)
 	if err != nil && !apierror.NewNonNil(err).IsNotFound() {
-		return licenseRequestFailed(xerrors.Errorf("failed to read the Ops Manager license identity: %w", err))
+		h.readErr = xerrors.Errorf("failed to read the Ops Manager license identity: %w", err)
+		return h.readErr
 	}
 	h.holderID = identity.HolderID
-	return workflow.OK()
+	return nil
 }
 
 // installLicenseFromSecret installs the license the spec asks for and returns the artifact it

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +56,18 @@ func ensureLicense(r *OpsManagerReconciler, om *omv1.MongoDBOpsManager, admin ap
 	return r.ensureOpsManagerLicense(context.Background(), om, admin, zap.S())
 }
 
+// assertReadFailureKeepsPhase checks that a failed license read is retried and only reported on LicenseActive.
+func assertReadFailureKeepsPhase(t *testing.T, om *omv1.MongoDBOpsManager, st workflow.Status) {
+	t.Helper()
+	assert.True(t, st.IsOK())
+	result, err := st.ReconcileResult()
+	require.NoError(t, err)
+	assert.Equal(t, util.RetryTimeSec*time.Second, result.RequeueAfter)
+	active := licenseActiveCondition(t, om)
+	assert.Equal(t, metav1.ConditionUnknown, active.Status)
+	assert.Equal(t, status.ReasonLicenseUnknown, active.Reason)
+}
+
 // seedInstalled records a prior install from the given Secret.
 func seedInstalled(t *testing.T, r *OpsManagerReconciler, om *omv1.MongoDBOpsManager, licenseSecretName string) {
 	t.Helper()
@@ -89,15 +102,13 @@ func TestEnsureOpsManagerLicense_ShowsIdentityWithoutRotationRequest(t *testing.
 	assert.Contains(t, licenseActiveCondition(t, testOm).Message, "Holder ID holder-1.")
 }
 
-func TestEnsureOpsManagerLicense_IdentityReadFailure(t *testing.T) {
+func TestEnsureOpsManagerLicense_IdentityReadFailureAfterRotationKeepsPhase(t *testing.T) {
 	testOm := DefaultOpsManagerBuilder().Build()
 	r := newOmLicenseReconciler(t, testOm)
 	setLicenseRotateIdentityAnnotation(t, context.Background(), r.client, testOm, "true")
 	admin := &api.MockedOmAdmin{LicenseIdentityErr: assert.AnError}
 
-	st := ensureLicense(r, testOm, admin)
-	assert.False(t, st.IsOK())
-	assertOperatorManagedLicenseReason(t, st.StatusOptions(), status.ReasonLicenseFailed)
+	assertReadFailureKeepsPhase(t, testOm, ensureLicense(r, testOm, admin))
 }
 
 func TestEnsureOpsManagerLicense_ProvisioningModels(t *testing.T) {
@@ -176,12 +187,11 @@ func TestEnsureOpsManagerLicense_ObserveGetFailurePolicy(t *testing.T) {
 		name        string
 		withSpec    bool
 		unsupported bool
-		wantOK      bool
 	}{
-		{name: "GET failure fails", withSpec: false, wantOK: false},
-		{name: "unsupported API without spec.license is ignored", withSpec: false, unsupported: true, wantOK: true},
-		{name: "unsupported API without a recorded install is ignored", withSpec: true, unsupported: true, wantOK: true},
-		{name: "GET failure with spec.license fails", withSpec: true, wantOK: false},
+		{name: "GET failure keeps the phase", withSpec: false},
+		{name: "unsupported API without spec.license is ignored", withSpec: false, unsupported: true},
+		{name: "unsupported API without a recorded install is ignored", withSpec: true, unsupported: true},
+		{name: "GET failure with spec.license keeps the phase", withSpec: true},
 	}
 
 	for _, tc := range tests {
@@ -198,7 +208,12 @@ func TestEnsureOpsManagerLicense_ObserveGetFailurePolicy(t *testing.T) {
 			}
 			admin := &api.MockedOmAdmin{LicenseReadErr: readErr}
 
-			assert.Equal(t, tc.wantOK, ensureLicense(r, testOm, admin).IsOK())
+			st := ensureLicense(r, testOm, admin)
+			if tc.unsupported {
+				assert.True(t, st.IsOK())
+				return
+			}
+			assertReadFailureKeepsPhase(t, testOm, st)
 		})
 	}
 }
@@ -214,10 +229,7 @@ func TestEnsureOpsManagerLicense_UnansweredRequestIsPending(t *testing.T) {
 		recompute   bool
 		wantPending bool
 	}{
-		{name: "unreachable state read is pending", admin: &api.MockedOmAdmin{LicenseReadErr: unreachable}, wantPending: true},
-		{name: "unreachable identity read is pending", admin: &api.MockedOmAdmin{LicenseIdentityErr: unreachable}, wantPending: true},
 		{name: "unreachable install is pending", admin: &api.MockedOmAdmin{LicenseInstallErr: unreachable}, wantPending: true},
-		{name: "4xx state read fails", admin: &api.MockedOmAdmin{LicenseReadErr: &apierror.Error{Status: &badRequest}}},
 		{name: "4xx install fails", admin: &api.MockedOmAdmin{LicenseInstallErr: &apierror.Error{Status: &badRequest}}},
 		// The annotation is already removed, so a retry would not rotate or recompute.
 		{name: "unreachable rotation fails", admin: &api.MockedOmAdmin{IdentityRotationErr: unreachable}, rotate: true},
@@ -312,14 +324,14 @@ func TestEnsureOpsManagerLicense_IdentityAPIMissingIsIgnored(t *testing.T) {
 	assert.NotContains(t, active.Message, "Holder ID")
 }
 
-func TestEnsureOpsManagerLicense_IdentityReadErrorWithoutRotationFails(t *testing.T) {
+func TestEnsureOpsManagerLicense_IdentityReadErrorWithoutRotationKeepsPhase(t *testing.T) {
 	testOm := DefaultOpsManagerBuilder().Build()
 	r := newOmLicenseReconciler(t, testOm)
+	// LicenseActive from an earlier reconcile is replaced, so it does not keep showing the last state.
+	testOm.Status.OpsManagerStatus.Conditions = []metav1.Condition{status.LicenseActiveCondition(metav1.ConditionTrue, status.ReasonLicenseActive, "License state is LICENSED.")}
 	admin := &api.MockedOmAdmin{LicenseIdentityErr: assert.AnError}
 
-	st := ensureLicense(r, testOm, admin)
-	assert.False(t, st.IsOK())
-	assertOperatorManagedLicenseReason(t, st.StatusOptions(), status.ReasonLicenseFailed)
+	assertReadFailureKeepsPhase(t, testOm, ensureLicense(r, testOm, admin))
 }
 
 func TestEnsureOpsManagerLicense_WritesReadyConditionFromGet(t *testing.T) {
@@ -383,15 +395,14 @@ func TestEnsureOpsManagerLicense_ObservesOMChangesWhenSecretUnchanged(t *testing
 	assert.Contains(t, licenseActiveCondition(t, testOm).Message, "License state is GRACE.")
 }
 
-func TestEnsureOpsManagerLicense_ReleaseFailsWhenLicenseGetFails(t *testing.T) {
+func TestEnsureOpsManagerLicense_ReleaseWaitsWhenLicenseGetFails(t *testing.T) {
 	testOm := DefaultOpsManagerBuilder().Build()
 	testOm.Spec.License = &omv1.MongoDBOpsManagerLicense{}
 	r := newOmLicenseReconciler(t, testOm)
 	seedInstalled(t, r, testOm, "om-license")
 	admin := &api.MockedOmAdmin{LicenseReadErr: assert.AnError}
 
-	st := ensureLicense(r, testOm, admin)
-	assert.False(t, st.IsOK())
+	assertReadFailureKeepsPhase(t, testOm, ensureLicense(r, testOm, admin))
 	assert.Empty(t, admin.ReleasedIDs)
 	ref, err := r.readLicenseSecretRef(context.Background(), testOm)
 	require.NoError(t, err)

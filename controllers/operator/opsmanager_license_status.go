@@ -22,6 +22,10 @@ const (
 
 // reportLicenseActive sets LicenseActive to the license Ops Manager holds, whoever installed it.
 func (h *LicenseReconcilerHelper) reportLicenseActive() {
+	if h.readErr != nil {
+		h.setLicenseActive(metav1.ConditionUnknown, status.ReasonLicenseUnknown, fmt.Sprintf("License state is unknown: %s.", h.readErr))
+		return
+	}
 	if h.observed == nil {
 		return
 	}
@@ -52,6 +56,10 @@ func (h *LicenseReconcilerHelper) reportLicenseActive() {
 		message += fmt.Sprintf(" Holder ID %s.", h.holderID)
 	}
 
+	h.setLicenseActive(active, reason, message)
+}
+
+func (h *LicenseReconcilerHelper) setLicenseActive(active metav1.ConditionStatus, reason, message string) {
 	condition := status.LicenseActiveCondition(active, reason, message)
 	condition.ObservedGeneration = h.opsManager.GetGeneration()
 	_ = meta.SetStatusCondition(&h.opsManager.Status.OpsManagerStatus.Conditions, condition)
