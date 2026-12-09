@@ -25,7 +25,8 @@ jobs:
           !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-all') &&
           !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-default') &&
           !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-medium') &&
-          !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-light')
+          !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-light') &&
+          !contains(github.event.pull_request.labels.*.name, 'evergreen:e2e-static-light')
         run: |
-          echo "::error title=Missing e2e label::Add one of: evergreen:e2e-skip, evergreen:e2e-all, evergreen:e2e-default, evergreen:e2e-medium, evergreen:e2e-light. evergreen:e2e-skip and evergreen:e2e-all MUST only be applied manually by a human engineer. See https://github.com/mongodb/mongodb-kubernetes/blob/master/EVERGREEN.md#pr-labels"
+          echo "::error title=Missing e2e label::Add one of: evergreen:e2e-skip, evergreen:e2e-all, evergreen:e2e-default, evergreen:e2e-medium, evergreen:e2e-light, evergreen:e2e-static-light. evergreen:e2e-skip and evergreen:e2e-all MUST only be applied manually by a human engineer. See https://github.com/mongodb/mongodb-kubernetes/blob/master/EVERGREEN.md#pr-labels"
           exit 1
