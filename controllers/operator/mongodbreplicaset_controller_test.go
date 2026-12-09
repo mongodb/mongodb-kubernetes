@@ -1985,6 +1985,22 @@ func TestPublishAutomationConfigFirst(t *testing.T) {
 			expectedPublishACFirst: true,
 		},
 		{
+			name:        "Version change in static-ga architecture",
+			existingSts: baseTestStatefulSet("test-rs", 3),
+			mdb: func() mdbv1.MongoDB {
+				m := baseTestMongoDB("test-rs", 3)
+				m.Annotations = map[string]string{
+					architectures.ArchitectureAnnotation: string(architectures.StaticGA),
+				}
+				m.Spec.Version = "8.0.0"
+				return m
+			}(),
+			lastSpec: &mdbv1.MongoDbSpec{
+				DbCommonSpec: mdbv1.DbCommonSpec{Version: "7.0.0"},
+			},
+			expectedPublishACFirst: true,
+		},
+		{
 			name:        "AppDB-role with existing STS",
 			existingSts: baseTestStatefulSet("test-appdb", 3),
 			mdb: func() mdbv1.MongoDB {
