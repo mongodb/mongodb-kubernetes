@@ -163,8 +163,6 @@ variables:
         variant: init_test_run
       - name: build_database_image_ubi
         variant: init_test_run
-      - name: build_mongodb_proxy_image
-        variant: init_test_run
       - name: build_readiness_probe_image
         variant: init_test_run
       - name: build_version_upgrade_hook_image
@@ -2452,9 +2450,6 @@ buildvariants:
     <<: *base_om7_dependency
     tasks:
       - name: e2e_multi_cluster_om70_appdb_upgrade_task_group
-
-  ## OCP version drift check — opens a PR if the cluster version has changed
-  ## and kubernetes-versions.json is out of date.
 
   - name: e2e_static_multi_cluster_om_appdb_ubi9_slim
     display_name: e2e_static_multi_cluster_om_appdb_ubi9_slim
