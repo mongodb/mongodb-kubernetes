@@ -253,6 +253,50 @@ func TestEnsureOpsManagerLicense_UnansweredRequestIsPending(t *testing.T) {
 	}
 }
 
+func TestEnsureOpsManagerLicense_UnansweredReleaseAndReceiptArePending(t *testing.T) {
+	unreachable := apierror.New(assert.AnError)
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin)
+	}{
+		{
+			name: "unreachable release is pending",
+			setup: func(t *testing.T) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin) {
+				testOm := DefaultOpsManagerBuilder().Build()
+				licenseSecret := licenseSecretFor(testOm, "om-license", "license", licenseArtifactJSON("art-1"))
+				r := newOmLicenseReconciler(t, testOm, &licenseSecret)
+				seedInstalled(t, r, testOm, "om-license")
+				return r, testOm, &api.MockedOmAdmin{
+					LicenseState:      viewWithLicenses("LICENSED", artifactView("art-1")),
+					LicenseReleaseErr: unreachable,
+				}
+			},
+		},
+		{
+			name: "unreachable receipt read is pending",
+			setup: func(t *testing.T) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin) {
+				testOm := DefaultOpsManagerBuilder().Build()
+				testOm.Spec.License = &omv1.MongoDBOpsManagerLicense{ReleasedLicenses: []omv1.ReleasedLicense{releasedLicense("old-license")}}
+				oldLicense := licenseSecretFor(testOm, "old-license", "license", licenseArtifactJSON("art-1"))
+				r := newOmLicenseReconciler(t, testOm, &oldLicense)
+				return r, testOm, &api.MockedOmAdmin{LicenseReceiptErr: unreachable}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r, testOm, admin := tc.setup(t)
+
+			st := ensureLicense(r, testOm, admin)
+			assert.Equal(t, status.PhasePending, st.Phase())
+			result, err := st.ReconcileResult()
+			require.NoError(t, err)
+			assert.NotZero(t, result.RequeueAfter)
+		})
+	}
+}
+
 func TestEnsureOpsManagerLicense_IdentityAPIMissingIsIgnored(t *testing.T) {
 	testOm := DefaultOpsManagerBuilder().Build()
 	r := newOmLicenseReconciler(t, testOm)
