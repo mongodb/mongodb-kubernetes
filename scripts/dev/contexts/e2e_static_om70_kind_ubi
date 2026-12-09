@@ -10,3 +10,4 @@ source "${script_dir}/variables/om70"
 
 export KUBE_ENVIRONMENT_NAME=kind
 export MDB_DEFAULT_ARCHITECTURE=static
+source "${script_dir}/variables/static_ga_agent"
