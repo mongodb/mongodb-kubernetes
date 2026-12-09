@@ -340,6 +340,10 @@ patch_aliases:
     description: "Run the light static set selected by evergreen:e2e-static-light"
     variant_tags: [ "static_light" ]
     task: ".*"
+  - alias: "legacy_static"
+    description: "Run the legacy static smoke selected by evergreen:e2e-legacy-static"
+    variant_tags: [ "legacy_static" ]
+    task: ".*"
   - alias: "non_static"
     description: "Run all non-static container variants"
     variant_tags: [ "non_static" ]
@@ -383,6 +387,10 @@ github_pr_aliases:
     task: ".*"
     required_labels:
       - "evergreen:e2e-static-light"
+  - variant_tags: [ "legacy_static" ]
+    task: ".*"
+    required_labels:
+      - "evergreen:e2e-legacy-static"
   - variant_tags: [ "non_static" ]
     task: ".*"
     required_labels:
@@ -921,6 +929,33 @@ task_groups:
       - e2e_voyage_router_membership
       - e2e_voyage_router_tls
       - e2e_voyage_router_lifecycle
+
+  # One existing test per setup that can fail differently on legacy static. The variant
+  # context sets MDB_DEFAULT_ARCHITECTURE=static. The OLM lane is not here. Its tasks
+  # install the operator through a subscription that sets MDB_STATIC_GA_INTERNAL.
+  - name: e2e_legacy_static_replica_set_task_group
+    max_hosts: -1
+    <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
+    tasks:
+      - e2e_replica_set
+
+  - name: e2e_legacy_static_multi_cluster_replica_set_task_group
+    max_hosts: -1
+    <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
+    tasks:
+      - e2e_multi_cluster_replica_set
+
+  - name: e2e_legacy_static_appdb_task_group
+    max_hosts: -1
+    <<: [ *setup_group, *setup_and_teardown_task, *teardown_group ]
+    tasks:
+      - e2e_om_appdb_scram
+
+  - name: e2e_legacy_static_openshift_task_group
+    max_hosts: -1
+    <<: [ *setup_group, *setup_and_teardown_task_cloudqa, *teardown_group ]
+    tasks:
+      - e2e_replica_set_pv
 
   # This is the task group that contains all the tests run in the e2e_mdb_kind_ubi_cloudqa build variant
   - name: e2e_mdb_kind_cloudqa_task_group
@@ -1849,6 +1884,19 @@ buildvariants:
       - name: e2e_mdb_kind_cloudqa_task_group
       - name: e2e_mdb_container_image_type_task_group
 
+  # Same host and images as the static variant above. The context selects legacy static
+  # and the group runs one replica set test. The tag is legacy_static, not static, so the
+  # static aliases do not select it.
+  - name: e2e_legacy_static_mdb_kind_ubi_cloudqa
+    batchtime: 60
+    display_name: e2e_legacy_static_mdb_kind_ubi_cloudqa
+    tags: [ "staging", "cloudqa", "e2e_test_suite", "legacy_static" ]
+    <<: *base_no_om_image_dependency
+    run_on:
+      - ubuntu2404-medium
+    tasks:
+      - name: e2e_legacy_static_replica_set_task_group
+
   - name: e2e_static_mdb_kind_ubi9_slim_cloudqa
     batchtime: 60
     display_name: e2e_static_mdb_kind_ubi9_slim_cloudqa
@@ -1925,6 +1973,17 @@ buildvariants:
     tasks:
       - name: e2e_mdb_openshift_ubi_cloudqa_task_group
       - name: e2e_mdb_container_image_type_task_group
+
+  # OpenShift sets its own security context. The context selects legacy static.
+  - name: e2e_legacy_static_openshift_mdb_ubi_cloudqa
+    batchtime: 60
+    display_name: e2e_legacy_static_openshift_mdb_ubi_cloudqa
+    tags: [ "staging", "e2e_openshift_test_suite", "legacy_static" ]
+    <<: *base_no_om_image_dependency
+    run_on:
+      - ubuntu2404-small
+    tasks:
+      - name: e2e_legacy_static_openshift_task_group
 
   - name: e2e_static_openshift_mdb_ubi9_slim_cloudqa
     batchtime: 60
@@ -2053,6 +2112,17 @@ buildvariants:
       - name: e2e_static_ops_manager_kind_only_task_group
       - name: e2e_static_ops_manager_kind_6_0_only_task_group
       - name: e2e_ops_manager_upgrade_only_task_group
+
+  # Ops Manager AppDB on legacy static. The tag is legacy_static, not om9, so the om9 alias
+  # does not select it.
+  - name: e2e_legacy_static_om90_kind_ubi
+    display_name: e2e_legacy_static_om90_kind_ubi
+    tags: [ "staging", "e2e_test_suite", "legacy_static" ]
+    run_on:
+      - ubuntu2404-large
+    <<: *base_om9_dependency
+    tasks:
+      - name: e2e_legacy_static_appdb_task_group
       # e2e_operator_upgrade_only_task_group omitted for the same reason as in
       # e2e_om90_kind_ubi above.
 
@@ -2246,6 +2316,28 @@ buildvariants:
     tasks:
       - name: e2e_smoke_ibm_task_group
 
+  # IBM Z pins its own MongoDB version. The context selects legacy static.
+  - name: e2e_legacy_static_smoke_ibm_z
+    display_name: e2e_legacy_static_smoke_ibm_z
+    tags: [ "staging", "e2e_smoke_test_suite", "legacy_static", "hardware_limited" ]
+    run_on:
+      - rhel9-zseries-small
+      - rhel9-zseries-large
+    allowed_requesters: [ "patch", "commit" ]
+    depends_on:
+      - name: build_operator_ubi
+        variant: init_test_run
+      - name: build_init_database_image_ubi
+        variant: init_test_run
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
+      - name: build_test_image_ibm_z
+        variant: init_test_run_ibm_z
+      - name: publish_helm_chart
+        variant: init_test_run
+    tasks:
+      - name: e2e_legacy_static_replica_set_task_group
+
   - name: e2e_static_smoke_ibm_z_ubi9_slim
     display_name: e2e_static_smoke_ibm_z_ubi9_slim
     tags: [ "staging", "e2e_smoke_test_suite", "static", "hardware_limited" ]
@@ -2348,6 +2440,17 @@ buildvariants:
     tasks:
       - name: e2e_multi_cluster_kind_task_group
       - name: e2e_multi_cluster_kind_meko_upgrade_task_group
+
+  # Multi-cluster member routing on legacy static.
+  - name: e2e_legacy_static_multi_cluster_kind
+    batchtime: 60
+    display_name: e2e_legacy_static_multi_cluster_kind
+    tags: [ "staging", "cloudqa", "e2e_test_suite", "legacy_static" ]
+    run_on:
+      - ubuntu2404-large
+    <<: *base_om8_dependency
+    tasks:
+      - name: e2e_legacy_static_multi_cluster_replica_set_task_group
 
   - name: e2e_static_multi_cluster_kind_ubi9_slim
     batchtime: 60
