@@ -7,7 +7,7 @@ spec:
   shardCount: 2
   mongodsPerShardCount: 3
   mongosCount: 2
-  # Three config servers keep a voting majority when one member is unavailable.
+  # Two config servers lose voting majority when one member is unavailable. Three retain it.
   configServerCount: 3
   type: ShardedCluster
   opsManager:
