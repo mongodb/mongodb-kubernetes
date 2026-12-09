@@ -1017,6 +1017,11 @@ tasks:
     commands:
       - func: e2e_test
 
+  - name: e2e_om_static_ga_version_change
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
   - name: e2e_om_ops_manager_scale
     tags: [ "patch-run", "e2e_medium" ]
     commands:
