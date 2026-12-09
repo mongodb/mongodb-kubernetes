@@ -148,6 +148,10 @@ func findCurrentStep(processStatuses map[string]health.MmsDirectorStatus) *healt
 //     at least 15 sends to spend on that Step.
 //   - This hopefully prevents the Probe from flipping False to True too quickly.
 func isWaitStep(status *health.StepStatus) bool {
+	// mongod is down during WaitNodeReplacement, so the Pod must stay NotReady until it is replaced
+	if status.Step == health.StepWaitNodeReplacement {
+		return false
+	}
 	// Some logic behind 15 seconds: the health status file is dumped each 10 seconds, so we are sure that if the agent
 	// has been in the step for 10 seconds - this means it is waiting for the other hosts, and they are not available
 	fifteenSecondsAgo := time.Now().Add(time.Duration(-15) * time.Second)

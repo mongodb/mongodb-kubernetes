@@ -41,6 +41,10 @@ func TestDeadlockDetection(t *testing.T) {
 			conf:            testConfig("testdata/health-status-deadlocked-waiting-for-correct-automation-credentials.json"),
 			isReadyExpected: true,
 		},
+		"Not Ready when waiting for node replacement (mongod is down until the Pod is replaced)": {
+			conf:            testConfig("testdata/health-status-waiting-for-node-replacement.json"),
+			isReadyExpected: false,
+		},
 		"Ready and no deadlock detected": {
 			conf:            testConfig("testdata/health-status-no-deadlock.json"),
 			isReadyExpected: true,
