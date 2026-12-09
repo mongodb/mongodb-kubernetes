@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 import kubernetes.client
 from kubeobject import CustomObject
 
+
 class TestCreateOrUpdate(unittest.TestCase):
     def test_create_or_update_is_not_bound(self):
         api_client = MagicMock()
