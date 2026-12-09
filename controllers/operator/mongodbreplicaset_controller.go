@@ -1099,7 +1099,8 @@ func (r *ReplicaSetReconcilerHelper) updateOmDeploymentRs(ctx context.Context, c
 		prometheusCertHash: deploymentOptions.prometheusCertHash,
 	}
 
-	// A stale revision is harmless here: in the "automation config first" order it is the one already published.
+	// On a version change the AC is published before the StatefulSet, so this write can carry the old revision.
+	// The agent waits (ChangeVersionKube) until publishDesiredInfraRevision publishes the new one later in this reconcile.
 	var desiredInfraRevisions map[string]string
 	if architectures.IsRunningStaticGAArchitecture(rs.Annotations, reconciler.defaultArchitecture) {
 		revision, err := statefulset.GetUpdateRevision(ctx, rs.Namespace, rs.Name, nil, reconciler.client)
