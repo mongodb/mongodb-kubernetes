@@ -2,6 +2,7 @@ package operator
 
 import (
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -88,9 +89,7 @@ func restartTestCluster(overrides map[string]agents.ProcessState, without ...str
 	for _, name := range []string{"temple-0", "temple-1", "temple-2"} {
 		processStates[name] = restartTestProcessState(name, restartTestGoalVersion, time.Now())
 	}
-	for name, state := range overrides {
-		processStates[name] = state
-	}
+	maps.Copy(processStates, overrides)
 	for _, name := range without {
 		delete(processStates, name)
 	}
@@ -466,9 +465,7 @@ func restartTestStatefulSet(rs *mdbv1.MongoDB) appsv1.StatefulSet {
 // restartTestMemberPod returns the pod of member <index>, labelled so that it matches the StatefulSet selector.
 func restartTestMemberPod(sts *appsv1.StatefulSet, index int, revision string, ready bool) corev1.Pod {
 	pod := restartTestPod(fmt.Sprintf("%s-%d", sts.Name, index), revision, ready)
-	for name, value := range sts.Spec.Selector.MatchLabels {
-		pod.Labels[name] = value
-	}
+	maps.Copy(pod.Labels, sts.Spec.Selector.MatchLabels)
 
 	return pod
 }
