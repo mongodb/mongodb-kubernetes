@@ -58,6 +58,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/agentVersionManagement"
 	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	"github.com/mongodb/mongodb-kubernetes/pkg/dns"
+	"github.com/mongodb/mongodb-kubernetes/pkg/featuregate"
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
 	"github.com/mongodb/mongodb-kubernetes/pkg/images"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
@@ -82,11 +83,9 @@ import (
 // ReconcileMongoDbShardedCluster is the reconciler for the sharded cluster
 type ReconcileMongoDbShardedCluster struct {
 	*ReconcileCommonController
-	omConnectionFactory       om.ConnectionFactory
-	memberClustersProvider    *multicluster.Provider
-	imageUrls                 images.ImageUrls
-	forceEnterprise           bool
-	enableClusterMongoDBRoles bool
+	omConnectionFactory om.ConnectionFactory
+	imageUrls           images.ImageUrls
+	forceEnterprise     bool
 
 	initDatabaseNonStaticImageVersion string
 	databaseNonStaticImageVersion     string
@@ -108,14 +107,12 @@ type ReconcileMongoDbShardedCluster struct {
 	automaticRecoveryBackoffSeconds int
 }
 
-func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, mongodbProxyImage string, imagePullPolicy corev1.PullPolicy, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, memberClustersProvider *multicluster.Provider, omFunc om.ConnectionFactory, backupEnableDelay time.Duration, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbShardedCluster {
+func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise bool, clusterMongoDBRolesGate *featuregate.ClusterMongoDBRolesGate, clusterIdentity string, agentDebug bool, agentDebugImage string, mongodbProxyImage string, imagePullPolicy corev1.PullPolicy, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, propagateProxyEnv bool, automaticRecoveryEnabled bool, automaticRecoveryBackoffSeconds int, memberClustersProvider *multicluster.Provider, omFunc om.ConnectionFactory, backupEnableDelay time.Duration, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbShardedCluster {
 	return &ReconcileMongoDbShardedCluster{
-		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, omMetrics),
+		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, omMetrics, WithMemberClusters(memberClustersProvider, clusterIdentity), WithClusterMongoDBRolesGate(clusterMongoDBRolesGate)),
 		omConnectionFactory:       omFunc,
-		memberClustersProvider:    memberClustersProvider,
 		forceEnterprise:           forceEnterprise,
 		imageUrls:                 imageUrls,
-		enableClusterMongoDBRoles: enableClusterMongoDBRoles,
 
 		initDatabaseNonStaticImageVersion: initDatabaseNonStaticImageVersion,
 		databaseNonStaticImageVersion:     databaseNonStaticImageVersion,
@@ -622,12 +619,11 @@ func processClusterSpecList(
 }
 
 type ShardedClusterReconcileHelper struct {
-	commonController          *ReconcileCommonController
-	omConnectionFactory       om.ConnectionFactory
-	imageUrls                 images.ImageUrls
-	forceEnterprise           bool
-	enableClusterMongoDBRoles bool
-	automationAgentVersion    string
+	commonController       *ReconcileCommonController
+	omConnectionFactory    om.ConnectionFactory
+	imageUrls              images.ImageUrls
+	forceEnterprise        bool
+	automationAgentVersion string
 
 	initDatabaseNonStaticImageVersion string
 	databaseNonStaticImageVersion     string
@@ -685,7 +681,7 @@ func NewReadOnlyClusterReconcilerHelper(
 	// This helper only reads the deployment state, it never issues certificates, so the readiness
 	// stays not ready. It never renders a StatefulSet either, so it carries no proxy image and no
 	// pull policy.
-	return newShardedClusterReconcilerHelper(ctx, reconciler, nil, "", "", false, false, false, "", "", "",
+	return newShardedClusterReconcilerHelper(ctx, reconciler, nil, "", "", false, false, "", "", "",
 		architectures.NonStatic, "", false, false, 0, sc, globalMemberClustersMap, nil, log, true, backupEnableDelay, certs.CertManagerReadiness{})
 }
 
@@ -696,7 +692,6 @@ func NewShardedClusterReconcilerHelper(
 	initDatabaseNonStaticImageVersion,
 	databaseNonStaticImageVersion string,
 	forceEnterprise bool,
-	enableClusterMongoDBRoles bool,
 	agentDebug bool,
 	agentDebugImage string,
 	mongodbProxyImage string,
@@ -714,7 +709,7 @@ func NewShardedClusterReconcilerHelper(
 	certManagerReadiness certs.CertManagerReadiness,
 ) (*ShardedClusterReconcileHelper, error) {
 	return newShardedClusterReconcilerHelper(ctx, reconciler, imageUrls, initDatabaseNonStaticImageVersion,
-		databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, sc, globalMemberClustersMap, omConnectionFactory, log, false, backupEnableDelay, certManagerReadiness)
+		databaseNonStaticImageVersion, forceEnterprise, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, sc, globalMemberClustersMap, omConnectionFactory, log, false, backupEnableDelay, certManagerReadiness)
 }
 
 func newShardedClusterReconcilerHelper(
@@ -724,7 +719,6 @@ func newShardedClusterReconcilerHelper(
 	initDatabaseNonStaticImageVersion,
 	databaseNonStaticImageVersion string,
 	forceEnterprise bool,
-	enableClusterMongoDBRoles bool,
 	agentDebug bool,
 	agentDebugImage string,
 	mongodbProxyImage string,
@@ -750,11 +744,10 @@ func newShardedClusterReconcilerHelper(
 	globalMemberClustersMap = multicluster.InitializeGlobalMemberClusterMapForSingleCluster(globalMemberClustersMap, reconciler.client)
 
 	helper := &ShardedClusterReconcileHelper{
-		commonController:          reconciler,
-		omConnectionFactory:       omConnectionFactory,
-		imageUrls:                 imageUrls,
-		forceEnterprise:           forceEnterprise,
-		enableClusterMongoDBRoles: enableClusterMongoDBRoles,
+		commonController:    reconciler,
+		omConnectionFactory: omConnectionFactory,
+		imageUrls:           imageUrls,
+		forceEnterprise:     forceEnterprise,
 
 		initDatabaseNonStaticImageVersion: initDatabaseNonStaticImageVersion,
 		databaseNonStaticImageVersion:     databaseNonStaticImageVersion,
@@ -920,7 +913,7 @@ func (r *ReconcileMongoDbShardedCluster) Reconcile(ctx context.Context, request 
 	// warn if managedCertificate.client is set but not really required/used by the operator
 	sc.SetWarnings(certs.UnusedClientConfigured(sc))
 
-	reconcilerHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.enableClusterMongoDBRoles, r.agentDebug, r.agentDebugImage, r.mongodbProxyImage, r.imagePullPolicy, r.defaultArchitecture, r.defaultImageType, r.propagateProxyEnv, r.automaticRecoveryEnabled, r.automaticRecoveryBackoffSeconds, sc, r.memberClustersProvider.Entries(), r.omConnectionFactory, log, r.backupEnableDelay, r.certManagerReadiness)
+	reconcilerHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.agentDebug, r.agentDebugImage, r.mongodbProxyImage, r.imagePullPolicy, r.defaultArchitecture, r.defaultImageType, r.propagateProxyEnv, r.automaticRecoveryEnabled, r.automaticRecoveryBackoffSeconds, sc, r.memberClustersProvider.Entries(), r.omConnectionFactory, log, r.backupEnableDelay, r.certManagerReadiness)
 	if err != nil {
 		return r.updateStatus(ctx, sc, workflow.Failed(xerrors.Errorf("Failed to initialize sharded cluster reconciler: %w", err)), log)
 	}
@@ -939,7 +932,7 @@ func (r *ReconcileMongoDbShardedCluster) OnDelete(ctx context.Context, obj runti
 	// The deletion path reads the deployment state without writing it. A write
 	// would recreate the <name>-state ConfigMap. Kubernetes rejects that create
 	// in a terminating namespace and the finalizer would never complete.
-	reconcilerHelper, err := newShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.enableClusterMongoDBRoles, r.agentDebug, r.agentDebugImage, r.mongodbProxyImage, r.imagePullPolicy, r.defaultArchitecture, r.defaultImageType, r.propagateProxyEnv, r.automaticRecoveryEnabled, r.automaticRecoveryBackoffSeconds, sc, r.memberClustersProvider.Entries(), r.omConnectionFactory, log, true, r.backupEnableDelay, r.certManagerReadiness)
+	reconcilerHelper, err := newShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.agentDebug, r.agentDebugImage, r.mongodbProxyImage, r.imagePullPolicy, r.defaultArchitecture, r.defaultImageType, r.propagateProxyEnv, r.automaticRecoveryEnabled, r.automaticRecoveryBackoffSeconds, sc, r.memberClustersProvider.Entries(), r.omConnectionFactory, log, true, r.backupEnableDelay, r.certManagerReadiness)
 	if err != nil {
 		return err
 	}
@@ -1118,7 +1111,7 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 	}
 
 	// Set annotation and state for previously configured roles
-	_, roleStrings, err := r.commonController.getRoleAnnotation(ctx, r.sc.Spec.DbCommonSpec, r.enableClusterMongoDBRoles, kube.ObjectKeyFromApiObject(r.sc))
+	_, roleStrings, err := r.commonController.getRoleAnnotation(ctx, r.sc.Spec.DbCommonSpec, kube.ObjectKeyFromApiObject(r.sc))
 	if err != nil {
 		return r.updateStatus(ctx, sc, workflow.Failed(err), log)
 	}
@@ -1398,7 +1391,7 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 		}
 	}
 
-	if workflowStatus := r.commonController.ensureRoles(ctx, sc.Spec.DbCommonSpec, r.enableClusterMongoDBRoles, conn, kube.ObjectKeyFromApiObject(sc), r.deploymentState.LastConfiguredRoles, log); !workflowStatus.IsOK() {
+	if workflowStatus := r.commonController.ensureRoles(ctx, sc.Spec.DbCommonSpec, conn, kube.ObjectKeyFromApiObject(sc), r.deploymentState.LastConfiguredRoles, log); !workflowStatus.IsOK() {
 		return workflowStatus
 	}
 
@@ -2252,8 +2245,9 @@ func AddShardedClusterController(
 	imageUrls images.ImageUrls,
 	initDatabaseNonStaticImageVersion,
 	databaseNonStaticImageVersion string,
-	forceEnterprise,
-	enableClusterMongoDBRoles,
+	forceEnterprise bool,
+	clusterMongoDBRolesGate *featuregate.ClusterMongoDBRolesGate,
+	clusterIdentity string,
 	agentDebug bool,
 	agentDebugImage string,
 	mongodbProxyImage string,
@@ -2274,7 +2268,7 @@ func AddShardedClusterController(
 	// feature needs. It is checked once here, at startup, and the reconcile path fails with a clear
 	// message when it is false.
 	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
-	reconciler := newShardedClusterReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, memberClustersProvider, om.NewOpsManagerConnection, backupEnableDelay, omMetrics, certManagerReadiness)
+	reconciler := newShardedClusterReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, clusterMongoDBRolesGate, clusterIdentity, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, memberClustersProvider, om.NewOpsManagerConnection, backupEnableDelay, omMetrics, certManagerReadiness)
 	options := controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: maxConcurrentReconciles}
 	c, err := controller.New(util.MongoDbShardedClusterController, mgr, options)
 	if err != nil {
@@ -2324,13 +2318,8 @@ func AddShardedClusterController(
 		}
 	}
 
-	if enableClusterMongoDBRoles {
-		err = c.Watch(source.Kind[client.Object](mgr.GetCache(), &rolev1.ClusterMongoDBRole{},
-			&watch.ResourcesHandler{ResourceType: watch.ClusterMongoDBRole, ResourceWatcher: reconciler.resourceWatcher}))
-		if err != nil {
-			return err
-		}
-	}
+	reconciler.clusterMongoDBRolesWatch = watch.NewLazyWatch(c, &rolev1.ClusterMongoDBRole{},
+		&watch.ResourcesHandler{ResourceType: watch.ClusterMongoDBRole, ResourceWatcher: reconciler.resourceWatcher})
 
 	// Watch for MongoDBSearch resources that reference ShardedCluster MongoDB resources
 	// Only enqueue reconciliation requests for ShardedCluster resources, not ReplicaSet or Standalone

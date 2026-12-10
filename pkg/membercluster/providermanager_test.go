@@ -96,7 +96,7 @@ func (c *testCluster) GetConfig() *restclient.Config {
 }
 
 func newTestCluster(restConfig *restclient.Config) (cluster.Cluster, error) {
-	return &testCluster{MockedCluster: multicluster.New(nil), config: restConfig}, nil
+	return &testCluster{MockedCluster: multicluster.New(nil, nil), config: restConfig}, nil
 }
 
 type recordedHook struct {

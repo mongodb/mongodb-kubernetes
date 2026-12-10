@@ -177,6 +177,7 @@ func (e *ReconcileExternalAppDBReplicaSet) ensureAppDBStatefulSetOwnership(ctx c
 	// handover. A single-cluster reference always carries the internal AppDB's name, so it cannot
 	// leave one behind.
 	if appDB.isMultiCluster() {
+		// TODO(m1kola): check if here (and in other places/reconcilers) we can make one .Entries() call per reconcile to avoid different picture of the member clusters within a single reconcile (e.g. a member gets added or removed between calls).
 		for clusterName, memberClient := range memberClusterClients(e.memberClustersProvider.Entries()) {
 			if memberClient == nil {
 				continue

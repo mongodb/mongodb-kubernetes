@@ -153,8 +153,7 @@ func newMongoDBSearchReconciler(
 }
 
 // memberClusterClients derives per-cluster Kubernetes clients from a provider
-// snapshot, matching the shape of the startup-built client map the reconcilers
-// previously held.
+// snapshot.
 func memberClusterClients(memberClusterEntries map[string]multicluster.Entry) map[string]kubernetesClient.Client {
 	clientsMap := make(map[string]kubernetesClient.Client, len(memberClusterEntries))
 	for k, v := range memberClusterEntries {
