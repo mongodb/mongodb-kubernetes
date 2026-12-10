@@ -390,13 +390,13 @@ spec:
       kind: VoyageRouter
       name: voyagerouters.ai.mongodb.com
       version: v1
-    - description: OperatorConfig configures the behaviour of the MCK operator
+    - description: OperatorConfig configures the behaviour of the MCK operator 
         instance deployed in the same namespace.
       displayName: Operator Config
       kind: OperatorConfig
       name: operatorconfigs.operator.mongodb.com
       version: v1
-    - description: MemberCluster represents a member cluster in a multi-cluster
+    - description: MemberCluster represents a member cluster in a multi-cluster 
         MCK deployment.
       displayName: Member Cluster
       kind: MemberCluster
