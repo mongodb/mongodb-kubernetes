@@ -30,6 +30,8 @@
         // ghcr.io/devcontainers/features/aws-cli:1 (installs with unzip -q so
         // the build log isn't flooded with the CLI bundle's example files).
         "./features/aws-cli": {},
+        // mongosh for the connectivity e2e tests, as in the tests image.
+        "./features/mongosh": {},
         "ghcr.io/devcontainers-extra/features/jira-cli:1": {},
         "ghcr.io/devcontainers-extra/features/shellcheck:1": {},
         "ghcr.io/eitsupi/devcontainer-features/jq-likes:2": {

@@ -1,0 +1,13 @@
+{
+    "id": "mongosh",
+    "version": "1.0.0",
+    "name": "mongosh",
+    "description": "Installs mongosh from the tarballs the e2e tests image uses (docker/mongodb-kubernetes-tests/Dockerfile).",
+    "options": {
+        "version": {
+            "type": "string",
+            "default": "2.3.8",
+            "description": "mongosh version; keep it the mongosh_version of docker/mongodb-kubernetes-tests/Dockerfile."
+        }
+    }
+}

@@ -119,6 +119,10 @@ JUnit report to `logs/myreport.xml`, and the exit code is pytest's. The operator
 `wt-ctl create --skip-recreate <branch>` (with `--local-kind` for a worktree on your laptop): it resets the test
 namespace and restarts the operator, and `--skip-prepare-e2e` leaves the namespace alone.
 
+Tests that connect with a `mongodb+srv` URI fail in the container, such as `test_credentials_can_connect_to_db_with_srv`
+of `e2e_sharded_cluster_scram_sha_256_user_connectivity`: its DNS server, the `k8s-proxy` kube-forwarding-proxy,
+answers A records but not SRV records.
+
 ## Evergreen hosts
 
 Without `--local-kind`, `create` spawns an Evergreen host named after the branch directory, or reuses a live one of
