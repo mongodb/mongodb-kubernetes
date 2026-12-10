@@ -41,9 +41,7 @@
         "ghcr.io/mpriscella/features/kind:1": {},
         "ghcr.io/mpriscella/features/helm-chart-testing:1": {},
         // k9s — terminal UI for browsing kind/EVG-host clusters
-        "ghcr.io/dhoeric/features/k9s:1": {},
-        // Git pre-commit hooks
-        "ghcr.io/devcontainers-extra/features/pre-commit:2": {}
+        "ghcr.io/dhoeric/features/k9s:1": {}
     },
 
     // --- Lifecycle Commands ---
