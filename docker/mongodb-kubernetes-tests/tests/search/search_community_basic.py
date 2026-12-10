@@ -12,6 +12,7 @@ from tests.common.mongodb_tools_pod import mongodb_tools_pod
 from tests.common.search import movies_search_helper, search_resource_names
 from tests.common.search.connectivity import (
     mongot_data_pvc_names,
+    mongot_pod_uids,
     wait_for_mongot_pvcs_deleted,
     wait_for_mongot_statefulset_drained,
 )
@@ -137,6 +138,43 @@ def test_search_create_search_index(sample_movies_helper: SampleMoviesSearchHelp
 
 @mark.e2e_search_community_basic
 def test_search_assert_search_query(sample_movies_helper: SampleMoviesSearchHelper):
+    sample_movies_helper.assert_search_query(retry_timeout=60)
+
+
+@mark.e2e_search_community_basic
+def test_storage_increase_on_non_expandable_storage_class_fails(
+    namespace: str, mdbs: MongoDBSearch, sample_movies_helper: SampleMoviesSearchHelper
+):
+    apps = client.AppsV1Api()
+    core = client.CoreV1Api()
+    sts_name = search_resource_names.mongot_statefulset_name(mdbs.name)
+    (pvc_name,) = mongot_data_pvc_names(namespace, sts_name)
+    pvc = core.read_namespaced_persistent_volume_claim(pvc_name, namespace)
+    storage_class = client.StorageV1Api().read_storage_class(pvc.spec.storage_class_name)
+    assert not storage_class.allow_volume_expansion, f"{storage_class.metadata.name} allows volume expansion"
+    sts_uid = apps.read_namespaced_stateful_set(sts_name, namespace).metadata.uid
+    pods = mongot_pod_uids(namespace, sts_name)
+
+    mdbs.load()
+    mdbs["spec"]["clusters"][0]["persistence"] = {"single": {"storage": "20G"}}
+    mdbs.update()
+    mdbs.assert_reaches_phase(
+        Phase.Failed,
+        msg_regexp=(
+            rf".*StatefulSet {sts_name}: can't resize pvc: failed to resize PVC {namespace}/{pvc_name} to 20G "
+            r"\(the StorageClass must set allowVolumeExpansion: true"
+        ),
+        timeout=300,
+    )
+    resized = core.read_namespaced_persistent_volume_claim(pvc_name, namespace)
+    assert resized.spec.resources.requests["storage"] == pvc.spec.resources.requests["storage"]
+    assert apps.read_namespaced_stateful_set(sts_name, namespace).metadata.uid == sts_uid
+    assert mongot_pod_uids(namespace, sts_name) == pods
+
+    mdbs.load()
+    del mdbs["spec"]["clusters"][0]["persistence"]
+    mdbs.update()
+    mdbs.assert_reaches_phase(Phase.Running, timeout=300)
     sample_movies_helper.assert_search_query(retry_timeout=60)
 
 
