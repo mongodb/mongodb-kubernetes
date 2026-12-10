@@ -63,7 +63,9 @@ from kubetester import (
 )
 from kubetester.awss3client import AwsS3Client
 from kubetester.helm import helm_chart_path_and_version, helm_install_from_chart, helm_repo_add
-from kubetester.kubetester import KubernetesTester
+from kubetester.kubetester import (
+    KubernetesTester,
+)
 from kubetester.kubetester import fixture as _fixture
 from kubetester.kubetester import (
     kube_config_proxy_url,
