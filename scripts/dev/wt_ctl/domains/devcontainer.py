@@ -76,6 +76,17 @@ class DevcontainerDomain:
         """Write context.devc.env for ``.generated/.current_context``, without devenv."""
         self.bash("bash .devcontainer/scripts/on-create/01-switch-context.sh", log, devenv=False)
 
+    def register_k8s_proxy(self) -> bool:
+        """Send ``current.devc.kubeconfig`` to the container's k8s-proxy, as ``post-start.sh`` does on a start; False
+        when the container is not running. Best effort: its one-line result goes to stderr."""
+        cid = self.container_id()
+        if cid:
+            argv = ["docker", "exec", cid, "bash", "/workspace/.devcontainer/scripts/register-k8s-proxy.sh"]
+            res = self.runner.run(argv, check=False)
+            line = res.stdout.strip() or res.stderr.strip() or f"k8s-proxy registration exited with {res.rc}"
+            sys.stderr.write(f"[wt-ctl] {line.splitlines()[-1]}\n")
+        return bool(cid)
+
     def attach(self, args: list[str]) -> None:
         """A shell in the container (the tmux layout), or ``args`` run there. Does not return."""
         if args:

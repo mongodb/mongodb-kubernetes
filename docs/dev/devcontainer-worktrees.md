@@ -72,9 +72,9 @@ and `auth` act on the worktree of the current directory, `status` lists every wo
 - `wt-ctl attach` opens the tmux session of the container (k9s, the operator log, the test log and a shell) and needs a
   terminal. Everything after `attach --` runs in the container instead, without one and without a login shell: wrap a
   command that needs `KUBECONFIG` or the venv, as in `attach -- bash -lc 'kubectl get nodes'`.
-- `wt-ctl kubeconfig refresh` rewrites the container's copies of the host kubeconfig. Run it on the host, not in the
-  container, after a hand-run `make prepare-local-e2e` and after a kind cluster is recreated: until then the container
-  has the old servers.
+- `wt-ctl kubeconfig refresh` rewrites the container's copies of the host kubeconfig and, when the container runs, sends
+  the new copy to its `k8s-proxy`. Run it on the host, not in the container, after a hand-run `make prepare-local-e2e`
+  and after a kind cluster is recreated: until then the container has the old servers.
 - `wt-ctl kfp [status|register]` shows the state of the kube-forwarding-proxy daemon on a Mac and the contexts it holds,
   or registers this worktree's host kubeconfig with it (see "Host DNS on a Mac").
 - `wt-ctl auth status` shows the time left on the registry credentials of the worktree, and `wt-ctl auth refresh

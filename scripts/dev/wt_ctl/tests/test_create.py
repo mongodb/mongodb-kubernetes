@@ -5,6 +5,7 @@ import pytest
 from wt_ctl import cli, create
 from wt_ctl.create import DEFAULT_MULTI_CONTEXT, DEFAULT_SINGLE_CONTEXT, Create, resolve_topology
 from wt_ctl.errors import ExternalCommandFailed, WtCtlError
+from wt_ctl.runner import CmdResult
 
 
 def test_single_cluster_flag_with_a_multi_cluster_context_switches_to_the_default_single_context():
@@ -85,3 +86,45 @@ def test_create_runs_the_worktree_scripts_of_its_own_checkout(tmp_path, adopt):
     [(argv, kwargs)] = calls
     assert argv == expected
     assert kwargs["cwd"] == source and kwargs["env"]["PROJECT_DIR"] == str(source)
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_a_running_container_gets_the_new_kubeconfig_sent_to_its_k8s_proxy(tmp_path, monkeypatch, capsys, running):
+    """``devcontainer up`` skips ``post-start.sh``, which sends it, for a container that is already running."""
+    calls = []
+
+    class Devcontainer:
+        def is_running(self):
+            return running
+
+        def prepare_and_up(self, log):
+            calls.append("up")
+
+        def switch_context(self, log):
+            calls.append("switch")
+
+        def register_k8s_proxy(self):
+            calls.append("register")
+
+    c = Create.__new__(Create)
+    c.runner, c.wt, c.evg_name = None, tmp_path, ""
+    monkeypatch.setattr(create, "copy_to_container", lambda *args: None)
+    monkeypatch.setattr(create.sys, "platform", "darwin")
+    c.start_devcontainer(Devcontainer())
+    assert calls == (["up", "switch", "register"] if running else ["up"])
+
+    class Docker:
+        def run(self, argv, **kwargs):
+            calls.append(" ".join(argv[:2]))
+            if argv[1] == "exec":  # a failed registration is reported, not raised
+                return CmdResult(1, "", "Error response from daemon: container c1 is restarting")
+            return CmdResult(0, "c1" if running else "", "")
+
+    calls.clear()
+    capsys.readouterr()
+    monkeypatch.setattr(cli, "Runner", Docker)
+    monkeypatch.setattr(cli, "resolve_worktree", lambda runner: SimpleNamespace(worktree_root=tmp_path))
+    monkeypatch.setattr(cli, "refresh_worktree", lambda runner, wt: calls.append("refresh"))
+    assert cli.main(["--quiet", "kubeconfig", "refresh"]) == 0
+    assert calls == ["refresh", "docker compose"] + (["docker exec"] if running else [])
+    assert ("[wt-ctl] Error response from daemon: container c1 is restarting" in capsys.readouterr().err) == running

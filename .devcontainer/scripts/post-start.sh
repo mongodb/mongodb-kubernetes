@@ -46,18 +46,8 @@ if [[ -d /host-kanopy ]]; then
 fi
 
 # k8s-proxy does not keep its kubeconfig, so every restart of it drops the registration and breaks
-# *.svc.cluster.local. Send the file again on every container start. Best effort: the proxy may not be up yet.
-container_kubeconfig=/workspace/.generated/current.devc.kubeconfig
-if [[ -s "${container_kubeconfig}" ]]; then
-  curl --max-time 5 -fsS -X PATCH \
-    -H 'Content-Type: application/yaml' \
-    --data-binary @"${container_kubeconfig}" \
-    "http://k8s-proxy:80/kubeconfig" \
-    && echo "registered with in-container k8s-proxy on k8s-proxy:80" \
-    || echo "in-container k8s-proxy not reachable on k8s-proxy:80; skipping registration"
-else
-  echo "no .generated/current.devc.kubeconfig yet; skipping in-container k8s-proxy registration"
-fi
+# *.svc.cluster.local. Send the file again on every container start.
+bash /workspace/.devcontainer/scripts/register-k8s-proxy.sh
 
 # Register the worktree's host kubeconfig with the kube-forwarding-proxy daemon of a Mac host, so that host shells
 # resolve *.svc.cluster.local. The daemon forgets registrations when it restarts, so send it on every container

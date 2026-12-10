@@ -153,6 +153,7 @@ def main(argv: list[str]) -> int:
             return run_auth(runner, refs, args)
         elif args.cmd == "kubeconfig":
             refresh_worktree(runner, refs.worktree_root)
+            DevcontainerDomain(runner, refs.worktree_root).register_k8s_proxy()
         elif args.cmd == "network" and args.net_cmd == "allocate":
             return cmd_network_allocate(runner, refs, args)
         else:

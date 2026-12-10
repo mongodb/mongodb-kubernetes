@@ -100,9 +100,12 @@ the branch of exactly one remote, or the invoking checkout's `HEAD` for a new br
    Evergreen call.
 6. `kubeconfig`: the container's copies of the kubeconfig, and the host one registered with the kfp daemon on a Mac.
 7. `devcontainer`: `.devcontainer/scripts/initialize.sh` (compose override files, the main `.git` mount), then
-   `devcontainer build` and `up`, then the store as the container's `~/.docker/config.json`, then the `kind` network
+   `devcontainer build` and `up` (and the context switch of `post-start.sh`, which `up` skips for a container that was
+   already running), then the store as the container's `~/.docker/config.json`, then the `kind` network
    join on Linux, or, for a worktree on an Evergreen host, a restart of an `evg-host-proxy` sidecar that still tunnels to
-   another host, then the check that the sidecar reaches the Evergreen host.
+   another host, then the check that the sidecar reaches the Evergreen host. Last, for a container that was already
+   running, `register-k8s-proxy.sh` sends the new `current.devc.kubeconfig` to its `k8s-proxy`, as `post-start.sh` does
+   on a start.
 8. `prepare-local-e2e`: in the container, stop the operator, wait for the apiserver, `make prepare-local-e2e`, then
    refresh the kubeconfigs (an Evergreen worktree's `multicluster.devc.kubeconfig` gets its proxy-url). Left out with
    `--skip-prepare-e2e`.

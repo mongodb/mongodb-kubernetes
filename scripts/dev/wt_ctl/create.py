@@ -241,7 +241,8 @@ class Create:
         refresh_worktree(self.runner, self.wt)
 
     def start_devcontainer(self, devc: DevcontainerDomain) -> None:
-        # `up` skips postStartCommand, and its context switch, for a container that is already running.
+        # `up` skips postStartCommand, its context switch and its k8s-proxy registration, for a container that is
+        # already running. The kubeconfig step before this one has written the kubeconfig of the current clusters.
         was_running = devc.is_running()
         devc.prepare_and_up(self.log("devcontainer"))
         if was_running:
@@ -253,6 +254,8 @@ class Create:
             evg.check_tunnel(devc)
         elif sys.platform.startswith("linux"):
             KindDomain(self.runner).join_network(self.wt, devc.project)
+        if was_running:  # after the network join and the tunnel, through which k8s-proxy reaches the new servers
+            devc.register_k8s_proxy()
 
     def prepare_e2e(self, devc: DevcontainerDomain) -> None:
         # The reset deletes what a running operator watches, so stop it first, and wait for the apiserver:
