@@ -24,8 +24,12 @@ def delete(runner: Runner, refs: WorktreeRefs, args: argparse.Namespace) -> None
     if not any(targets.values()):
         raise WtCtlError("nothing to delete: pass --all, or some of --om --devcontainer --evg --clusters --worktree")
     wt = worktree_path_for(runner, refs, args.branch)
+    # The worktree goes last, so a delete that is run again after it finished finds no directory.
+    if not wt.is_dir():
+        sys.stderr.write(f"[wt-ctl] {wt} does not exist: already deleted, or {args.branch} has no worktree\n")
+        return
     pin = read_pin(wt)
-    if not wt.is_dir() or pin is None:
+    if pin is None:
         raise WtCtlError(f"{wt} is not a worktree created by wt-ctl")
     if wt == refs.worktree_root:
         raise WtCtlError("run delete from another checkout than the one it deletes")
