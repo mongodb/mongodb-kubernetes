@@ -150,8 +150,8 @@ it is.
 A spawned host lives 24 hours, which is Evergreen's default. `--host-hours N` (minimum 24) extends a host that `create`
 spawns to about N hours and says so on spawn (`host <name> expires in about N hours`); a host that already exists keeps its
 expiry. Hosts bill while they run, so ask for no more than you need. `wt-ctl status` shows the state of each worktree's
-host: `running`, `GONE` for a host that is terminated, decommissioned, quarantined or failed, or no longer in `evergreen host list --mine`, or `unknown` when
-the list cannot be read (no login, no VPN).
+host: `running`, `GONE` for a host that is terminated, decommissioned, quarantined or failed, or no longer in `evergreen host list --mine`
+at the worktree's address, or `unknown` when the list cannot be read (no login, no VPN).
 
 The clusters are reached through ssh. The `evg-host-proxy` sidecar of the worktree's compose project opens a tunnel to
 the host with your ssh agent, because the container has no `~/.ssh`, and `gost-proxy` turns it into an HTTP proxy.
@@ -174,7 +174,8 @@ not answer and there is no `~/.wt-ctl-host`), or the terminate fails, it fails a
 The deletes of one machine take the host's lock in `~/.cache/wt-ctl` in turn, so only the last of them terminates the host. When the last
 worktrees of a host are deleted at the same time from different machines, both may call terminate, and a failed terminate counts as done
 only when Evergreen reports the host `terminated`; the delete then says another worktree's delete ended it. A host you spawned yourself is
-left running, with a message. A live host that does not answer fails the delete, which keeps the local worktree: run it
+left running, with a message. Only the host at the worktree's address counts: when it is gone, a live host of the same
+name (such as one that another worktree's `create` spawned to replace it) is left alone, and `delete` prints its id. A live host that does not answer fails the delete, which keeps the local worktree: run it
 again, or end the host with the `evergreen host terminate` command it prints. `auth refresh` puts the worktree's registry
 credentials on the host too, because the nodes there mount `~/.docker/config.json`, and `auth status` shows its time left. `evg_host.sh configure` copies your own
 `~/.docker/config.json` to the host only for a checkout without a prefix: the nodes of the worktrees that share a host

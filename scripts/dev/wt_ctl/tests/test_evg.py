@@ -8,7 +8,9 @@ from wt_ctl.domains.evg import (
     SPAWN_LOCK,
     EvgDomain,
     address_pin,
+    host_at,
     host_lock,
+    host_state,
     known_hosts,
     parse_hosts,
     pick_host,
@@ -26,6 +28,10 @@ HOSTS = [
 
 def test_a_running_host_is_picked_over_a_terminated_one_of_the_same_name():
     assert pick_host(HOSTS, "it-d")["id"] == "i-0bbb"
+    # A pinned address that no live host has means the worktree's host is gone, whatever else has the name.
+    assert pick_host(HOSTS, "it-d", "old.example.com")["id"] == "i-0bbb"
+    assert host_state(host_at(HOSTS, "it-d", "old.example.com")) == "GONE"
+    assert host_state(host_at(HOSTS, "it-d", "")) == "running"
 
 
 def test_a_host_that_only_exists_terminated_is_not_picked():
@@ -129,7 +135,9 @@ class SshFails:
         raise ExternalCommandFailed(argv, 255, "ssh: connect to host new.example.com port 22: Connection refused")
 
 
-def test_a_host_that_the_leave_cannot_reach_stops_the_delete_and_a_gone_host_does_not(pinned_worktree, monkeypatch):
+def test_a_host_that_the_leave_cannot_reach_stops_the_delete_and_a_gone_host_does_not(
+    pinned_worktree, monkeypatch, capsys
+):
     domain = EvgDomain(SshFails())
     monkeypatch.setattr(domain, "hosts", lambda: [HOSTS[1]])
     with pytest.raises(WtCtlError, match="run delete again.*terminate --host i-0bbb"):
@@ -141,6 +149,12 @@ def test_a_host_that_the_leave_cannot_reach_stops_the_delete_and_a_gone_host_doe
 
     monkeypatch.setattr(domain, "hosts", lambda: [])
     domain.leave(pinned_worktree)
+
+    # The pinned host is gone and another create's replacement has the name: no ssh to it, and it is named.
+    address_pin(pinned_worktree).write_text("old.example.com")
+    monkeypatch.setattr(domain, "hosts", lambda: HOSTS)
+    domain.leave(pinned_worktree)
+    assert "terminate --host i-0bbb" in capsys.readouterr().err
 
 
 def test_a_create_makes_its_directory_and_a_leave_counts_and_terminates_under_the_lock_of_the_host(

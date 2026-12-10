@@ -85,11 +85,16 @@ def pick_host(hosts: list[dict], name: str, address: str = "") -> Optional[dict]
     return live[0] if live else None
 
 
-def host_state(hosts: Optional[list[dict]], name: str, address: str = "") -> str:
-    """The host's status, ``GONE`` when no live host has the name, ``unknown`` when the list could not be read."""
-    if hosts is None:
-        return "unknown"
+def host_at(hosts: list[dict], name: str, address: str) -> Optional[dict]:
+    """The live host ``name`` at ``address``, the worktree's pinned address, if there is one. Another live host of the
+    name can be a replacement that a create of another worktree spawned after this worktree's host ended. A worktree
+    without a pin, made by an older wt-ctl, has the host that ``pick_host`` picks."""
     host = pick_host(hosts, name, address)
+    return host if not address or (host and host.get("host_name") == address) else None
+
+
+def host_state(host: Optional[dict]) -> str:
+    """The status of a host that was looked up, ``GONE`` when none was found."""
     return "GONE" if host is None else host.get("status") or "unknown"
 
 
@@ -225,8 +230,8 @@ class EvgDomain:
     def hosts(self, retry: bool = True) -> list[dict]:
         return parse_hosts((self.read if retry else self.evergreen)("host", "list", "--mine", "--json"))
 
-    def find(self, name: str, address: str = "") -> Optional[dict]:
-        return pick_host(self.hosts(), name, address)
+    def find(self, name: str) -> Optional[dict]:
+        return pick_host(self.hosts(), name)
 
     def terminate(self, host_id: str) -> None:
         """Terminate the host, with the time a terminate needs and one more try: a call that timed out may still
@@ -319,7 +324,7 @@ class EvgDomain:
 
         def running(hosts: list[dict]) -> Optional[dict]:
             nonlocal status
-            status = host_state(hosts, name, pinned)
+            status = host_state(pick_host(hosts, name, pinned))
             return running_host(hosts, name, pinned)
 
         try:
@@ -330,8 +335,7 @@ class EvgDomain:
         address_pin(wt).write_text(address)
         self.authorize(wt, address, "true")
         with flock(host_lock(name)):
-            live = self.find(name, address)
-            if live is None or live.get("host_name") != address:
+            if host_at(self.hosts(), name, address) is None:
                 raise host_ended(name, "Evergreen no longer lists it as live")
             try:
                 self.runner.run(ssh_argv(wt, address, f"mkdir -p {HOST_DIR.format(n=read_pin(wt).index)}"), timeout=60)
@@ -439,11 +443,18 @@ class EvgDomain:
         if not name:
             return
         hosts, address = self.hosts(), pinned_address(wt)
-        host = pick_host(hosts, name, address)
+        host = host_at(hosts, name, address)
         if host is None:
-            sys.stderr.write(f"[wt-ctl] no live Evergreen host named {name}: nothing to remove there\n")
+            other = pick_host(hosts, name)
+            if other is None:
+                sys.stderr.write(f"[wt-ctl] no live Evergreen host named {name}: nothing to remove there\n")
+            else:
+                sys.stderr.write(
+                    f"[wt-ctl] host {name} at {address} is gone; the live host {other['id']} of that name is another "
+                    f"one and is left alone (if it is yours: evergreen host terminate --host {other['id']})\n"
+                )
             return
-        if running_host(hosts, name, address) is None:
+        if host.get("status") != "running" or not host.get("host_name"):
             raise WtCtlError(
                 f"host {name} is {host.get('status') or 'not running'}, not running yet: wait until `evergreen host "
                 "list --mine` shows it running, then run delete again"

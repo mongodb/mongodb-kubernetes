@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .domains import kfp
 from .domains.devcontainer import DevcontainerDomain
-from .domains.evg import EvgDomain, host_state, pinned_address, pinned_host_name
+from .domains.evg import EvgDomain, host_at, host_state, pinned_address, pinned_host_name
 from .domains.kind import KindDomain
 from .domains.network import read_pin, worktree_prefix
 from .domains.registry_auth import describe, read_auths, store_path
@@ -38,7 +38,9 @@ def status(runner: Runner, refs: WorktreeRefs) -> None:
         devc = "up" if DevcontainerDomain(runner, entry.path).is_running() else "down"
         registry = describe(read_auths(store_path(entry.path)))[1]
         host = pinned_host_name(entry.path)
-        state = host_state(hosts, host, pinned_address(entry.path)) if host else ""
+        state = ""
+        if host:
+            state = "unknown" if hosts is None else host_state(host_at(hosts, host, pinned_address(entry.path)))
         gone = gone or state == "GONE"
         health = "" if host else f"  health: {KindDomain(runner).unhealthy(entry.path, prefix) or 'ok'}"
         print(
