@@ -34,7 +34,7 @@ export OPS_MANAGER_ORG_ID="<SET ORG ID>"
 # ======================================================================
 
 # Minimum required MongoDB version for Search is 8.3
-export MDB_VERSION="8.3.13-ent"
+export MDB_VERSION="8.3.16-ent"
 
 # ======================================================================
 # USER CREDENTIALS (change these in production!)
