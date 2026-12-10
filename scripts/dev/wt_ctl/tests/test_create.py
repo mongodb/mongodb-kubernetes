@@ -1,6 +1,6 @@
 import pytest
-from wt_ctl.create import DEFAULT_MULTI_CONTEXT, DEFAULT_SINGLE_CONTEXT, resolve_topology
-from wt_ctl.errors import WtCtlError
+from wt_ctl.create import DEFAULT_MULTI_CONTEXT, DEFAULT_SINGLE_CONTEXT, Create, resolve_topology
+from wt_ctl.errors import ExternalCommandFailed, WtCtlError
 
 
 def test_single_cluster_flag_with_a_multi_cluster_context_switches_to_the_default_single_context():
@@ -24,3 +24,14 @@ def test_a_worktree_without_any_choice_is_multi_cluster():
 def test_flag_and_context_of_the_other_topology_are_refused():
     with pytest.raises(WtCtlError, match="--single-cluster"):
         resolve_topology(explicit=False, context="e2e_multi_cluster_kind", context_is_multi=True, recorded=None)
+
+
+def test_an_operator_that_does_not_start_fails_the_create(tmp_path):
+    class Devcontainer:
+        def bash(self, script, log):
+            raise ExternalCommandFailed(["bash", "-c", script], 1, "panic: no kubeconfig")
+
+    create = Create.__new__(Create)
+    create.wt = tmp_path
+    with pytest.raises(WtCtlError, match="the operator did not start: .* has why"):
+        create.start_operator(Devcontainer())

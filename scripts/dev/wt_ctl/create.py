@@ -31,7 +31,7 @@ from .domains.network import (
 )
 from .domains.registry_auth import copy_to_container, ensure_store, push_to_host, store_path
 from .envfile import inside_container, read_env_file
-from .errors import WtCtlError
+from .errors import ExternalCommandFailed, WtCtlError
 from .paths import WorktreeRefs, devc_dir, logs_dir, shared_state_dir, worktree_path_for
 from .preflight import preflight, target_commit
 from .runner import Runner
@@ -264,10 +264,13 @@ class Create:
         refresh_worktree(self.runner, self.wt)
 
     def start_operator(self, devc: DevcontainerDomain) -> None:
-        devc.bash(
-            "scripts/dev/op_run.sh --detach || echo '[op_run] the operator did not start: run op_run.sh in the container'",
-            self.log("op_run"),
-        )
+        try:
+            devc.bash("scripts/dev/op_run.sh --detach", self.log("op_run"))
+        except ExternalCommandFailed as exc:
+            raise WtCtlError(
+                f"the operator did not start: {self.log('op_run')} has why. Fix it, then run `wt-ctl attach -- "
+                "/workspace/scripts/dev/op_run.sh --detach`, or this create again with --skip-recreate"
+            ) from exc
 
 
 def refresh_worktree(runner: Runner, wt: Path) -> None:
