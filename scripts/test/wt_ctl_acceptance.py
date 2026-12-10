@@ -75,7 +75,7 @@ def check_worktree(s):
     remember(s)
     row = 128 + int(s.prefix[4:-1])
     pools = re.findall(rf'="172\.18\.{row}\.\d+-172\.18\.{row}\.\d+"', it.worktree_context(s.path))
-    assert len(pools) == 6, f"{s.id}: {len(pools)} pools in row {row}, not 6"
+    assert len(pools) == it.POOLS, f"{s.id}: {len(pools)} pools in row {row}, not {it.POOLS}"
     assert len(s.nodes()) == (5 if s.context.startswith("e2e_multi") else 1), f"{s.id}: {sorted(s.nodes())}"
     want = f"node/{s.prefix}{s.kubectl('config', 'current-context').removeprefix('kind-')}-control-plane"
     assert it.in_container(s.path, "kubectl get nodes -o name") == want, f"{s.id}: the container does not reach {want}"
