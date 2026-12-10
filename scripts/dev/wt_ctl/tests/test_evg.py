@@ -4,8 +4,17 @@ import time
 from pathlib import Path
 
 import pytest
-from wt_ctl.domains.evg import EvgDomain, host_lock, parse_hosts, pick_host
+from wt_ctl.domains.evg import (
+    SPAWN_LOCK,
+    EvgDomain,
+    address_pin,
+    host_lock,
+    parse_hosts,
+    pick_host,
+    spawn_lock,
+)
 from wt_ctl.errors import ExternalCommandFailed, WtCtlError
+from wt_ctl.paths import user_state_dir
 from wt_ctl.runner import CmdResult
 
 HOSTS = [
@@ -55,8 +64,46 @@ def test_a_failed_terminate_is_fine_only_when_evergreen_reports_the_host_termina
             domain.end_host("it-d", "i-0bbb")
 
 
+def test_a_spawn_holds_the_lock_of_its_name_until_evergreen_lists_the_host_by_it_but_not_the_shared_lock(
+    held, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    monkeypatch.setenv("MCK_DEVC_EVG_KEY_NAME", "evg-host")
+    hosts, calls, names = [], [], None
+
+    class Evergreen:
+        def have(self, tool):
+            return True
+
+        def run(self, argv, **kwargs):
+            nonlocal names
+            verb = " ".join(argv[1:3])
+            calls.append((verb, held(spawn_lock("it-d")), held(user_state_dir() / SPAWN_LOCK)))
+            if verb == "host create":
+                hosts.append({"id": "i-0ddd", "name": "evg-ubuntu-1", "status": "starting"})
+            elif verb == "host modify":
+                # Evergreen renames in a job of its own: the list shows the name only on the third read.
+                names = iter(["evg-ubuntu-1", "evg-ubuntu-1"])
+            elif verb == "host list" and names is not None:
+                hosts[0]["name"] = next(names, "it-d")
+            return CmdResult(0, json.dumps(hosts), "")
+
+    domain = EvgDomain(Evergreen())
+    assert domain.spawn("it-d", "distro", "region", 24) == "i-0ddd"
+    first = len(calls)
+    assert domain.spawn("it-d", "distro", "region", 24) is None
+    verbs = [verb for verb, _, _ in calls]
+    assert verbs.count("host create") == 1 and verbs[first:] == ["host list"]
+    assert all(name_held for _, name_held, _ in calls)
+    # A spawn of another name takes only the shared lock, which the wait for the rename does not hold.
+    assert not any(shared for _, _, shared in calls[verbs.index("host modify") :])
+
+
 @pytest.mark.parametrize("spawned,fails", [("i-0bbb", False), (None, False), ("i-0bbb", True)])
-def test_a_host_that_does_not_run_is_terminated_by_id_only_when_this_create_spawned_it(monkeypatch, spawned, fails):
+def test_a_host_that_does_not_run_is_terminated_by_id_only_when_this_create_spawned_it(
+    tmp_path, monkeypatch, spawned, fails
+):
     domain, ended = EvgDomain(None), []
 
     def wait_for(what, find, timeout_s):
@@ -68,7 +115,7 @@ def test_a_host_that_does_not_run_is_terminated_by_id_only_when_this_create_spaw
     monkeypatch.setattr(domain, "wait_for", wait_for)
     monkeypatch.setattr(domain, "terminate", fail if fails else ended.append)
     with pytest.raises(WtCtlError) as error:
-        domain.prepare_host(None, "it-d", "distro", "region", 24)
+        domain.prepare_host(tmp_path, "it-d", "distro", "region", 24)
     assert ended == ([spawned] if spawned and not fails else [])
     assert "last known status of host it-d: starting" in str(error.value)
     assert (f"terminate --host {spawned}" in str(error.value)) == fails
@@ -81,11 +128,11 @@ class SshFails:
 
 def test_a_host_that_the_leave_cannot_reach_stops_the_delete_and_a_gone_host_does_not(pinned_worktree, monkeypatch):
     domain = EvgDomain(SshFails())
-    monkeypatch.setattr(domain, "find", lambda name: HOSTS[1])
+    monkeypatch.setattr(domain, "find", lambda name, address: HOSTS[1])
     with pytest.raises(WtCtlError, match="run delete again.*terminate --host i-0bbb"):
         domain.leave(pinned_worktree)
 
-    monkeypatch.setattr(domain, "find", lambda name: None)
+    monkeypatch.setattr(domain, "find", lambda name, address: None)
     domain.leave(pinned_worktree)
 
 
@@ -101,10 +148,13 @@ def test_a_create_makes_its_directory_and_a_leave_counts_and_terminates_under_th
             return CmdResult(0, "REMAINING=0\n", "")
 
     domain = EvgDomain(Host())
-    monkeypatch.setattr(domain, "hosts", lambda: HOSTS)
+    # A live host of the same name listed first: the worktree's pinned address picks its own.
+    twin = {"id": "i-0ccc", "name": "it-d", "status": "running", "host_name": "twin.example.com"}
+    monkeypatch.setattr(domain, "hosts", lambda: [twin, *HOSTS])
     monkeypatch.setattr(domain, "authorize", lambda wt, address, command: calls.append((command, held(lock))))
     monkeypatch.setattr(domain, "spawned_by_wtctl", lambda host_id: True)
     monkeypatch.setattr(domain, "terminate", lambda host_id: calls.append((f"terminate {host_id}", held(lock))))
+    address_pin(pinned_worktree).write_text("new.example.com")
 
     domain.prepare_host(pinned_worktree, "it-d", "distro", "region", 24)
     domain.leave(pinned_worktree)

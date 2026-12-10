@@ -140,9 +140,9 @@ Without `--local-kind`, `create` spawns an Evergreen host named after the branch
 that name (`--evg-host-name <name>` picks another; `--distro`, `--region` and `--host-hours` apply to a spawn). It then
 syncs the checkout to `/home/ubuntu/devc<N>/mongodb-kubernetes` on the host, recreates the worktree's clusters there with
 `evg_host.sh` and copies the kubeconfig back to `.generated/current.kubeconfig`. A second worktree joins the same host
-with the same `--evg-host-name`: each worktree has its own directory, and its clusters carry its `devc<N>-` prefix. The
-sync also copies `.generated/worktree-context` (the rest of `.generated/` stays out), so that the scripts on the host see
-the same prefix.
+with the same `--evg-host-name`: each worktree has its own directory, and its clusters carry its `devc<N>-` prefix.
+Parallel creates with the same name on one machine share one spawned host. The sync also copies
+`.generated/worktree-context` (the rest of `.generated/` stays out), so that the scripts on the host see the same prefix.
 A host that is not running with an address after 10 minutes stops `create` with the host's last status. A host that this
 `create` spawned is terminated then by its id, also when the host list cannot be read; a host that existed before is left as
 it is.

@@ -39,6 +39,7 @@ LEGACY_MARKER = "~/.wt-ctl-host"  # what an earlier wt-ctl wrote on the hosts it
 EVERGREEN_TIMEOUT_S = 30
 TERMINATE_TIMEOUT_S = 120  # a terminate has been seen to outlast the 30 s of the other calls
 POLL_S = 5
+RENAME_TIMEOUT_S = 300
 READ_ATTEMPTS = 3
 READ_RETRY_S = 10
 
@@ -74,25 +75,27 @@ def parse_hosts(stdout: str) -> list[dict]:
     return hosts
 
 
-def pick_host(hosts: list[dict], name: str) -> Optional[dict]:
-    """The host with display name ``name`` that is not terminated or failed, if there is one."""
-    for host in hosts:
-        if host.get("name") == name and (host.get("status") or "").lower() not in DEAD:
+def pick_host(hosts: list[dict], name: str, address: str = "") -> Optional[dict]:
+    """The host with display name ``name`` that is not terminated or failed, if there is one. Of several, the one at
+    ``address``, the worktree's pinned address: Evergreen does not keep names unique."""
+    live = [h for h in hosts if h.get("name") == name and (h.get("status") or "").lower() not in DEAD]
+    for host in live:
+        if address and host.get("host_name") == address:
             return host
-    return None
+    return live[0] if live else None
 
 
-def host_state(hosts: Optional[list[dict]], name: str) -> str:
+def host_state(hosts: Optional[list[dict]], name: str, address: str = "") -> str:
     """The host's status, ``GONE`` when no live host has the name, ``unknown`` when the list could not be read."""
     if hosts is None:
         return "unknown"
-    host = pick_host(hosts, name)
+    host = pick_host(hosts, name, address)
     return "GONE" if host is None else host.get("status") or "unknown"
 
 
-def running_host(hosts: list[dict], name: str) -> Optional[dict]:
+def running_host(hosts: list[dict], name: str, address: str = "") -> Optional[dict]:
     """The host ``name`` once it runs and has an address, else None."""
-    host = pick_host(hosts, name)
+    host = pick_host(hosts, name, address)
     return host if host and host.get("status") == "running" and host.get("host_name") else None
 
 
@@ -119,17 +122,35 @@ def pinned_host_name(wt: Path) -> str:
     return pin.read_text().strip() if pin.is_file() else ""
 
 
+def address_pin(wt: Path) -> Path:
+    return wt / ".generated" / ".current-evg-host-address"
+
+
+def pinned_address(wt: Path) -> str:
+    pin = address_pin(wt)
+    return pin.read_text().strip() if pin.is_file() else ""
+
+
 def host_address(wt: Path) -> str:
-    address = wt / ".generated" / ".current-evg-host-address"
-    if not address.is_file() or not address.read_text().strip():
-        raise WtCtlError(f"{address} not found: run `wt-ctl create <branch>` to look the Evergreen host up")
-    return address.read_text().strip()
+    address = pinned_address(wt)
+    if not address:
+        raise WtCtlError(f"{address_pin(wt)} not found: run `wt-ctl create <branch>` to look the Evergreen host up")
+    return address
+
+
+def name_lock(kind: str, name: str) -> Path:
+    return user_state_dir() / f"{kind}-{re.sub(r'[^A-Za-z0-9_.-]', '_', name)}.lock"
 
 
 def host_lock(name: str) -> Path:
     """Held by a create while it checks that the host is live and makes its directory there, and by a leave from
     removing its directory until the terminate, so that a leave never ends a host that a create is moving onto."""
-    return user_state_dir() / f"evg-host-{re.sub(r'[^A-Za-z0-9_.-]', '_', name)}.lock"
+    return name_lock("evg-host", name)
+
+
+def spawn_lock(name: str) -> Path:
+    """Held by a spawn of the name from its check that no live host has it until Evergreen lists the new host by it."""
+    return name_lock("spawn", name)
 
 
 def host_ended(name: str, why: str) -> WtCtlError:
@@ -200,8 +221,8 @@ class EvgDomain:
     def hosts(self, retry: bool = True) -> list[dict]:
         return parse_hosts((self.read if retry else self.evergreen)("host", "list", "--mine", "--json"))
 
-    def find(self, name: str) -> Optional[dict]:
-        return pick_host(self.hosts(), name)
+    def find(self, name: str, address: str = "") -> Optional[dict]:
+        return pick_host(self.hosts(), name, address)
 
     def terminate(self, host_id: str) -> None:
         """Terminate the host, with the time a terminate needs and one more try: a call that timed out may still
@@ -234,45 +255,59 @@ class EvgDomain:
         return "evg-host" if "evg-host" in names else names[0]
 
     def spawn(self, name: str, distro: str, region: str, hours: int) -> Optional[str]:
-        """Create a host, name it ``name`` and extend it to live ``hours`` hours. A new host has a placeholder id
-        until AWS gives it a real one, so under a lock (two creates would see each other's hosts as new) it is found
-        by what was not in the list before. A host that cannot be named or extended is terminated: nobody could
-        find it again. Returns the id of the new host, or None, and spawns nothing, when a live host of that name exists
-        once the lock is held: a create that held it before has spawned it."""
+        """Create a host, name it ``name`` and extend it to live ``hours`` hours. Returns the id of the new host, or
+        None, and spawns nothing, when a live host of that name exists once the lock of the name is held: a create
+        that held it before has spawned it. That lock is held until Evergreen lists the host under its name, which a
+        job of Evergreen's own does. A new host has a placeholder id until AWS gives it a real one, so under a lock
+        that all spawns share (two creates would see each other's hosts as new) it is found by what was not in the
+        list before. A host that cannot be named or extended is terminated: nobody could find it again."""
         key = self.key_name()
         new = None
-        with flock(user_state_dir() / SPAWN_LOCK):
-            hosts = self.hosts()
-            if pick_host(hosts, name) is not None:
-                return None
-            known = {h.get("id") for h in hosts}
-            try:
-                self.evergreen("host", "create", "--distro", distro, "--key", key, "--region", region)
-                new = self.wait_for(
-                    "the new host",
-                    lambda hs: next(
-                        (h for h in hs if h.get("id") not in known and re.fullmatch(r"i-[0-9a-f]+", h.get("id") or "")),
-                        None,
-                    ),
-                    240,
-                )
+
+        def renamed(hosts: list[dict]) -> Optional[dict]:
+            host = next((h for h in hosts if h.get("id") == new["id"]), None)
+            if host is not None and (host.get("status") or "").lower() in DEAD:
+                raise WtCtlError(f"the new host {new['id']} is {host.get('status')}")
+            return host if host is not None and host.get("name") == name else None
+
+        try:
+            with flock(spawn_lock(name)):
+                if self.find(name) is not None:
+                    return None
+                with flock(user_state_dir() / SPAWN_LOCK):
+                    known = {h.get("id") for h in self.hosts()}
+                    self.evergreen("host", "create", "--distro", distro, "--key", key, "--region", region)
+                    new = self.wait_for(
+                        "the new host",
+                        lambda hs: next(
+                            (
+                                h
+                                for h in hs
+                                if h.get("id") not in known and re.fullmatch(r"i-[0-9a-f]+", h.get("id") or "")
+                            ),
+                            None,
+                        ),
+                        240,
+                    )
                 self.evergreen("host", "modify", "--host", new["id"], "--name", name, "--tag", f"wt-ctl={name}")
-                if hours > DEFAULT_HOST_HOURS:
-                    self.evergreen("host", "modify", "--host", new["id"], "--extend", str(hours - DEFAULT_HOST_HOURS))
-                sys.stderr.write(f"[wt-ctl] host {name} expires in about {hours} hours\n")
-                return new["id"]
-            except (KeyboardInterrupt, WtCtlError):
-                if new is not None:
-                    try:
-                        self.terminate(new["id"])
-                    except WtCtlError:
-                        sys.stderr.write(f"[wt-ctl] could not terminate {new['id']}: evergreen host terminate --host\n")
-                raise
+                self.wait_for(f"Evergreen to list the new host as {name}", renamed, RENAME_TIMEOUT_S)
+            if hours > DEFAULT_HOST_HOURS:
+                self.evergreen("host", "modify", "--host", new["id"], "--extend", str(hours - DEFAULT_HOST_HOURS))
+            sys.stderr.write(f"[wt-ctl] host {name} expires in about {hours} hours\n")
+            return new["id"]
+        except (KeyboardInterrupt, WtCtlError):
+            if new is not None:
+                try:
+                    self.terminate(new["id"])
+                except WtCtlError:
+                    sys.stderr.write(f"[wt-ctl] could not terminate {new['id']}: evergreen host terminate --host\n")
+            raise
 
     def prepare_host(self, wt: Path, name: str, distro: str, region: str, hours: int) -> None:
         """Find or spawn the host, record its address for the worktree, check that its ssh path to it works and make
         the worktree's directory there."""
         spawned = None
+        pinned = pinned_address(wt)
         if self.find(name) is None:
             sys.stderr.write(f"[wt-ctl] no host named {name}: spawning one\n")
             spawned = self.spawn(name, distro, region, hours)
@@ -280,8 +315,8 @@ class EvgDomain:
 
         def running(hosts: list[dict]) -> Optional[dict]:
             nonlocal status
-            status = host_state(hosts, name)
-            return running_host(hosts, name)
+            status = host_state(hosts, name, pinned)
+            return running_host(hosts, name, pinned)
 
         try:
             host = self.wait_for(f"host {name} to run", running, 600)
@@ -290,10 +325,10 @@ class EvgDomain:
         address = host["host_name"]
         generated = wt / ".generated"
         (generated / "ssh").mkdir(parents=True, exist_ok=True)
-        (generated / ".current-evg-host-address").write_text(address)
+        address_pin(wt).write_text(address)
         self.authorize(wt, address, "true")
         with flock(host_lock(name)):
-            live = self.find(name)
+            live = self.find(name, address)
             if live is None or live.get("host_name") != address:
                 raise host_ended(name, "Evergreen no longer lists it as live")
             try:
@@ -388,7 +423,7 @@ class EvgDomain:
         name = pinned_host_name(wt)
         if not name:
             return
-        host = self.find(name)
+        host = self.find(name, pinned_address(wt))
         if host is None:
             sys.stderr.write(f"[wt-ctl] no live Evergreen host named {name}: nothing to remove there\n")
             return
