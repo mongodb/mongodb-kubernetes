@@ -44,10 +44,12 @@ READ_ATTEMPTS = 3
 READ_RETRY_S = 10
 
 HOST_DIR = "/home/ubuntu/devc{n}"  # a worktree's directory on its host; while one is left, the host stays
-# Run on the host through ssh. A worktree's clusters are its own, so deleting them needs no lock. LEAVE_SCRIPT prints
-# how many worktrees remain, and LEGACY=1 when the host has the old marker file, for when the tag cannot be read.
+# Run on the host through ssh. A worktree's clusters are its own, so deleting them needs no lock. kind locks
+# <kubeconfig>.lock, so the delete uses the worktree's own kubeconfig and parallel deletes on a host do not collide.
+# LEAVE_SCRIPT prints how many worktrees remain, and LEGACY=1 when the host has the old marker file, for when the tag
+# cannot be read.
 DELETE_CLUSTERS_SCRIPT = (
-    "kind={dir}/mongodb-kubernetes/bin/kind; "
+    "kind={dir}/mongodb-kubernetes/bin/kind; export KUBECONFIG={dir}/mongodb-kubernetes/.generated/current.kubeconfig; "
     "if [ -x $kind ]; then for c in $($kind get clusters | grep '^{prefix}'); do $kind delete cluster --name $c; done; fi"
 )
 LEAVE_SCRIPT = (

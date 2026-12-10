@@ -165,7 +165,7 @@ def test_a_create_makes_its_directory_and_a_leave_counts_and_terminates_under_th
     pinned_worktree, held, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
-    lock, calls = host_lock("it-d"), []
+    lock, calls, scripts = host_lock("it-d"), [], []
 
     class Host:
         def run(self, argv, **kwargs):
@@ -176,6 +176,7 @@ def test_a_create_makes_its_directory_and_a_leave_counts_and_terminates_under_th
                 calls.append((f"ssh-keyscan {argv[-1]}", held(lock)))
                 return CmdResult(0, f"{argv[-1]} ssh-ed25519 KEY\n", "")
             calls.append((argv[-1].split(";")[0], held(lock)))
+            scripts.append(argv[-1])
             return CmdResult(0, "REMAINING=0\n", "")
 
     domain = EvgDomain(Host())
@@ -199,6 +200,8 @@ def test_a_create_makes_its_directory_and_a_leave_counts_and_terminates_under_th
         ("rm -rf /home/ubuntu/devc3", True),
         ("terminate i-0bbb", True),
     ]
+    # kind deletes with the worktree's own kubeconfig: the lock of a shared one fails parallel deletes on the host.
+    assert "export KUBECONFIG=/home/ubuntu/devc3/mongodb-kubernetes/.generated/current.kubeconfig;" in scripts[-2]
 
     lists = iter([HOSTS, HOSTS, HOSTS[:1]])
     monkeypatch.setattr(domain, "hosts", lambda: next(lists))
