@@ -801,3 +801,92 @@ func TestOpsManagerMultiClusterUnreachableNoPanic(t *testing.T) {
 		memberClusterChecks.checkOMCAConfigMap(opsManager.GetOpsManagerCA())
 	}
 }
+
+func TestOpsManagerWarnsAboutUnregisteredMemberClusters(t *testing.T) {
+	const registered1, registered2, unregistered = "kind-e2e-cluster-1", "kind-e2e-cluster-2", "kind-e2e-cluster-unregistered"
+
+	ctx := context.Background()
+	omConnectionFactory := om.NewDefaultCachedOMConnectionFactory()
+	memberClusterMap := getFakeMultiClusterMapWithClusters([]string{registered1, registered2}, omConnectionFactory)
+
+	opsManager := DefaultOpsManagerBuilder().
+		SetOpsManagerTopology(omv1.ClusterTopologyMultiCluster).
+		SetOpsManagerClusterSpecList([]omv1.ClusterSpecOMItem{
+			{ClusterName: registered1, Members: 1, Backup: &omv1.MongoDBOpsManagerBackupClusterSpecItem{Members: 1}},
+			{ClusterName: registered2, Members: 1},
+		}).
+		SetAppDBTopology(mdbv1.ClusterTopologyMultiCluster).
+		SetAppDbMembers(0).
+		SetAppDBClusterSpecList(mdbv1.ClusterSpecList{{ClusterName: registered1, Members: 1}, {ClusterName: unregistered, Members: 1}}).
+		Build()
+
+	reconciler, kubeClient, _ := defaultTestOmReconciler(ctx, t, nil, "", "", opsManager, memberClusterMap, omConnectionFactory, architectures.NonStatic)
+
+	_, err := reconciler.Reconcile(ctx, requestFromObject(opsManager))
+	require.NoError(t, err)
+
+	stored := &omv1.MongoDBOpsManager{}
+	require.NoError(t, kubeClient.Get(ctx, kube.ObjectKeyFromApiObject(opsManager), stored))
+	require.Len(t, stored.Status.AppDbStatus.Warnings, 1)
+	assert.Contains(t, string(stored.Status.AppDbStatus.Warnings[0]), "spec.applicationDatabase.clusterSpecList")
+	assert.Contains(t, string(stored.Status.AppDbStatus.Warnings[0]), unregistered)
+}
+
+func TestUnregisteredMemberClustersWarningsByComponent(t *testing.T) {
+	registered := map[string]multicluster.Entry{"cluster-1": {}, "cluster-2": {}}
+
+	tests := []struct {
+		name             string
+		opsManager       *omv1.MongoDBOpsManager
+		wantOMWarning    string
+		wantAppDBWarning string
+	}{
+		{
+			name: "all clusters registered",
+			opsManager: DefaultOpsManagerBuilder().
+				SetOpsManagerTopology(omv1.ClusterTopologyMultiCluster).
+				SetOpsManagerClusterSpecList([]omv1.ClusterSpecOMItem{{ClusterName: "cluster-1", Members: 1}, {ClusterName: "cluster-2", Members: 1}}).
+				SetAppDBTopology(mdbv1.ClusterTopologyMultiCluster).
+				SetAppDBClusterSpecList(mdbv1.ClusterSpecList{{ClusterName: "cluster-1", Members: 1}, {ClusterName: "cluster-2", Members: 1}}).
+				Build(),
+		},
+		{
+			name: "Ops Manager clusterSpecList",
+			opsManager: DefaultOpsManagerBuilder().
+				SetOpsManagerTopology(omv1.ClusterTopologyMultiCluster).
+				SetOpsManagerClusterSpecList([]omv1.ClusterSpecOMItem{{ClusterName: "cluster-1", Members: 1}, {ClusterName: "cluster-unregistered", Members: 1}}).
+				Build(),
+			wantOMWarning: "spec.clusterSpecList contains clusters not registered with the operator: [cluster-unregistered]. Registered member clusters: [cluster-1 cluster-2]. Register the missing clusters with a MemberCluster resource or remove them from the clusterSpecList.",
+		},
+		{
+			name: "AppDB clusterSpecList",
+			opsManager: DefaultOpsManagerBuilder().
+				SetOpsManagerTopology(omv1.ClusterTopologyMultiCluster).
+				SetOpsManagerClusterSpecList([]omv1.ClusterSpecOMItem{{ClusterName: "cluster-1", Members: 1}, {ClusterName: "cluster-2", Members: 1}}).
+				SetAppDBTopology(mdbv1.ClusterTopologyMultiCluster).
+				SetAppDBClusterSpecList(mdbv1.ClusterSpecList{{ClusterName: "cluster-1", Members: 1}, {ClusterName: "cluster-unregistered", Members: 1}}).
+				Build(),
+			wantAppDBWarning: "spec.applicationDatabase.clusterSpecList contains clusters not registered with the operator: [cluster-unregistered]. Registered member clusters: [cluster-1 cluster-2]. Register the missing clusters with a MemberCluster resource or remove them from the clusterSpecList.",
+		},
+		{
+			name:       "single-cluster Ops Manager and AppDB",
+			opsManager: DefaultOpsManagerBuilder().Build(),
+		},
+		{
+			name: "external AppDB",
+			opsManager: DefaultOpsManagerBuilder().
+				SetAppDBTopology(mdbv1.ClusterTopologyMultiCluster).
+				SetAppDBClusterSpecList(mdbv1.ClusterSpecList{{ClusterName: "cluster-unregistered", Members: 1}}).
+				SetExternalAppDBRef(omv1.ExternalAppDBRef{Name: "external-appdb", Kind: omv1.ExternalAppDBRefKindMongoDB}).
+				Build(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			omWarning, appDBWarning := unregisteredMemberClustersWarnings(tc.opsManager, registered)
+			assert.Equal(t, tc.wantOMWarning, string(omWarning))
+			assert.Equal(t, tc.wantAppDBWarning, string(appDBWarning))
+		})
+	}
+}
