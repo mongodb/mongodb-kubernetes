@@ -86,10 +86,12 @@ def test_a_spawn_holds_the_lock_of_its_name_until_evergreen_lists_the_host_by_it
         def run(self, argv, **kwargs):
             nonlocal names
             verb = " ".join(argv[1:3])
+            if argv[2] == "modify":
+                verb += " " + argv[5]
             calls.append((verb, held(spawn_lock("it-d")), held(user_state_dir() / SPAWN_LOCK)))
             if verb == "host create":
                 hosts.append({"id": "i-0ddd", "name": "evg-ubuntu-1", "status": "starting"})
-            elif verb == "host modify":
+            elif verb == "host modify --name":
                 # Evergreen renames in a job of its own: the list shows the name only on the third read.
                 names = iter(["evg-ubuntu-1", "evg-ubuntu-1"])
             elif verb == "host list" and names is not None:
@@ -97,14 +99,16 @@ def test_a_spawn_holds_the_lock_of_its_name_until_evergreen_lists_the_host_by_it
             return CmdResult(0, json.dumps(hosts), "")
 
     domain = EvgDomain(Evergreen())
-    assert domain.spawn("it-d", "distro", "region", 24) == "i-0ddd"
+    assert domain.spawn("it-d", "distro", "region", 30) == "i-0ddd"
     first = len(calls)
-    assert domain.spawn("it-d", "distro", "region", 24) is None
+    assert domain.spawn("it-d", "distro", "region", 30) is None
     verbs = [verb for verb, _, _ in calls]
     assert verbs.count("host create") == 1 and verbs[first:] == ["host list"]
+    # Extended before it gets the name that other creates join it by.
+    assert [v for v in verbs if v.startswith("host modify")] == ["host modify --extend", "host modify --name"]
     assert all(name_held for _, name_held, _ in calls)
     # A spawn of another name takes only the shared lock, which the wait for the rename does not hold.
-    assert not any(shared for _, _, shared in calls[verbs.index("host modify") :])
+    assert not any(shared for _, _, shared in calls[verbs.index("host modify --extend") :])
 
 
 @pytest.mark.parametrize("spawned,fails", [("i-0bbb", False), (None, False), ("i-0bbb", True)])

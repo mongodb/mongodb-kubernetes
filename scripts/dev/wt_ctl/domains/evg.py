@@ -298,10 +298,12 @@ class EvgDomain:
                         ),
                         240,
                     )
+                # Extended before it has the name, which other creates find and join it by: a failure here then
+                # terminates a host that no other create uses.
+                if hours > DEFAULT_HOST_HOURS:
+                    self.evergreen("host", "modify", "--host", new["id"], "--extend", str(hours - DEFAULT_HOST_HOURS))
                 self.evergreen("host", "modify", "--host", new["id"], "--name", name, "--tag", f"wt-ctl={name}")
                 self.wait_for(f"Evergreen to list the new host as {name}", renamed, RENAME_TIMEOUT_S)
-            if hours > DEFAULT_HOST_HOURS:
-                self.evergreen("host", "modify", "--host", new["id"], "--extend", str(hours - DEFAULT_HOST_HOURS))
             sys.stderr.write(f"[wt-ctl] host {name} expires in about {hours} hours\n")
             return new["id"]
         except (KeyboardInterrupt, WtCtlError):
