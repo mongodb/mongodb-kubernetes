@@ -53,15 +53,15 @@ class DevcontainerDomain:
         init = ["bash", str(self.worktree / ".devcontainer" / "scripts" / "initialize.sh")]
         self.runner.stream(init, log_path=log, cwd=self.worktree)
         self.runner.stream(self._cli("build"), log_path=log, cwd=self.worktree, env=self.env)
-        before = self.container_id()
+        before = self.container_id(stopped=True)
         try:
             self.runner.stream(self._cli("up"), log_path=log, cwd=self.worktree, env=self.env)
         except (ExternalCommandFailed, KeyboardInterrupt):
             # The CLI runs onCreateCommand once per container and does not run it again for a container whose first run
             # failed, which would stay without its venv. Remove a container that this up created or replaced, so that
-            # the next create starts a new one. A container that was there before stays.
+            # the next create starts a new one. A container that was there before, also a stopped one, stays.
             try:
-                if self.container_id() not in ("", before):
+                if self.container_id(stopped=True) not in ("", before):
                     self.runner.run([*self._compose(), "rm", "-sf", "devcontainer"], cwd=self.worktree, env=self.env)
             except (WtCtlError, OSError) as exc:
                 sys.stderr.write(f"[wt-ctl] warning: could not remove the failed devcontainer: {exc}\n")
@@ -99,10 +99,13 @@ class DevcontainerDomain:
         if volumes:
             self.runner.run(["docker", "volume", "rm", *volumes])
 
-    def container_id(self, service: str = "devcontainer") -> str:
-        """The id of the running container of ``service``, empty when the worktree is down."""
+    def container_id(self, service: str = "devcontainer", stopped: bool = False) -> str:
+        """The id of the running container of ``service``, empty when the worktree is down. With ``stopped``, of a
+        stopped container too."""
         res = self.runner.run(
-            ["docker", "compose", "-p", self.project, "ps", "-q", service], check=False, cwd=self.worktree
+            ["docker", "compose", "-p", self.project, "ps", "-aq" if stopped else "-q", service],
+            check=False,
+            cwd=self.worktree,
         )
         return res.stdout.strip() if res.rc == 0 else ""
 
