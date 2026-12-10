@@ -1,4 +1,7 @@
+from types import SimpleNamespace
+
 import pytest
+from wt_ctl import cli
 from wt_ctl.create import DEFAULT_MULTI_CONTEXT, DEFAULT_SINGLE_CONTEXT, Create, resolve_topology
 from wt_ctl.errors import ExternalCommandFailed, WtCtlError
 
@@ -35,3 +38,16 @@ def test_an_operator_that_does_not_start_fails_the_create(tmp_path):
     create.wt = tmp_path
     with pytest.raises(WtCtlError, match="the operator did not start: .* has why"):
         create.start_operator(Devcontainer())
+
+
+def test_create_on_a_detached_head_needs_a_branch_name(tmp_path, git, monkeypatch, capsys):
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "c")
+    git("checkout", "-q", "--detach")
+    monkeypatch.chdir(tmp_path)
+    created = []
+    monkeypatch.setattr(cli, "Create", lambda runner, refs, args: SimpleNamespace(run=lambda: created.append(args)))
+
+    assert cli.main(["--quiet", "create"]) == 1
+    assert not created
+    assert "detached HEAD: pass a branch name" in capsys.readouterr().err

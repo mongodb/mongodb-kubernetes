@@ -135,6 +135,9 @@ def main(argv: list[str]) -> int:
         emit_banner(refs, quiet=args.quiet)
         if args.cmd == "create":
             args.branch = args.branch or refs.branch
+            # git names a detached HEAD "HEAD", which would be the worktree ../HEAD of every detached checkout.
+            if args.branch == "HEAD":
+                raise WtCtlError("detached HEAD: pass a branch name")
             Create(runner, refs, args).run()
         elif args.cmd == "delete":
             delete(runner, refs, args)
