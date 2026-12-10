@@ -430,7 +430,7 @@ func TestRender_ClusterMongoDBRole(t *testing.T) {
 	assert.Equal(t, "ClusterRole", role.GetKind())
 	assert.NotEmpty(t, role.GetAnnotations()["mongodb.com/rbac-version"], "%s missing mongodb.com/rbac-version annotation", roleName)
 	assert.ElementsMatch(t, []rbacRule{
-		{apiGroups: []string{"mongodb.com"}, resources: []string{"clustermongodbroles"}, verbs: []string{"*"}},
+		{apiGroups: []string{"mongodb.com"}, resources: []string{"clustermongodbroles"}, verbs: []string{"get", "list", "watch"}},
 	}, rulesOf(t, role), "%s rules", roleName)
 
 	binding := byName[bindingName]

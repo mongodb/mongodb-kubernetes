@@ -39,8 +39,11 @@ tests:
           value: clustermongodbroles
         documentIndex: 0
       - equal:
-          path: rules[0].verbs[0]
-          value: '*'
+          path: rules[0].verbs
+          value:
+            - get
+            - list
+            - watch
         documentIndex: 0
       - isNotEmpty:
           path: metadata.annotations["mongodb.com/rbac-version"]
