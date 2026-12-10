@@ -83,8 +83,6 @@ type resourceNames struct {
 	workloadOpsManagerSA string
 	workloadAppdbRole    string
 	workloadAppdbBinding string
-	// The search metrics forwarder ServiceAccount, Role and RoleBinding share this name.
-	workloadMetricsForwarder string
 }
 
 func expectedNames() resourceNames {
@@ -105,8 +103,6 @@ func expectedNames() resourceNames {
 		workloadOpsManagerSA: prefix + "ops-manager",
 		workloadAppdbRole:    prefix + "appdb",
 		workloadAppdbBinding: prefix + "appdb",
-
-		workloadMetricsForwarder: prefix + "metrics-forwarder",
 	}
 }
 
@@ -128,7 +124,7 @@ func resourceIDs(rs []*unstructured.Unstructured) []resourceID {
 }
 
 // workloadResources returns the fixed-name database-workload RBAC resources Render emits in
-// each of the given namespaces: four ServiceAccounts, two Roles and two RoleBindings.
+// each of the given namespaces: three ServiceAccounts, a Role and a RoleBinding.
 func workloadResources(n resourceNames, namespaces ...string) []resourceID {
 	var out []resourceID
 	for _, ns := range namespaces {
@@ -136,11 +132,8 @@ func workloadResources(n resourceNames, namespaces ...string) []resourceID {
 			resourceID{Kind: "ServiceAccount", Name: n.workloadAppdbSA, Namespace: ns},
 			resourceID{Kind: "ServiceAccount", Name: n.workloadDatabaseSA, Namespace: ns},
 			resourceID{Kind: "ServiceAccount", Name: n.workloadOpsManagerSA, Namespace: ns},
-			resourceID{Kind: "ServiceAccount", Name: n.workloadMetricsForwarder, Namespace: ns},
 			resourceID{Kind: "Role", Name: n.workloadAppdbRole, Namespace: ns},
-			resourceID{Kind: "Role", Name: n.workloadMetricsForwarder, Namespace: ns},
 			resourceID{Kind: "RoleBinding", Name: n.workloadAppdbBinding, Namespace: ns},
-			resourceID{Kind: "RoleBinding", Name: n.workloadMetricsForwarder, Namespace: ns},
 		)
 	}
 	return out
@@ -616,10 +609,9 @@ func TestHelmTemplateParity(t *testing.T) {
 		{
 			template: "templates/database-roles.yaml",
 			names: map[string]bool{
-				names.workloadAppdbSA:          true,
-				names.workloadDatabaseSA:       true,
-				names.workloadOpsManagerSA:     true,
-				names.workloadMetricsForwarder: true,
+				names.workloadAppdbSA:      true,
+				names.workloadDatabaseSA:   true,
+				names.workloadOpsManagerSA: true,
 			},
 		},
 		{
