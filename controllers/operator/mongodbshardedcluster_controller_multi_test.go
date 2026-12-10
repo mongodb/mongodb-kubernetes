@@ -1013,6 +1013,60 @@ func TestReconcileCreateMultiClusterShardedCluster(t *testing.T) {
 	}
 }
 
+func TestReconcileMultiClusterShardedClusterWarnsAboutUnregisteredMemberCluster(t *testing.T) {
+	memberClusters := test.NewMemberClusters(
+		test.MemberClusterDetails{ClusterName: "member-cluster-1", ShardMap: []int{1, 1}, NumberOfConfigServers: 1, NumberOfMongoses: 1},
+		test.MemberClusterDetails{ClusterName: "member-cluster-2", ShardMap: []int{1, 1}, NumberOfConfigServers: 1, NumberOfMongoses: 1},
+	)
+
+	tests := []struct {
+		name           string
+		registered     []string
+		shardOverrides []mdbv1.ShardOverride
+		wantWarning    string
+	}{
+		{
+			name:       "cluster missing from every component",
+			registered: []string{"member-cluster-1"},
+			wantWarning: "spec.shard.clusterSpecList contains clusters not registered with the operator: [member-cluster-2], " +
+				"spec.configSrv.clusterSpecList contains clusters not registered with the operator: [member-cluster-2], " +
+				"spec.mongos.clusterSpecList contains clusters not registered with the operator: [member-cluster-2]. " +
+				"Registered member clusters: [member-cluster-1]. Register the missing clusters with a MemberCluster resource or remove them from the clusterSpecList.",
+		},
+		{
+			name:       "cluster referenced only by a shard override",
+			registered: []string{"member-cluster-1", "member-cluster-2"},
+			shardOverrides: []mdbv1.ShardOverride{{
+				ShardNames:                          []string{"slaney-0"},
+				ShardedClusterComponentOverrideSpec: mdbv1.ShardedClusterComponentOverrideSpec{ClusterSpecList: []mdbv1.ClusterSpecItemOverride{{ClusterName: "member-cluster-3", Members: new(1)}}},
+			}},
+			wantWarning: "spec.shardOverrides[0].clusterSpecList contains clusters not registered with the operator: [member-cluster-3]. " +
+				"Registered member clusters: [member-cluster-1 member-cluster-2]. Register the missing clusters with a MemberCluster resource or remove them from the clusterSpecList.",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			sc := test.DefaultClusterBuilder().WithMultiClusterSetup(memberClusters).Build()
+			sc.Spec.ShardOverrides = tc.shardOverrides
+
+			omConnectionFactory := om.NewDefaultCachedOMConnectionFactory()
+			kubeClient := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().WithObjects(sc).WithObjects(mock.GetDefaultResources()...).Build())
+			memberClusterMap := getFakeMultiClusterMapWithConfiguredInterceptor(tc.registered, omConnectionFactory, true, true)
+
+			reconciler, _, err := newShardedClusterReconcilerForMultiCluster(ctx, false, sc, memberClusterMap, kubeClient, omConnectionFactory)
+			require.NoError(t, err)
+
+			_, err = reconciler.Reconcile(ctx, requestFromObject(sc))
+			require.NoError(t, err)
+
+			require.NoError(t, kubeClient.Get(ctx, mock.ObjectKeyFromApiObject(sc), sc))
+			assert.Equal(t, []status.Warning{status.Warning(tc.wantWarning)}, sc.Status.Warnings)
+		})
+	}
+}
+
 func TestMultiClusterShardedShardRemovalCleansUpOpsManagerAndClearsRecord(t *testing.T) {
 	memberClusters := test.NewMemberClusters(
 		test.MemberClusterDetails{
