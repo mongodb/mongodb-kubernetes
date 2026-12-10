@@ -170,8 +170,9 @@ spawned terminates the host. `create` records that in the host's `wt-ctl` tag, w
 the tag through Evergreen's GraphQL API (`evergreen host list` does not show tags). When the API does not answer, `delete` warns and goes by
 the file `~/.wt-ctl-host`, which an earlier wt-ctl wrote on the hosts it spawned, so those hosts are still recognised. If `delete` cannot tell whether the host is wt-ctl's (the API does
 not answer and there is no `~/.wt-ctl-host`), or the terminate fails, it fails and leaves the local worktree in place: run it again.
-When the last worktrees of a host are deleted at the same time, both may call terminate, and a failed terminate counts as done only when
-Evergreen reports the host `terminated`; the delete then says another worktree's delete ended it. A host you spawned yourself is
+The deletes of one machine take the host's lock in `~/.cache/wt-ctl` in turn, so only the last of them terminates the host. When the last
+worktrees of a host are deleted at the same time from different machines, both may call terminate, and a failed terminate counts as done
+only when Evergreen reports the host `terminated`; the delete then says another worktree's delete ended it. A host you spawned yourself is
 left running, with a message. A live host that does not answer fails the delete, which keeps the local worktree: run it
 again, or end the host with the `evergreen host terminate` command it prints. `auth refresh` puts the worktree's registry
 credentials on the host too, because the nodes there mount `~/.docker/config.json`, and `auth status` shows its time left. `evg_host.sh configure` copies your own
@@ -361,8 +362,9 @@ which a task host does not have. A run that was killed leaves worktrees and bran
 ## Outside the checkout
 
 A worktree keeps its state in its checkout and writes almost nothing to your home directory: a worktree on an Evergreen
-host appends the host's key to `~/.ssh/known_hosts`, and a `kubectl` you run by hand on the host writes its own
-discovery cache under `~/.kube/cache` (see "Inner loop"). Three more things reach beyond the checkout:
+host appends the host's key to `~/.ssh/known_hosts`, `wt-ctl` keeps the locks of the Evergreen hosts, which all your
+clones share, in `~/.cache/wt-ctl`, and a `kubectl` you run by hand on the host writes its own discovery cache under
+`~/.kube/cache` (see "Inner loop"). Three more things reach beyond the checkout:
 
 - Credentials are read, not written: `~/.docker/config.json` and `~/.aws` (through the `aws` CLI) for the ECR token of
   the worktree's store, `~/.evergreen.yml` and `~/.kanopy` for the Evergreen CLI, `~/.ssh` and the ssh agent socket for

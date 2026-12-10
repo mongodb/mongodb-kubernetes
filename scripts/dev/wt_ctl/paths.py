@@ -62,6 +62,13 @@ def shared_state_dir(main_repo_root: Path) -> Path:
     return state_dir(main_repo_root)
 
 
+def user_state_dir() -> Path:
+    """For what the user's clones share: their Evergreen hosts and this machine's kfp daemon."""
+    path = Path.home() / ".cache" / "wt-ctl"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def devc_dir(worktree_root: Path) -> Path:
     """Compose and the devcontainer CLI read ``.env`` from the directory of ``compose.yml``."""
     return worktree_root / ".devcontainer"

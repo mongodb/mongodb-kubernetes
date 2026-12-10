@@ -1,8 +1,10 @@
 import json
+from pathlib import Path
 
 import pytest
-from wt_ctl.domains.evg import EvgDomain, parse_hosts, pick_host
+from wt_ctl.domains.evg import EvgDomain, host_lock, parse_hosts, pick_host
 from wt_ctl.errors import ExternalCommandFailed, WtCtlError
+from wt_ctl.runner import CmdResult
 
 HOSTS = [
     {"id": "i-0aaa", "name": "it-d", "status": "terminated", "host_name": "old.example.com"},
@@ -64,7 +66,7 @@ def test_a_host_that_does_not_run_is_terminated_by_id_only_when_this_create_spaw
     monkeypatch.setattr(domain, "wait_for", wait_for)
     monkeypatch.setattr(domain, "terminate", fail if fails else ended.append)
     with pytest.raises(WtCtlError) as error:
-        domain.prepare_host(None, "it-d", "distro", "region", 24, None)
+        domain.prepare_host(None, "it-d", "distro", "region", 24)
     assert ended == ([spawned] if spawned and not fails else [])
     assert "last known status of host it-d: starting" in str(error.value)
     assert (f"terminate --host {spawned}" in str(error.value)) == fails
@@ -75,13 +77,45 @@ class SshFails:
         raise ExternalCommandFailed(argv, 255, "ssh: connect to host new.example.com port 22: Connection refused")
 
 
-def test_a_host_that_the_leave_cannot_reach_stops_the_delete_and_a_gone_host_does_not(tmp_path, monkeypatch):
-    (tmp_path / ".generated").mkdir()
-    (tmp_path / ".generated" / ".current-evg-host").write_text("it-d")
+def test_a_host_that_the_leave_cannot_reach_stops_the_delete_and_a_gone_host_does_not(pinned_worktree, monkeypatch):
     domain = EvgDomain(SshFails())
     monkeypatch.setattr(domain, "find", lambda name: HOSTS[1])
     with pytest.raises(WtCtlError, match="run delete again.*terminate --host i-0bbb"):
-        domain.leave(tmp_path, 3)
+        domain.leave(pinned_worktree)
 
     monkeypatch.setattr(domain, "find", lambda name: None)
-    domain.leave(tmp_path, 3)
+    domain.leave(pinned_worktree)
+
+
+def test_a_create_makes_its_directory_and_a_leave_counts_and_terminates_under_the_lock_of_the_host(
+    pinned_worktree, held, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    lock, calls = host_lock("it-d"), []
+
+    class Host:
+        def run(self, argv, **kwargs):
+            calls.append((argv[-1].split(";")[0], held(lock)))
+            return CmdResult(0, "REMAINING=0\n", "")
+
+    domain = EvgDomain(Host())
+    monkeypatch.setattr(domain, "hosts", lambda: HOSTS)
+    monkeypatch.setattr(domain, "authorize", lambda wt, address, command: calls.append((command, held(lock))))
+    monkeypatch.setattr(domain, "spawned_by_wtctl", lambda host_id: True)
+    monkeypatch.setattr(domain, "terminate", lambda host_id: calls.append((f"terminate {host_id}", held(lock))))
+
+    domain.prepare_host(pinned_worktree, "it-d", "distro", "region", 24)
+    domain.leave(pinned_worktree)
+
+    assert calls == [
+        ("true", False),
+        ("mkdir -p /home/ubuntu/devc3", True),
+        ("kind=/home/ubuntu/devc3/mongodb-kubernetes/bin/kind", False),
+        ("rm -rf /home/ubuntu/devc3", True),
+        ("terminate i-0bbb", True),
+    ]
+
+    lists = iter([HOSTS, HOSTS, HOSTS[:1]])
+    monkeypatch.setattr(domain, "hosts", lambda: next(lists))
+    with pytest.raises(WtCtlError, match="host it-d ended while this create moved onto it.*run create again"):
+        domain.prepare_host(pinned_worktree, "it-d", "distro", "region", 24)

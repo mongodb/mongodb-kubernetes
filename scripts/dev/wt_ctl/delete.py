@@ -55,7 +55,7 @@ def delete(runner: Runner, refs: WorktreeRefs, args: argparse.Namespace) -> None
             sys.stderr.write(f"[wt-ctl] warning: kfp contexts not unregistered: {exc.render()}\n")
         DevcontainerDomain(runner, wt).down()
     if step("evg"):
-        EvgDomain(runner).leave(wt, pin.index)
+        EvgDomain(runner).leave(wt)
     if step("clusters"):
         KindDomain(runner).delete_clusters(worktree_prefix(pin.index), wt / ".generated" / "current.kubeconfig")
     if step("worktree"):

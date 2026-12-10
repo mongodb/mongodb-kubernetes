@@ -24,9 +24,10 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from ..errors import ExternalCommandFailed, WtCtlError
+from ..paths import user_state_dir
 from ..runner import Runner
 from .devcontainer import DevcontainerDomain
-from .network import flock
+from .network import flock, read_pin, worktree_prefix
 
 DEFAULT_DISTRO = "ubuntu2204-latest-large"
 DEFAULT_REGION = "eu-west-1"
@@ -41,14 +42,18 @@ POLL_S = 5
 READ_ATTEMPTS = 3
 READ_RETRY_S = 10
 
-# Runs on the host through ssh: this worktree's clusters and directory go, and the output tells what remains.
-# LEGACY=1 says the host has the old marker file, for when the tag cannot be read.
+HOST_DIR = "/home/ubuntu/devc{n}"  # a worktree's directory on its host; while one is left, the host stays
+# Run on the host through ssh. A worktree's clusters are its own, so deleting them needs no lock. LEAVE_SCRIPT prints
+# how many worktrees remain, and LEGACY=1 when the host has the old marker file, for when the tag cannot be read.
+DELETE_CLUSTERS_SCRIPT = (
+    "kind={dir}/mongodb-kubernetes/bin/kind; "
+    "if [ -x $kind ]; then for c in $($kind get clusters | grep '^{prefix}'); do $kind delete cluster --name $c; done; fi"
+)
 LEAVE_SCRIPT = (
-    "kind=/home/ubuntu/devc{n}/mongodb-kubernetes/bin/kind; "
-    "if [ -x $kind ]; then for c in $($kind get clusters | grep '^devc{n}-'); do $kind delete cluster --name $c; done; fi; "
-    "rm -rf /home/ubuntu/devc{n}; echo REMAINING=$(ls -d /home/ubuntu/devc*/ 2>/dev/null | wc -l); "
+    "rm -rf {dir}; echo REMAINING=$(ls -d " + HOST_DIR.format(n="*") + "/ 2>/dev/null | wc -l); "
     "if [ -f " + LEGACY_MARKER + " ]; then echo LEGACY=1; fi"
 )
+SPAWN_LOCK = "evg-spawn.lock"
 # In place: the kind nodes mount the file. umask does not narrow a file that exists (evg_host.sh made it 664), so chmod.
 PUSH_SCRIPT = "umask 077; mkdir -p ~/.docker; cat > ~/.docker/config.json; chmod 600 ~/.docker/config.json"
 
@@ -119,6 +124,16 @@ def host_address(wt: Path) -> str:
     if not address.is_file() or not address.read_text().strip():
         raise WtCtlError(f"{address} not found: run `wt-ctl create <branch>` to look the Evergreen host up")
     return address.read_text().strip()
+
+
+def host_lock(name: str) -> Path:
+    """Held by a create while it checks that the host is live and makes its directory there, and by a leave from
+    removing its directory until the terminate, so that a leave never ends a host that a create is moving onto."""
+    return user_state_dir() / f"evg-host-{re.sub(r'[^A-Za-z0-9_.-]', '_', name)}.lock"
+
+
+def host_ended(name: str, why: str) -> WtCtlError:
+    return WtCtlError(f"host {name} ended while this create moved onto it ({why}): run create again")
 
 
 def host_env(wt: Path) -> dict[str, str]:
@@ -218,7 +233,7 @@ class EvgDomain:
             raise WtCtlError("no public key for the host: add one in Spruce, or set MCK_DEVC_EVG_KEY_NAME")
         return "evg-host" if "evg-host" in names else names[0]
 
-    def spawn(self, name: str, distro: str, region: str, hours: int, lock: Path) -> Optional[str]:
+    def spawn(self, name: str, distro: str, region: str, hours: int) -> Optional[str]:
         """Create a host, name it ``name`` and extend it to live ``hours`` hours. A new host has a placeholder id
         until AWS gives it a real one, so under a lock (two creates would see each other's hosts as new) it is found
         by what was not in the list before. A host that cannot be named or extended is terminated: nobody could
@@ -226,7 +241,7 @@ class EvgDomain:
         once the lock is held: a create that held it before has spawned it."""
         key = self.key_name()
         new = None
-        with flock(lock):
+        with flock(user_state_dir() / SPAWN_LOCK):
             hosts = self.hosts()
             if pick_host(hosts, name) is not None:
                 return None
@@ -254,12 +269,13 @@ class EvgDomain:
                         sys.stderr.write(f"[wt-ctl] could not terminate {new['id']}: evergreen host terminate --host\n")
                 raise
 
-    def prepare_host(self, wt: Path, name: str, distro: str, region: str, hours: int, lock: Path) -> None:
-        """Find or spawn the host, record its address for the worktree and check that its ssh path to it works."""
+    def prepare_host(self, wt: Path, name: str, distro: str, region: str, hours: int) -> None:
+        """Find or spawn the host, record its address for the worktree, check that its ssh path to it works and make
+        the worktree's directory there."""
         spawned = None
         if self.find(name) is None:
             sys.stderr.write(f"[wt-ctl] no host named {name}: spawning one\n")
-            spawned = self.spawn(name, distro, region, hours, lock)
+            spawned = self.spawn(name, distro, region, hours)
         status = "unknown"
 
         def running(hosts: list[dict]) -> Optional[dict]:
@@ -276,6 +292,14 @@ class EvgDomain:
         (generated / "ssh").mkdir(parents=True, exist_ok=True)
         (generated / ".current-evg-host-address").write_text(address)
         self.authorize(wt, address, "true")
+        with flock(host_lock(name)):
+            live = self.find(name)
+            if live is None or live.get("host_name") != address:
+                raise host_ended(name, "Evergreen no longer lists it as live")
+            try:
+                self.runner.run(ssh_argv(wt, address, f"mkdir -p {HOST_DIR.format(n=read_pin(wt).index)}"), timeout=60)
+            except ExternalCommandFailed as exc:
+                raise host_ended(name, exc.render()) from exc
 
     def stuck_host_error(self, name: str, spawned: Optional[str], status: str, error: WtCtlError) -> WtCtlError:
         """The error for a host that did not run in time: ``error`` with the host's last known ``status``. The host
@@ -368,7 +392,7 @@ class EvgDomain:
             )
             return True
 
-    def leave(self, wt: Path, index: int) -> None:
+    def leave(self, wt: Path) -> None:
         """Take a worktree off its host: its clusters and directory go. The last worktree of a host that ``create``
         spawned terminates it. Any other host keeps running. A live host that does not answer is an error, so that the
         worktree and its pin, the only record of the host, stay for another try."""
@@ -379,26 +403,36 @@ class EvgDomain:
         if host is None:
             sys.stderr.write(f"[wt-ctl] no live Evergreen host named {name}: nothing to remove there\n")
             return
+        index = read_pin(wt).index
+        host_dir = HOST_DIR.format(n=index)
+        self.on_host(wt, host, DELETE_CLUSTERS_SCRIPT.format(dir=host_dir, prefix=worktree_prefix(index)))
+        with flock(host_lock(name)):
+            out = self.on_host(wt, host, LEAVE_SCRIPT.format(dir=host_dir))
+            remaining = re.search(r"REMAINING=(\d+)", out)
+            if remaining is None or int(remaining.group(1)) > 0:
+                sys.stderr.write(f"[wt-ctl] host {name} keeps running for its other worktrees\n")
+            elif not self.owns(host, out):
+                sys.stderr.write(f"[wt-ctl] host {name} was not spawned by wt-ctl: left running\n")
+            else:
+                sys.stderr.write(f"[wt-ctl] terminating host {name}, its last worktree is gone\n")
+                self.end_host(name, host["id"])
+
+    def on_host(self, wt: Path, host: dict, script: str) -> str:
+        """Run a step of ``leave`` on the host and return its output."""
         try:
-            out = self.runner.run(ssh_argv(wt, host["host_name"], LEAVE_SCRIPT.format(n=index)), timeout=900).stdout
+            return self.runner.run(ssh_argv(wt, host["host_name"], script), timeout=900).stdout
         except ExternalCommandFailed as exc:
             raise WtCtlError(
-                f"cannot take the worktree off host {name}, which keeps running: {exc.render()}\n  run delete again, "
-                f"or, when no other worktree uses the host, end it with: evergreen host terminate --host {host['id']}"
+                f"cannot take the worktree off host {host.get('name')}, which keeps running: {exc.render()}\n  run "
+                f"delete again, or, when no other worktree uses the host, end it with: evergreen host terminate "
+                f"--host {host['id']}"
             ) from exc
-        remaining = re.search(r"REMAINING=(\d+)", out)
-        if remaining is None or int(remaining.group(1)) > 0:
-            sys.stderr.write(f"[wt-ctl] host {name} keeps running for its other worktrees\n")
-        elif not self.owns(host, out):
-            sys.stderr.write(f"[wt-ctl] host {name} was not spawned by wt-ctl: left running\n")
-        else:
-            sys.stderr.write(f"[wt-ctl] terminating host {name}, its last worktree is gone\n")
-            self.end_host(name, host["id"])
 
     def end_host(self, name: str, host_id: str) -> None:
-        """Terminate the host. Two final leaves can both get here (each removes its directory before it counts the
-        others), so a terminate that fails is not an error when Evergreen reports the host terminated. The host list
-        cannot tell: it omits quarantined and decommissioned hosts, whose instances can still run."""
+        """Terminate the host. The host lock only serialises the leaves of one machine, so the final leaves of two
+        machines can both get here (each removes its directory before it counts the others), and a terminate that
+        fails is not an error when Evergreen reports the host terminated. The host list cannot tell: it omits
+        quarantined and decommissioned hosts, whose instances can still run."""
         try:
             self.terminate(host_id)
         except WtCtlError as exc:

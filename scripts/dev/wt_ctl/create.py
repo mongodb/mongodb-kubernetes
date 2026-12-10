@@ -215,9 +215,8 @@ class Create:
         return problem is not None
 
     def prepare_host(self) -> None:
-        lock = shared_state_dir(self.refs.main_repo_root) / "evg-spawn.lock"
         args = self.args
-        EvgDomain(self.runner).prepare_host(self.wt, self.evg_name, args.distro, args.region, args.host_hours, lock)
+        EvgDomain(self.runner).prepare_host(self.wt, self.evg_name, args.distro, args.region, args.host_hours)
 
     def recreate_on_host(self, multi: bool) -> None:
         """Sync the checkout, put the worktree's registry credentials on the host, recreate the clusters there and
