@@ -158,7 +158,9 @@ the host with your ssh agent, because the container has no `~/.ssh`, and `gost-p
 `kubeconfig refresh` sets it as `proxy-url` on the container's kubeconfigs, and on the host one through the port
 `gost-proxy` publishes on `127.0.0.1` (`MCK_DEVC_PROXY_PORT` in `.devcontainer/.env`), so host `kubectl` works while
 the worktree is up. `create` records the host key in `.generated/ssh/known_hosts`, which the sidecar and `evg_host.sh`
-check, trusting it on first use, and stops early when no key of the agent is accepted.
+check, trusting it on first use, and stops early when no key of the agent is accepted. `delete` records it the same way
+when a `create` was interrupted before it did; for a host that is not running yet it fails and says to run it again once
+the host runs.
 
 `.generated/.current-evg-host` and `.current-evg-host-address` mark a worktree as one with an Evergreen host. `create --skip-evg`
 makes no Evergreen call and uses the host address and kubeconfig that are there; `--skip-recreate` still syncs nothing

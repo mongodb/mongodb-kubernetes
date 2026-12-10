@@ -162,11 +162,15 @@ def host_env(wt: Path) -> dict[str, str]:
     return {"PROJECT_DIR": str(wt), "KUBECONFIG": str(wt / ".generated" / "current.kubeconfig")}
 
 
+def known_hosts(wt: Path) -> Path:
+    return wt / ".generated" / "ssh" / "known_hosts"
+
+
 def ssh_argv(wt: Path, address: str, command: str, *, agent_only: bool = False) -> list[str]:
     """ssh to the host with the worktree's host keys. ``agent_only`` ignores ~/.ssh, like the sidecar: the container
     has no ~/.ssh, so a key that only the config knows would pass here and fail there."""
     base = ["ssh", "-F", "/dev/null", "-o", "IdentityFile=/dev/null"] if agent_only else ["ssh"]
-    known = wt / ".generated" / "ssh" / "known_hosts"
+    known = known_hosts(wt)
     options = ["BatchMode=yes", "ConnectTimeout=15", f"UserKnownHostsFile={known}", "StrictHostKeyChecking=yes"]
     return [*base, *(a for o in options for a in ("-o", o)), f"ubuntu@{address}", command]
 
@@ -323,8 +327,6 @@ class EvgDomain:
         except WtCtlError as exc:
             raise self.stuck_host_error(name, spawned, status, exc) from exc
         address = host["host_name"]
-        generated = wt / ".generated"
-        (generated / "ssh").mkdir(parents=True, exist_ok=True)
         address_pin(wt).write_text(address)
         self.authorize(wt, address, "true")
         with flock(host_lock(name)):
@@ -352,18 +354,31 @@ class EvgDomain:
             )
         return WtCtlError(f"{text}; this create spawned it and terminated it")
 
+    def record_key(self, wt: Path, address: str) -> bool:
+        """Scan the host's key into the worktree's known_hosts; whether the host answered. The file is for the
+        worktree's one host, so the scan replaces it: Evergreen reuses addresses, and the key of an earlier host there
+        would fail every ssh."""
+        scan = self.runner.run(["ssh-keyscan", "-T", "10", address], check=False).stdout
+        if scan:
+            known = known_hosts(wt)
+            known.parent.mkdir(parents=True, exist_ok=True)
+            known.write_text(scan)
+        return bool(scan)
+
+    def ensure_known(self, wt: Path, address: str) -> None:
+        """Record the host's key when the worktree's known_hosts has none for ``address``, which a create interrupted
+        before ``authorize`` leaves."""
+        if self.runner.run(["ssh-keygen", "-F", address, "-f", str(known_hosts(wt))], check=False).rc != 0:
+            self.record_key(wt, address)
+
     def authorize(self, wt: Path, address: str, command: str) -> None:
         """Trust the host's key on first use, as ``accept-new`` would, and run ``command`` there through the ssh agent
-        alone. A fresh host takes a moment to accept connections. The worktree's known_hosts is for its one host, so
-        the scan replaces it: Evergreen reuses addresses, and the key of an earlier host there would fail every ssh."""
-        known = wt / ".generated" / "ssh" / "known_hosts"
-        scan, last = "", ""
+        alone. A fresh host takes a moment to accept connections."""
+        scanned, last = False, ""
         for _ in range(12):
-            if not scan:
-                scan = self.runner.run(["ssh-keyscan", "-T", "10", address], check=False).stdout
-                if scan:
-                    known.write_text(scan)
-            if scan:
+            if not scanned:
+                scanned = self.record_key(wt, address)
+            if scanned:
                 res = self.runner.run(ssh_argv(wt, address, command, agent_only=True), check=False, timeout=60)
                 if res.rc == 0:
                     return
@@ -423,10 +438,16 @@ class EvgDomain:
         name = pinned_host_name(wt)
         if not name:
             return
-        host = self.find(name, pinned_address(wt))
+        hosts, address = self.hosts(), pinned_address(wt)
+        host = pick_host(hosts, name, address)
         if host is None:
             sys.stderr.write(f"[wt-ctl] no live Evergreen host named {name}: nothing to remove there\n")
             return
+        if running_host(hosts, name, address) is None:
+            raise WtCtlError(
+                f"host {name} is {host.get('status') or 'not running'}, not running yet: wait until `evergreen host "
+                "list --mine` shows it running, then run delete again"
+            )
         index = read_pin(wt).index
         host_dir = HOST_DIR.format(n=index)
         self.on_host(wt, host, DELETE_CLUSTERS_SCRIPT.format(dir=host_dir, prefix=worktree_prefix(index)))
@@ -443,6 +464,7 @@ class EvgDomain:
 
     def on_host(self, wt: Path, host: dict, script: str) -> str:
         """Run a step of ``leave`` on the host and return its output."""
+        self.ensure_known(wt, host["host_name"])
         try:
             return self.runner.run(ssh_argv(wt, host["host_name"], script), timeout=900).stdout
         except ExternalCommandFailed as exc:

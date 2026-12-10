@@ -9,6 +9,7 @@ from wt_ctl.domains.evg import (
     EvgDomain,
     address_pin,
     host_lock,
+    known_hosts,
     parse_hosts,
     pick_host,
     spawn_lock,
@@ -123,16 +124,22 @@ def test_a_host_that_does_not_run_is_terminated_by_id_only_when_this_create_spaw
 
 class SshFails:
     def run(self, argv, **kwargs):
+        if argv[0] == "ssh-keygen":
+            return CmdResult(0, "", "")
         raise ExternalCommandFailed(argv, 255, "ssh: connect to host new.example.com port 22: Connection refused")
 
 
 def test_a_host_that_the_leave_cannot_reach_stops_the_delete_and_a_gone_host_does_not(pinned_worktree, monkeypatch):
     domain = EvgDomain(SshFails())
-    monkeypatch.setattr(domain, "find", lambda name, address: HOSTS[1])
+    monkeypatch.setattr(domain, "hosts", lambda: [HOSTS[1]])
     with pytest.raises(WtCtlError, match="run delete again.*terminate --host i-0bbb"):
         domain.leave(pinned_worktree)
 
-    monkeypatch.setattr(domain, "find", lambda name, address: None)
+    monkeypatch.setattr(domain, "hosts", lambda: [{**HOSTS[1], "status": "starting"}])
+    with pytest.raises(WtCtlError, match="it-d is starting.*wait until .* shows it running, then run delete again"):
+        domain.leave(pinned_worktree)
+
+    monkeypatch.setattr(domain, "hosts", lambda: [])
     domain.leave(pinned_worktree)
 
 
@@ -144,6 +151,12 @@ def test_a_create_makes_its_directory_and_a_leave_counts_and_terminates_under_th
 
     class Host:
         def run(self, argv, **kwargs):
+            if argv[0] == "ssh-keygen":
+                found = known_hosts(pinned_worktree).is_file() and argv[2] in known_hosts(pinned_worktree).read_text()
+                return CmdResult(0 if found else 1, "", "")
+            if argv[0] == "ssh-keyscan":
+                calls.append((f"ssh-keyscan {argv[-1]}", held(lock)))
+                return CmdResult(0, f"{argv[-1]} ssh-ed25519 KEY\n", "")
             calls.append((argv[-1].split(";")[0], held(lock)))
             return CmdResult(0, "REMAINING=0\n", "")
 
@@ -151,6 +164,7 @@ def test_a_create_makes_its_directory_and_a_leave_counts_and_terminates_under_th
     # A live host of the same name listed first: the worktree's pinned address picks its own.
     twin = {"id": "i-0ccc", "name": "it-d", "status": "running", "host_name": "twin.example.com"}
     monkeypatch.setattr(domain, "hosts", lambda: [twin, *HOSTS])
+    # Records no key, as a create interrupted before it got there: the leave records it before its first ssh.
     monkeypatch.setattr(domain, "authorize", lambda wt, address, command: calls.append((command, held(lock))))
     monkeypatch.setattr(domain, "spawned_by_wtctl", lambda host_id: True)
     monkeypatch.setattr(domain, "terminate", lambda host_id: calls.append((f"terminate {host_id}", held(lock))))
@@ -162,6 +176,7 @@ def test_a_create_makes_its_directory_and_a_leave_counts_and_terminates_under_th
     assert calls == [
         ("true", False),
         ("mkdir -p /home/ubuntu/devc3", True),
+        ("ssh-keyscan new.example.com", False),
         ("kind=/home/ubuntu/devc3/mongodb-kubernetes/bin/kind", False),
         ("rm -rf /home/ubuntu/devc3", True),
         ("terminate i-0bbb", True),
@@ -178,7 +193,7 @@ def test_a_reused_address_gets_the_new_host_key_in_the_worktree_file_and_the_use
 ):
     address = "ec2-1-2-3-4.compute.amazonaws.com"
     old, new = (f"{address} ssh-ed25519 {key}\n" for key in ("OLD", "NEW"))
-    known, users = tmp_path / ".generated" / "ssh" / "known_hosts", tmp_path / "home" / ".ssh" / "known_hosts"
+    known, users = known_hosts(tmp_path), tmp_path / "home" / ".ssh" / "known_hosts"
     for f in (known, users):
         f.parent.mkdir(parents=True)
         f.write_text(old)
