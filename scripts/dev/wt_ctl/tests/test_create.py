@@ -1,7 +1,8 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from wt_ctl import cli
+from wt_ctl import cli, create
 from wt_ctl.create import DEFAULT_MULTI_CONTEXT, DEFAULT_SINGLE_CONTEXT, Create, resolve_topology
 from wt_ctl.errors import ExternalCommandFailed, WtCtlError
 
@@ -51,3 +52,36 @@ def test_create_on_a_detached_head_needs_a_branch_name(tmp_path, git, monkeypatc
     assert cli.main(["--quiet", "create"]) == 1
     assert not created
     assert "detached HEAD: pass a branch name" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("adopt", [True, False])
+def test_create_runs_the_worktree_scripts_of_its_own_checkout(tmp_path, adopt):
+    """The checkout it copies from, the main one when ``create`` runs inside the worktree, may have older scripts."""
+    source = tmp_path / "source"
+    (source / "scripts" / "dev" / "contexts").mkdir(parents=True)
+    (source / "scripts" / "dev" / "contexts" / "private-context").write_text("")
+    (source / ".generated").mkdir()
+    (source / ".generated" / ".current_context").write_text("root-context")
+    wt = tmp_path / "wt"
+    calls = []
+    c = Create.__new__(Create)
+    c.runner = SimpleNamespace(stream=lambda argv, **kwargs: calls.append((argv, kwargs)))
+    c.refs = SimpleNamespace(main_repo_root=source)
+    c.args = SimpleNamespace(branch="b")
+    c.env = {}
+    c.wt = wt
+    c.host = wt if adopt else source
+    if adopt:
+        wt.mkdir()
+
+    c.create_worktree()
+
+    scripts = Path(create.__file__).resolve().parent.parent
+    expected = (
+        [str(scripts / "init_worktree.sh"), str(wt), str(source)]
+        if adopt
+        else [str(scripts / "create_worktree.sh"), "b"]
+    )
+    [(argv, kwargs)] = calls
+    assert argv == expected
+    assert kwargs["cwd"] == source and kwargs["env"]["PROJECT_DIR"] == str(source)

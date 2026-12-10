@@ -19,8 +19,9 @@ made by hand; `wt-ctl` only writes that file and starts things. To use it, follo
 
 ## The worktree
 
-`wt-ctl create <branch>` creates the worktree with `scripts/dev/create_worktree.sh` of the checkout it runs from (the main
-checkout when it runs inside the worktree), or adopts the worktree that has the branch checked out with `init_worktree.sh`.
+`wt-ctl create <branch>` creates the worktree with `scripts/dev/create_worktree.sh`, or adopts the worktree that has the
+branch checked out with `init_worktree.sh`. Both are the scripts of the checkout whose `wt-ctl` runs, and they work from
+the checkout `create` runs in (the main checkout when it runs inside the worktree).
 A branch that does not exist is cut from the current branch of that checkout. Those scripts copy only the name of the invoking checkout's context (`.generated/.current_context`), because the rest of
 `.generated/` (kubeconfigs, registry store, host files, cache) belongs to that checkout; `make switch` then writes the env
 files of the new worktree. `create` writes two files, and a third for a worktree on an Evergreen host:

@@ -54,7 +54,7 @@ and `auth` act on the worktree of the current directory, `status` lists every wo
   tracks that remote, as `git checkout <branch>` does. A branch on more than one remote is refused with the command
   that checks it out explicitly. Without `<branch>` it adopts the checkout you run it in. Adopting copies the
   `private-context`, the `bin/` and the name of a context into the worktree and builds its venv, which a bare worktree lacks: from
-  the checkout you run `create` in, or from the main checkout when you run it inside the worktree. A bare worktree has
+  the checkout you run `create` in, or from the main checkout when you run it inside the worktree, with the scripts of the `wt-ctl` you run. A bare worktree has
   no env of its own, so its `wt-ctl` runs the one of the main checkout, which must have the tooling. A worktree that lacks its `private-context`, its context or its venv (an init that stopped half way) is finished by running `create` again, and what it already has stays. A venv build that was interrupted leaves a venv that looks complete: run `scripts/dev/recreate_python_venv.sh` in the worktree. Then it gives the worktree the next free index and its prefix, switches its context, creates its kind clusters (on an Evergreen
   host, or on this machine with `--local-kind`), builds and starts the devcontainer, runs `make prepare-local-e2e` in
   it and starts the operator. Multi-cluster is the default.

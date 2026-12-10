@@ -125,7 +125,7 @@ class Create:
     def create_worktree(self) -> None:
         """Make the worktree, or adopt one made by hand with ``git worktree add``: ``init_worktree.sh`` copies in the
         private-context, ``bin/`` and a context from the invoking checkout, or from the main checkout when ``create``
-        runs inside the worktree itself, and builds the venv, as for a new worktree."""
+        runs inside the worktree itself, and builds the venv, as for a new worktree. Both scripts are this wt-ctl's."""
         # What init_worktree.sh leaves when it is done. A worktree that lacks one of these, such as one whose venv build
         # failed, is finished by the init below, which keeps what the worktree already has.
         venv = Path(os.environ.get("PROJECT_VENV_PATH") or self.wt / "venv")
@@ -143,7 +143,9 @@ class Create:
         if not (source / ".generated" / ".current_context").is_file():
             raise WtCtlError(f"no context in {source / '.generated'}: run `make switch context=<context>` there first")
         log = logs_dir(self.host) / f"worktree-{self.wt.name}.log"
-        scripts = source / "scripts" / "dev"
+        # The scripts of this wt-ctl, not of the source: the main checkout can be on a branch with older ones, and a
+        # worktree's own branch can predate them.
+        scripts = Path(__file__).resolve().parent.parent
         # The scripts derive the new path from PROJECT_DIR: the source checkout, as the worktree's own may not exist yet.
         env = {**self.env, "PROJECT_DIR": str(source)}
         if self.wt.is_dir():
