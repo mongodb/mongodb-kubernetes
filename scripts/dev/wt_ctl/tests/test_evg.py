@@ -1,4 +1,6 @@
 import json
+import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -119,3 +121,37 @@ def test_a_create_makes_its_directory_and_a_leave_counts_and_terminates_under_th
     monkeypatch.setattr(domain, "hosts", lambda: next(lists))
     with pytest.raises(WtCtlError, match="host it-d ended while this create moved onto it.*run create again"):
         domain.prepare_host(pinned_worktree, "it-d", "distro", "region", 24)
+
+
+def test_a_reused_address_gets_the_new_host_key_in_the_worktree_file_and_the_users_file_is_untouched(
+    tmp_path, monkeypatch
+):
+    address = "ec2-1-2-3-4.compute.amazonaws.com"
+    old, new = (f"{address} ssh-ed25519 {key}\n" for key in ("OLD", "NEW"))
+    known, users = tmp_path / ".generated" / "ssh" / "known_hosts", tmp_path / "home" / ".ssh" / "known_hosts"
+    for f in (known, users):
+        f.parent.mkdir(parents=True)
+        f.write_text(old)
+    known.chmod(0o600)
+    calls = []
+
+    class Host:
+        def run(self, argv, **kwargs):
+            calls.append(argv[0])
+            if argv[0] == "ssh-keyscan":
+                return CmdResult(0, new, "")
+            if calls.count("ssh") == 1:
+                return CmdResult(255, "", "ssh: connect to host port 22: Connection refused")
+            return (
+                CmdResult(0, "", "")
+                if known.read_text() == new
+                else CmdResult(255, "", "Host key verification failed.")
+            )
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    EvgDomain(Host()).authorize(tmp_path, address, "true")
+
+    assert calls == ["ssh-keyscan", "ssh", "ssh"]
+    assert known.read_text() == new and stat.S_IMODE(known.stat().st_mode) == 0o600
+    assert users.read_text() == old

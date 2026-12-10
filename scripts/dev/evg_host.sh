@@ -42,6 +42,13 @@ if [[ "${cmd}" != "" && "${cmd}" != "help" ]]; then
   host_url=$(get_host_url)
 fi
 
+# wt-ctl keeps the key of a worktree's host in the worktree, where the evg-host-proxy sidecar checks it too. Without
+# that file (a host set up by hand) ssh reads ~/.ssh/known_hosts as before.
+ssh_cmd=(ssh)
+if [[ -f .generated/ssh/known_hosts ]]; then
+  ssh_cmd+=(-o "UserKnownHostsFile=${PWD}/.generated/ssh/known_hosts")
+fi
+
 kubeconfig_path="${KUBECONFIG}"
 # A worktree with a prefix (see "WORKTREE PREFIX" in the usage) keeps its checkout in a directory of its own, so that
 # the worktrees that share a host do not overwrite each other.
@@ -73,26 +80,26 @@ configure() {
 
   echo "Configuring EVG host ${EVG_HOST_NAME} (${host_url}) (auto_recreate: ${auto_recreate})"
 
-  ssh -T -q "${host_url}" "sudo chown ubuntu:ubuntu ~/.docker || true; mkdir -p ~/.docker"
+  "${ssh_cmd[@]}" -T -q "${host_url}" "sudo chown ubuntu:ubuntu ~/.docker || true; mkdir -p ~/.docker"
   # The kind nodes of every worktree on the host mount this one file. A worktree with a prefix gets the credentials of
   # its own store from wt-ctl (push_to_host runs right after configure, and `wt-ctl auth refresh` renews them). The
   # copy of the user's file, with a token that may have expired, would replace those for the minutes that the sync
   # and the setup take.
   if [[ -z "${WORKTREE_PREFIX:-}" && -f "${HOME}/.docker/config.json" ]]; then
     echo "Copying local ~/.docker/config.json authorization credentials to EVG host"
-    jq '. | with_entries(select(.key == "auths"))' "${HOME}/.docker/config.json" | ssh -T -q "${host_url}" 'cat > /home/ubuntu/.docker/config.json'
+    jq '. | with_entries(select(.key == "auths"))' "${HOME}/.docker/config.json" | "${ssh_cmd[@]}" -T -q "${host_url}" 'cat > /home/ubuntu/.docker/config.json'
   fi
 
   sync | prepend "sync"
 
-  ssh -T -q "${host_url}" "cd ${remote_dir}; scripts/dev/switch_context.sh root-context; scripts/dev/setup_evg_host.sh ${auto_recreate}"
+  "${ssh_cmd[@]}" -T -q "${host_url}" "cd ${remote_dir}; scripts/dev/switch_context.sh root-context; scripts/dev/setup_evg_host.sh ${auto_recreate}"
 }
 
 sync() {
-  ssh -T -q "${host_url}" "mkdir -p ${remote_dir}/.generated"
+  "${ssh_cmd[@]}" -T -q "${host_url}" "mkdir -p ${remote_dir}/.generated"
   rsync --verbose --archive --compress --human-readable --recursive --progress \
   --delete --max-size=1000000 --prune-empty-dirs \
-  -e ssh \
+  -e "${ssh_cmd[*]}" \
   --include-from=.rsyncinclude \
   --exclude-from=.gitignore \
   --exclude-from=.rsyncignore \
@@ -101,14 +108,14 @@ sync() {
   # The rsync above leaves .generated/ alone (kubeconfigs and contexts of this side), but the host has to see the
   # worktree prefix of this checkout, and to lose it when this checkout has none.
   if [[ -f .generated/worktree-context ]]; then
-    rsync -e ssh .generated/worktree-context "${host_url}:${remote_dir}/.generated/worktree-context"
+    rsync -e "${ssh_cmd[*]}" .generated/worktree-context "${host_url}:${remote_dir}/.generated/worktree-context"
   else
-    ssh -T -q "${host_url}" "rm -f ${remote_dir}/.generated/worktree-context"
+    "${ssh_cmd[@]}" -T -q "${host_url}" "rm -f ${remote_dir}/.generated/worktree-context"
   fi
 
   rsync --verbose --no-links --recursive --prune-empty-dirs --archive --compress --human-readable \
     --max-size=1000000 \
-    -e ssh \
+    -e "${ssh_cmd[*]}" \
     ~/.operator-dev/ \
     "${host_url}:/home/ubuntu/.operator-dev" &
 
@@ -122,10 +129,10 @@ remote-prepare-local-e2e-run() {
   cmd scripts/dev/prepare_local_e2e_run.sh
   rsync --verbose --no-links --recursive --prune-empty-dirs --archive --compress --human-readable \
     --max-size=1000000 \
-    -e ssh \
+    -e "${ssh_cmd[*]}" \
     "${host_url}:${remote_dir}/.multi_cluster_local_test_files" \
     ./ &
-  scp "${host_url}:${remote_dir}/.generated/multicluster_kubeconfig" "${KUBE_CONFIG_PATH}" &
+  scp "${ssh_cmd[@]:1}" "${host_url}:${remote_dir}/.generated/multicluster_kubeconfig" "${KUBE_CONFIG_PATH}" &
 
   wait
 }
@@ -133,14 +140,14 @@ remote-prepare-local-e2e-run() {
 get-kubeconfig() {
   remote_path="${host_url}:${remote_dir}/.generated/current.kubeconfig"
   echo "Copying remote kubeconfig from ${remote_path} to ${kubeconfig_path}"
-  scp "${remote_path}" "${kubeconfig_path}"
+  scp "${ssh_cmd[@]:1}" "${remote_path}" "${kubeconfig_path}"
 }
 
 recreate-kind-clusters() {
   DELETE_KIND_NETWORK=${DELETE_KIND_NETWORK:-"false"}
   configure 2>&1| prepend "evg_host.sh configure"
   echo "Recreating kind clusters on ${EVG_HOST_NAME} (${host_url})..."
-  ssh -T "${host_url}" "cd ${remote_dir}; DELETE_KIND_NETWORK=${DELETE_KIND_NETWORK} scripts/dev/recreate_kind_clusters.sh"
+  "${ssh_cmd[@]}" -T "${host_url}" "cd ${remote_dir}; DELETE_KIND_NETWORK=${DELETE_KIND_NETWORK} scripts/dev/recreate_kind_clusters.sh"
   echo "Copying kubeconfig to ${kubeconfig_path}"
   get-kubeconfig 2>&1| prepend "evg_host.sh configure"
 }
@@ -150,7 +157,7 @@ recreate-kind-cluster() {
   cluster_name=$1
   configure 2>&1| prepend "evg_host.sh configure"
   echo "Recreating kind cluster ${cluster_name} on ${EVG_HOST_NAME} (${host_url})..."
-  ssh -T "${host_url}" "cd ${remote_dir}; scripts/dev/recreate_kind_cluster.sh ${cluster_name}"
+  "${ssh_cmd[@]}" -T "${host_url}" "cd ${remote_dir}; scripts/dev/recreate_kind_cluster.sh ${cluster_name}"
   echo "Copying kubeconfig to ${kubeconfig_path}"
   get-kubeconfig
 }
@@ -173,7 +180,7 @@ tunnel() {
 
   set -x
   # shellcheck disable=SC2029
-  ssh "${port_forwards[@]}" "${host_url}" "$@"
+  "${ssh_cmd[@]}" "${port_forwards[@]}" "${host_url}" "$@"
   set +x
 }
 
@@ -193,14 +200,14 @@ retry_with_sleep() {
 ssh_to_host() {
   shift 1
   # shellcheck disable=SC2029
-  ssh "${host_url}" "$@"
+  "${ssh_cmd[@]}" "${host_url}" "$@"
 }
 
 upload-my-ssh-private-key() {
-    ssh -T -q "${host_url}" "mkdir -p ~/.ssh"
-    scp "${HOME}/.ssh/id_rsa" "${host_url}:/home/ubuntu/.ssh/id_rsa"
-    scp "${HOME}/.ssh/id_rsa.pub" "${host_url}:/home/ubuntu/.ssh/id_rsa.pub"
-    ssh -T -q "${host_url}" "chmod 700 ~/.ssh && chown -R ubuntu:ubuntu ~/.ssh"
+    "${ssh_cmd[@]}" -T -q "${host_url}" "mkdir -p ~/.ssh"
+    scp "${ssh_cmd[@]:1}" "${HOME}/.ssh/id_rsa" "${host_url}:/home/ubuntu/.ssh/id_rsa"
+    scp "${ssh_cmd[@]:1}" "${HOME}/.ssh/id_rsa.pub" "${host_url}:/home/ubuntu/.ssh/id_rsa.pub"
+    "${ssh_cmd[@]}" -T -q "${host_url}" "chmod 700 ~/.ssh && chown -R ubuntu:ubuntu ~/.ssh"
 }
 
 cmd() {
@@ -209,7 +216,7 @@ cmd() {
   fi
 
   cmd="cd ${remote_dir}; $*"
-  ssh -T -q "${host_url}" "${cmd}"
+  "${ssh_cmd[@]}" -T -q "${host_url}" "${cmd}"
 }
 
 usage() {

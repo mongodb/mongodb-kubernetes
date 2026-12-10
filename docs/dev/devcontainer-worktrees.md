@@ -157,9 +157,8 @@ The clusters are reached through ssh. The `evg-host-proxy` sidecar of the worktr
 the host with your ssh agent, because the container has no `~/.ssh`, and `gost-proxy` turns it into an HTTP proxy.
 `kubeconfig refresh` sets it as `proxy-url` on the container's kubeconfigs, and on the host one through the port
 `gost-proxy` publishes on `127.0.0.1` (`MCK_DEVC_PROXY_PORT` in `.devcontainer/.env`), so host `kubectl` works while
-the worktree is up. `create` records the host key in `.generated/ssh/known_hosts` and in `~/.ssh/known_hosts` (the one
-`evg_host.sh` reads, which would otherwise ask about the new host and fail without a terminal), trusting it on first
-use, and stops early when no key of the agent is accepted.
+the worktree is up. `create` records the host key in `.generated/ssh/known_hosts`, which the sidecar and `evg_host.sh`
+check, trusting it on first use, and stops early when no key of the agent is accepted.
 
 `.generated/.current-evg-host` and `.current-evg-host-address` mark a worktree as one with an Evergreen host. `create --skip-evg`
 makes no Evergreen call and uses the host address and kubeconfig that are there; `--skip-recreate` still syncs nothing
@@ -361,10 +360,9 @@ which a task host does not have. A run that was killed leaves worktrees and bran
 
 ## Outside the checkout
 
-A worktree keeps its state in its checkout and writes almost nothing to your home directory: a worktree on an Evergreen
-host appends the host's key to `~/.ssh/known_hosts`, `wt-ctl` keeps the locks of the Evergreen hosts, which all your
-clones share, in `~/.cache/wt-ctl`, and a `kubectl` you run by hand on the host writes its own discovery cache under
-`~/.kube/cache` (see "Inner loop"). Three more things reach beyond the checkout:
+A worktree keeps its state in its checkout and writes almost nothing to your home directory: `wt-ctl` keeps the locks
+of the Evergreen hosts, which all your clones share, in `~/.cache/wt-ctl`, and a `kubectl` you run by hand on the host
+writes its own discovery cache under `~/.kube/cache` (see "Inner loop"). Three more things reach beyond the checkout:
 
 - Credentials are read, not written: `~/.docker/config.json` and `~/.aws` (through the `aws` CLI) for the ECR token of
   the worktree's store, `~/.evergreen.yml` and `~/.kanopy` for the Evergreen CLI, `~/.ssh` and the ssh agent socket for

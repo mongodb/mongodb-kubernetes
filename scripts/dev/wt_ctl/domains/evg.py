@@ -9,7 +9,7 @@ file ``~/.wt-ctl-host`` of hosts that an earlier wt-ctl spawned decides, with a 
 
 A worktree with a host has two pin files in ``.generated/``: ``.current-evg-host`` (the display name) and
 ``.current-evg-host-address`` (the ssh address, which the ``evg-host-proxy`` sidecar reads). Its host key is in
-``.generated/ssh/known_hosts``, which the sidecar checks strictly.
+``.generated/ssh/known_hosts``, which the sidecar checks strictly and ``evg_host.sh`` uses too.
 """
 
 from __future__ import annotations
@@ -318,32 +318,21 @@ class EvgDomain:
         return WtCtlError(f"{text}; this create spawned it and terminated it")
 
     def authorize(self, wt: Path, address: str, command: str) -> None:
-        """Record the host's key in the worktree's known_hosts (trusted on first use, as ``accept-new`` would) and run
-        ``command`` there through the ssh agent alone. A fresh host takes a moment to accept connections."""
+        """Trust the host's key on first use, as ``accept-new`` would, and run ``command`` there through the ssh agent
+        alone. A fresh host takes a moment to accept connections. The worktree's known_hosts is for its one host, so
+        the scan replaces it: Evergreen reuses addresses, and the key of an earlier host there would fail every ssh."""
         known = wt / ".generated" / "ssh" / "known_hosts"
-        # evg_host.sh runs plain ssh, which reads ~/.ssh/known_hosts and prompts for an unknown host. Without a
-        # terminal the prompt fails ("Host key verification failed", hidden by -q), so the key goes there as well.
-        users = Path.home() / ".ssh" / "known_hosts"
-        last = ""
+        scan, last = "", ""
         for _ in range(12):
-            missing = [
-                f
-                for f in (known, users)
-                if self.runner.run(["ssh-keygen", "-F", address, "-f", str(f)], check=False).rc != 0
-            ]
-            if missing:
+            if not scan:
                 scan = self.runner.run(["ssh-keyscan", "-T", "10", address], check=False).stdout
-                if not scan:
-                    time.sleep(POLL_S)
-                    continue
-                for f in missing:
-                    f.parent.mkdir(mode=0o700, exist_ok=True)
-                    with f.open("a") as out:
-                        out.write(scan)
-            res = self.runner.run(ssh_argv(wt, address, command, agent_only=True), check=False, timeout=60)
-            if res.rc == 0:
-                return
-            last = (res.stderr.strip().splitlines() or ["no output"])[-1]
+                if scan:
+                    known.write_text(scan)
+            if scan:
+                res = self.runner.run(ssh_argv(wt, address, command, agent_only=True), check=False, timeout=60)
+                if res.rc == 0:
+                    return
+                last = (res.stderr.strip().splitlines() or ["no output"])[-1]
             time.sleep(POLL_S)
         raise WtCtlError(
             f"cannot ssh to {address} with the keys of the ssh agent ({last}). The devcontainer reaches the host "
