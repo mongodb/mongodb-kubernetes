@@ -779,6 +779,8 @@ func newShardedClusterReconcilerHelper(
 		// from the deployment state.
 		// Most of the operations should mutate only deployment state, but some parts of Sharded Cluster implementation still updates the status directly in the CR.
 		// Having Status in CR synced with the deployment state allows to copy CR's Status into deployment state in updateStatus method.
+		// Warnings are computed on every reconcile, so carry the current ones into the state instead of restoring stale ones.
+		helper.deploymentState.Status.Warnings = sc.Status.Warnings
 		sc.Status = *helper.deploymentState.Status
 	}
 
