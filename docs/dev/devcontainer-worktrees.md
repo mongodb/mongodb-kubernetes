@@ -171,8 +171,9 @@ the tag through Evergreen's GraphQL API (`evergreen host list` does not show tag
 the file `~/.wt-ctl-host`, which an earlier wt-ctl wrote on the hosts it spawned, so those hosts are still recognised. If `delete` cannot tell whether the host is wt-ctl's (the API does
 not answer and there is no `~/.wt-ctl-host`), or the terminate fails, it fails and leaves the local worktree in place: run it again.
 When the last worktrees of a host are deleted at the same time, both may call terminate, and a failed terminate counts as done only when
-Evergreen reports the host `terminated`; the delete then says another worktree's delete ended it. A host you spawned yourself and a
-host that does not answer are left running, with a message. `auth refresh` puts the worktree's registry
+Evergreen reports the host `terminated`; the delete then says another worktree's delete ended it. A host you spawned yourself is
+left running, with a message. A live host that does not answer fails the delete, which keeps the local worktree: run it
+again, or end the host with the `evergreen host terminate` command it prints. `auth refresh` puts the worktree's registry
 credentials on the host too, because the nodes there mount `~/.docker/config.json`, and `auth status` shows its time left. `evg_host.sh configure` copies your own
 `~/.docker/config.json` to the host only for a checkout without a prefix: the nodes of the worktrees that share a host
 read one file, and `create` puts the worktree's store there itself.

@@ -2,7 +2,7 @@ import json
 
 import pytest
 from wt_ctl.domains.evg import EvgDomain, parse_hosts, pick_host
-from wt_ctl.errors import WtCtlError
+from wt_ctl.errors import ExternalCommandFailed, WtCtlError
 
 HOSTS = [
     {"id": "i-0aaa", "name": "it-d", "status": "terminated", "host_name": "old.example.com"},
@@ -68,3 +68,20 @@ def test_a_host_that_does_not_run_is_terminated_by_id_only_when_this_create_spaw
     assert ended == ([spawned] if spawned and not fails else [])
     assert "last known status of host it-d: starting" in str(error.value)
     assert (f"terminate --host {spawned}" in str(error.value)) == fails
+
+
+class SshFails:
+    def run(self, argv, **kwargs):
+        raise ExternalCommandFailed(argv, 255, "ssh: connect to host new.example.com port 22: Connection refused")
+
+
+def test_a_host_that_the_leave_cannot_reach_stops_the_delete_and_a_gone_host_does_not(tmp_path, monkeypatch):
+    (tmp_path / ".generated").mkdir()
+    (tmp_path / ".generated" / ".current-evg-host").write_text("it-d")
+    domain = EvgDomain(SshFails())
+    monkeypatch.setattr(domain, "find", lambda name: HOSTS[1])
+    with pytest.raises(WtCtlError, match="run delete again.*terminate --host i-0bbb"):
+        domain.leave(tmp_path, 3)
+
+    monkeypatch.setattr(domain, "find", lambda name: None)
+    domain.leave(tmp_path, 3)

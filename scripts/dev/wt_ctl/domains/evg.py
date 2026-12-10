@@ -370,7 +370,8 @@ class EvgDomain:
 
     def leave(self, wt: Path, index: int) -> None:
         """Take a worktree off its host: its clusters and directory go. The last worktree of a host that ``create``
-        spawned terminates it. Any other host keeps running. A host that does not answer is left as it is."""
+        spawned terminates it. Any other host keeps running. A live host that does not answer is an error, so that the
+        worktree and its pin, the only record of the host, stay for another try."""
         name = pinned_host_name(wt)
         if not name:
             return
@@ -381,8 +382,10 @@ class EvgDomain:
         try:
             out = self.runner.run(ssh_argv(wt, host["host_name"], LEAVE_SCRIPT.format(n=index)), timeout=900).stdout
         except ExternalCommandFailed as exc:
-            sys.stderr.write(f"[wt-ctl] warning: host {name} left running, its worktree not removed: {exc.render()}\n")
-            return
+            raise WtCtlError(
+                f"cannot take the worktree off host {name}, which keeps running: {exc.render()}\n  run delete again, "
+                f"or, when no other worktree uses the host, end it with: evergreen host terminate --host {host['id']}"
+            ) from exc
         remaining = re.search(r"REMAINING=(\d+)", out)
         if remaining is None or int(remaining.group(1)) > 0:
             sys.stderr.write(f"[wt-ctl] host {name} keeps running for its other worktrees\n")
