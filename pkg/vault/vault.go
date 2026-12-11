@@ -452,7 +452,7 @@ func (s DatabaseSecretsToInject) DatabaseAnnotations(namespace string) map[strin
 
 	annotations := map[string]string{
 		"vault.hashicorp.com/agent-inject":                      "true",
-		"vault.hashicorp.com/agent-inject-secret-agentApiKey":   apiKeySecretPath,
+		"vault.hashicorp.com/agent-inject-secret-agentApiKey":   apiKeySecretPath, // #nosec G101 -- Annotation identifies a Vault secret path, not credential material.
 		"vault.hashicorp.com/role":                              DatabaseVaultRoleName,
 		"vault.hashicorp.com/secret-volume-path-agentApiKey":    "/mongodb-automation/agent-api-key",
 		"vault.hashicorp.com/preserve-secret-case":              "true",

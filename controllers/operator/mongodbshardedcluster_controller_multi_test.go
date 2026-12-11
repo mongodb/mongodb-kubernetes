@@ -3059,6 +3059,49 @@ func checkCorrectShardDistributionInStatus(t *testing.T, sc *mdbv1.MongoDB) {
 	assert.Equal(t, sumSlice(util.Transform(sc.Spec.ShardSpec.ClusterSpecList, clusterSpecItemToMembers)), sc.Status.MongodsPerShardCount)
 }
 
+func TestMultiClusterShardedServiceCreation_DuplicatesInternalService(t *testing.T) {
+	ctx := context.Background()
+	memberClusterName1 := "member-cluster-1"
+	memberClusterName2 := "member-cluster-2"
+	memberClusters := []string{memberClusterName1, memberClusterName2}
+	sc := test.DefaultClusterBuilder().
+		SetName("test-om-db").
+		SetTopology(mdbv1.ClusterTopologyMultiCluster).
+		SetShardCountSpec(1).
+		SetConfigServerCountSpec(0).
+		SetMongosCountSpec(1).
+		SetShardClusterSpec(mdbv1.ClusterSpecList{{ClusterName: memberClusterName2, Members: 1}}).
+		SetConfigSrvClusterSpec(mdbv1.ClusterSpecList{{ClusterName: memberClusterName2, Members: 1}}).
+		SetMongosClusterSpec(mdbv1.ClusterSpecList{{ClusterName: memberClusterName1, Members: 1}}).
+		Build()
+	sc.Spec.MongodsPerShardCount = 0
+	sc.Spec.MongosCount = 0
+	sc.Spec.DuplicateServiceObjects = new(true)
+
+	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(sc)
+	memberClusterMap := getFakeMultiClusterMapWithClusters(memberClusters, omConnectionFactory)
+	reconciler, reconcileHelper, err := newShardedClusterReconcilerForMultiCluster(ctx, false, sc, memberClusterMap, kubeClient, omConnectionFactory)
+	require.NoError(t, err)
+	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+		configSrvDistribution := clusterSpecListToDistribution(sc.Spec.ConfigSrvSpec.ClusterSpecList)
+		shardDistribution := []map[string]int{clusterSpecListToDistribution(sc.Spec.ShardSpec.ClusterSpecList)}
+		hosts, _ := generateAllHosts(sc, clusterSpecListToDistribution(sc.Spec.MongosSpec.ClusterSpecList), reconcileHelper.deploymentState.ClusterMapping, configSrvDistribution, shardDistribution, test.ClusterLocalDomains, test.NoneExternalClusterDomains)
+		connection.(*om.MockedOmConnection).AddHosts(hosts)
+	})
+
+	var memberClusterClients []client.Client
+	for _, c := range memberClusterMap {
+		memberClusterClients = append(memberClusterClients, c)
+	}
+	reconcileUntilSuccessful(ctx, t, reconciler, sc, kubeClient, memberClusterClients, nil, false)
+
+	for _, clusterName := range memberClusters {
+		service := corev1.Service{}
+		err := memberClusterMap[clusterName].Get(ctx, client.ObjectKey{Namespace: sc.Namespace, Name: "test-om-db-mongos-0-0-svc"}, &service)
+		require.NoError(t, err, "expected duplicated internal service in cluster %s", clusterName)
+	}
+}
+
 func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 	memberClusterName1 := "member-cluster-1"
 	memberClusterName2 := "member-cluster-2"
