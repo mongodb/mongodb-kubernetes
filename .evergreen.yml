@@ -1689,6 +1689,7 @@ task_groups:
     <<: [ *setup_group, *setup_and_teardown_task, *teardown_group ]
     tasks:
       - e2e_om_static_ga_infra_revision
+      - e2e_om_static_ga_version_change
 
   - name: e2e_smoke_task_group
     max_hosts: -1
