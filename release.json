@@ -7,7 +7,7 @@
   "initOpsManagerVersion": "1.17.1",
   "databaseImageVersion": "1.17.1",
   "agentVersion": "109.0.3.9449-1",
-  "readinessProbeVersion": "1.0.24",
+  "readinessProbeVersion": "1.0.25",
   "versionUpgradeHookVersion": "1.0.10",
   "openshift": {
     "minimumSupportedVersion": "4.6"

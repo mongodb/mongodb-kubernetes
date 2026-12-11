@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// StepWaitNodeReplacement is the step the Agent waits on, with mongod stopped, until the Pod is replaced.
+const StepWaitNodeReplacement = "WaitNodeReplacement"
+
 type replicationStatus int
 
 const (
