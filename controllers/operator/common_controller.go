@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -1371,8 +1372,7 @@ func (r *ReconcileCommonController) deleteClusterResources(ctx context.Context, 
 // deleteManagedCertificateObjects removes what operator-managed certificates created for a resource
 // from the cluster the operator runs in. The delete handlers call it last, after the Ops Manager
 // cleanup: it removes the secrets the pods mount, and the pods have to stay up while Ops Manager is
-// cleaned up. It catches a secret cert-manager wrote after its Certificate was deleted, which nothing
-// else removes.
+// cleaned up.
 func (r *ReconcileCommonController) deleteManagedCertificateObjects(ctx context.Context, res certs.CertificateOwner, log *zap.SugaredLogger) error {
 	return deleteManagedCertificateObjectsInCluster(ctx, r.client, multicluster.LegacyCentralClusterName, res, log)
 }
@@ -1381,6 +1381,10 @@ func (r *ReconcileCommonController) deleteManagedCertificateObjects(ctx context.
 // certificates created for a resource in one cluster. It finds them by the labels the feature puts on
 // everything it creates, which point at the resource by its UID: the cleanup can still be running when
 // a new resource with the same name is created, and what was created for the new one must stay.
+//
+// It leaves the secrets cert-manager issued, once they are owned by their Certificate, to the garbage
+// collector, which deletes them after the Certificate. Deleting one while its Certificate still exists
+// makes cert-manager issue it again, and the new secret is owned by nothing, so it outlives the resource.
 func deleteManagedCertificateObjectsInCluster(ctx context.Context, c kubernetesClient.Client, clusterName string, res certs.CertificateOwner, log *zap.SugaredLogger) error {
 	if sec := res.GetSecurity(); sec == nil || !sec.IsManagedCertificateEnabled() {
 		return nil
@@ -1403,6 +1407,9 @@ func deleteManagedCertificateObjectsInCluster(ctx context.Context, c kubernetesC
 		return xerrors.Errorf("failed to list the managed certificate secrets of %s in cluster %s: %w", res.GetName(), clusterName, err)
 	}
 	for i := range secrets.Items {
+		if isOwnedByCertificate(&secrets.Items[i]) {
+			continue
+		}
 		objects = append(objects, &secrets.Items[i])
 	}
 	if err := c.List(ctx, &configMaps, listOptions...); err != nil {
@@ -1423,6 +1430,14 @@ func deleteManagedCertificateObjectsInCluster(ctx context.Context, c kubernetesC
 	}
 	log.Infof("Removed the managed certificate objects of %s in cluster %s", res.GetName(), clusterName)
 	return nil
+}
+
+// isOwnedByCertificate reports whether a secret has a cert-manager Certificate as an owner, which
+// ensureIssuedSecretsAreOwned (or cert-manager with --enable-certificate-owner-ref) gives it.
+func isOwnedByCertificate(s *corev1.Secret) bool {
+	return slices.ContainsFunc(s.OwnerReferences, func(ref metav1.OwnerReference) bool {
+		return ref.Kind == certmanagerv1.CertificateKind && ref.APIVersion == certmanagerv1.SchemeGroupVersion.String()
+	})
 }
 
 // deleteOwnedClusterResources removes the label-owned resources of the given resource owner in a given cluster.

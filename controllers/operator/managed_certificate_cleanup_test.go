@@ -11,6 +11,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
@@ -91,6 +92,33 @@ func TestDeleteManagedCertificateObjectsInCluster(t *testing.T) {
 		for _, obj := range kept {
 			assert.True(t, exists(t, c, obj), "%T %s/%s has to stay", obj, obj.GetNamespace(), obj.GetName())
 		}
+	})
+
+	// While a Certificate exists, cert-manager re-issues its secret as soon as the secret is deleted, and
+	// the new one is owned by nothing, so it would outlive the resource. A secret owned by its
+	// Certificate is left to the garbage collector, which deletes it after the Certificate.
+	t.Run("a secret owned by the Certificate that issued it is left to the garbage collector", func(t *testing.T) {
+		issuedMeta := meta("deleted-server-ca", mock.TestNamespace, deletedLabels)
+		issuedMeta.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: certmanagerv1.SchemeGroupVersion.String(),
+			Kind:       certmanagerv1.CertificateKind,
+			Name:       "deleted-server-ca",
+			UID:        "certificate-uid",
+		}}
+		issued := &corev1.Secret{ObjectMeta: issuedMeta}
+		// Not yet given its owner: nothing else would remove it.
+		unowned := &corev1.Secret{ObjectMeta: meta("deleted-leaf", mock.TestNamespace, deletedLabels)}
+		// The -pem secrets the operator writes are owned by the resource, not by a Certificate.
+		pemMeta := meta("deleted-cert-pem", mock.TestNamespace, deletedLabels)
+		pemMeta.OwnerReferences = kube.BaseOwnerReference(deleted)
+		pem := &corev1.Secret{ObjectMeta: pemMeta}
+		c, _ := mock.NewDefaultFakeClient(issued, unowned, pem)
+
+		require.NoError(t, deleteManagedCertificateObjectsInCluster(ctx, c, "my-cluster", deleted, zap.S()))
+
+		assert.True(t, exists(t, c, issued), "the secret owned by its Certificate has to stay")
+		assert.False(t, exists(t, c, unowned), "the secret without an owner has to be removed")
+		assert.False(t, exists(t, c, pem), "the -pem secret has to be removed")
 	})
 
 	t.Run("nothing is removed for a resource without operator-managed certificates", func(t *testing.T) {
