@@ -26,6 +26,7 @@ import (
 	restclient "k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	runtime_cluster "sigs.k8s.io/controller-runtime/pkg/cluster"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
@@ -50,7 +51,7 @@ func TestReconcilerHotReload(t *testing.T) {
 	cfg := env.Shared(t).Config
 
 	scheme := testScheme()
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme})
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	require.NoError(t, err)
 
 	provider := multicluster.NewProvider()
@@ -83,7 +84,7 @@ func TestReconcilerHotReload(t *testing.T) {
 	// TestMain tears the shared control plane down after m.Run().
 	mgrCtx, mgrCancel := context.WithCancel(t.Context())
 	defer mgrCancel()
-	go func() { _ = mgr.Start(mgrCtx) }()
+	go startManager(mgrCtx, t, mgr)
 	mgr.GetCache().WaitForCacheSync(mgrCtx)
 
 	centralClient := mgr.GetClient()
@@ -143,7 +144,9 @@ func TestReconcilerDuplicateClusterNameHandover(t *testing.T) {
 
 	scheme := testScheme()
 	// The "membercluster" controller name is already registered by other tests in this process.
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Controller: config.Controller{SkipNameValidation: new(true)}})
+	// Metrics are disabled: the default :8080 listener may still be held by the previous
+	// test's manager, which shuts down asynchronously, and then Start would fail.
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: config.Controller{SkipNameValidation: new(true)}})
 	require.NoError(t, err)
 
 	provider := multicluster.NewProvider()
@@ -154,7 +157,7 @@ func TestReconcilerDuplicateClusterNameHandover(t *testing.T) {
 
 	mgrCtx, mgrCancel := context.WithCancel(t.Context())
 	defer mgrCancel()
-	go func() { _ = mgr.Start(mgrCtx) }()
+	go startManager(mgrCtx, t, mgr)
 	mgr.GetCache().WaitForCacheSync(mgrCtx)
 
 	centralClient := mgr.GetClient()
@@ -203,6 +206,14 @@ func TestReconcilerDuplicateClusterNameHandover(t *testing.T) {
 
 	require.NoError(t, centralClient.Delete(context.Background(), memberClusterCR("dup-b", "", "")))
 	require.Eventually(t, func() bool { return len(provider.Entries()) == 0 }, 10*time.Second, 50*time.Millisecond)
+}
+
+// startManager runs mgr until ctx is cancelled and fails the test if it cannot start,
+// instead of leaving the test to time out waiting on a manager that never ran.
+func startManager(ctx context.Context, t *testing.T, mgr ctrl.Manager) {
+	if err := mgr.Start(ctx); err != nil && ctx.Err() == nil {
+		t.Errorf("manager failed: %v", err)
+	}
 }
 
 // envtestKubeconfig builds a kubeconfig pointing at the envtest API server. The user
