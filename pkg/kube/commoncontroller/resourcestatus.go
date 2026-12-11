@@ -44,6 +44,10 @@ type patchValue struct {
 // can be filtered out by 'controller.shouldReconcile'
 // The "jsonPatch" merge allows to update only status field
 func patchUpdateStatus(ctx context.Context, kubeClient kubernetesClient.Client, resource v1.CustomResourceReadWriter, options ...status.Option) error {
+	// The patch response overwrites resource in place. Keep the generation the reconcile started from, so status
+	// parts written later in the same reconcile don't report a spec change that landed mid-reconcile as observed.
+	defer resource.SetGeneration(resource.GetGeneration())
+
 	payload := []patchValue{{
 		Op:   "replace",
 		Path: resource.GetStatusPath(options...),

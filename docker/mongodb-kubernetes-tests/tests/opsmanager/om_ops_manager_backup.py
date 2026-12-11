@@ -450,6 +450,11 @@ class TestBackupDatabasesAdded:
 
     def test_generations(self, ops_manager: MongoDBOpsManager):
         """There have been an update to the OM spec - all observed generations are expected to be updated"""
+        # test_fix_om only waits for the backup part; the other parts may still be reconciling the spec change.
+        ops_manager.om_status().assert_reaches_phase(Phase.Running)
+        ops_manager.appdb_status().assert_reaches_phase(Phase.Running)
+        ops_manager.backup_status().assert_reaches_phase(Phase.Running)
+
         assert ops_manager.appdb_status().get_observed_generation() == 2
         assert ops_manager.om_status().get_observed_generation() == 2
         assert ops_manager.backup_status().get_observed_generation() == 2

@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -14,7 +15,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
+	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
+	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/workflow"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 )
 
@@ -37,6 +41,36 @@ func TestStatusSubresourcePatchPaths(t *testing.T) {
 			assert.NotContains(t, got, "/", "a JSON-patch add at the root replaces the entire status")
 		})
 	}
+}
+
+func TestUpdateStatus_ObservedGenerationIsReconciledSnapshot(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+
+	stored := &omv1.MongoDBOpsManager{ObjectMeta: metav1.ObjectMeta{Name: "om", Namespace: "ns", Generation: 2}}
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&omv1.MongoDBOpsManager{}).
+		WithObjects(stored).
+		Build()
+	kubeClient := kubernetesClient.NewClient(c)
+
+	snapshot := &omv1.MongoDBOpsManager{}
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "om", Namespace: "ns"}, snapshot))
+	snapshot.Generation = 1
+
+	for _, part := range []status.Part{status.AppDb, status.OpsManager, status.Backup} {
+		_, err := UpdateStatus(ctx, kubeClient, snapshot, workflow.OK(), zap.S(), status.NewOMPartOption(part))
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, int64(1), snapshot.Generation)
+	got := &omv1.MongoDBOpsManager{}
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "om", Namespace: "ns"}, got))
+	assert.Equal(t, int64(1), got.Status.AppDbStatus.ObservedGeneration)
+	assert.Equal(t, int64(1), got.Status.OpsManagerStatus.ObservedGeneration)
+	assert.Equal(t, int64(1), got.Status.BackupStatus.ObservedGeneration)
 }
 
 // Bootstrapping /status/loadBalancer must create only the missing members:
