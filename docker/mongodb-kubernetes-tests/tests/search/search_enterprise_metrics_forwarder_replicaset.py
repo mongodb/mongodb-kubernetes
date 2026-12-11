@@ -20,11 +20,13 @@ from tests.common.search.connectivity import (
 )
 from tests.common.search.search_deployment_helper import SearchDeploymentHelper
 from tests.common.search.search_resource_names import (
+    lb_deployment_name,
     metrics_forwarder_agent_key_secret_name,
     metrics_forwarder_ca_configmap_name,
     metrics_forwarder_configmap_name,
     metrics_forwarder_deployment_name,
     metrics_forwarder_state_configmap_name,
+    mongot_statefulset_name,
 )
 from tests.conftest import get_default_operator
 from tests.constants import METRICS_FORWARDER_SA_NAME
@@ -151,7 +153,9 @@ def test_create_search_resource(mdbs: MongoDBSearch):
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
-def test_metrics_forwarder_status(om: MongoDBOpsManager, mdbs: MongoDBSearch):
+def test_metrics_forwarder_status(
+    om: MongoDBOpsManager, mdbs: MongoDBSearch, operator_installation_config: dict[str, str]
+):
     wait_for_metrics_forwarder_phase(mdbs, Phase.Running)
 
     # Per-cluster surface: single-cluster + managed LB + metrics forwarder enabled, so the
@@ -160,6 +164,22 @@ def test_metrics_forwarder_status(om: MongoDBOpsManager, mdbs: MongoDBSearch):
 
     tester = om.get_om_tester(project_name=MDB_RESOURCE_NAME)
     tester.assert_mongot_hosts_converged(mdbs.mongot_pod_hostnames())
+
+    pull_secret = operator_installation_config.get("registry.imagePullSecrets")
+    if not pull_secret:
+        logger.info("registry.imagePullSecrets is not configured, skipping the pod imagePullSecrets check")
+        return
+    apps = client.AppsV1Api()
+    templates = {
+        "mongot": apps.read_namespaced_stateful_set(mongot_statefulset_name(mdbs.name), mdbs.namespace).spec.template,
+        "envoy": apps.read_namespaced_deployment(lb_deployment_name(mdbs.name), mdbs.namespace).spec.template,
+        "metrics forwarder": apps.read_namespaced_deployment(
+            metrics_forwarder_deployment_name(mdbs.name), mdbs.namespace
+        ).spec.template,
+    }
+    for workload, template in templates.items():
+        names = [s.name for s in template.spec.image_pull_secrets or []]
+        assert pull_secret in names, f"{workload} imagePullSecrets {names} must include {pull_secret}"
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
