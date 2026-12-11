@@ -105,6 +105,13 @@ func TestMongoDBSearchCELValidation(t *testing.T) {
 			errorContains: "exactly one of managed or unmanaged must be set",
 		},
 		{
+			name: "circuit breaker with a fixed retry limit (budgetPercent 0) is accepted",
+			create: []searchv1.ClusterSpec{{LoadBalancer: managedLBWithCircuitBreaker(searchv1.EnvoyCircuitBreaker{
+				MaxConnections: new(uint32(1)), MaxPendingRequests: new(uint32(1)), MaxRequests: new(uint32(1)),
+				RetryBudget: &searchv1.EnvoyRetryBudget{BudgetPercent: new(uint32(0)), MinRetryConcurrency: new(uint32(1))},
+			})}},
+		},
+		{
 			name: "cluster names are required when more than one cluster is specified",
 			create: []searchv1.ClusterSpec{
 				{Index: new(int32(0))},
@@ -169,6 +176,10 @@ func TestMongoDBSearchCELValidation(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.errorContains)
 		})
 	}
+}
+
+func managedLBWithCircuitBreaker(cb searchv1.EnvoyCircuitBreaker) *searchv1.LoadBalancerConfig {
+	return &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{CircuitBreaker: &cb}}
 }
 
 // TestMongoDBSearchCELValidationSourceOIDC proves the spec.source.oidc CEL rules on a
