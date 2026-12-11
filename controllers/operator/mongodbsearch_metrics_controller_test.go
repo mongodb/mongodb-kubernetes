@@ -878,10 +878,21 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 		crossCluster        bool
 		wantIdx             int
 		wantStateKey        string
+		operatorPullSecret  string
+		userPullSecrets     []corev1.LocalObjectReference
+		wantPullSecrets     []corev1.LocalObjectReference
 	}{
 		{name: "legacy single cluster"},
-		{name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true, wantStateKey: "member-a"},
-		{name: "operator-per-cluster", clusters: []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}, operatorClusterName: "cluster-b", wantIdx: 7, wantStateKey: "cluster-b"},
+		{
+			name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true, wantStateKey: "member-a",
+			operatorPullSecret: "operator-pull-secret", wantPullSecrets: []corev1.LocalObjectReference{{Name: "operator-pull-secret"}},
+		},
+		{
+			name: "operator-per-cluster", clusters: []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}, operatorClusterName: "cluster-b", wantIdx: 7, wantStateKey: "cluster-b",
+			operatorPullSecret: "operator-pull-secret",
+			userPullSecrets:    []corev1.LocalObjectReference{{Name: "user-pull-secret"}},
+			wantPullSecrets:    []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -889,6 +900,14 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 			search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
 			if tc.clusters != nil {
 				search.Spec.Clusters = tc.clusters
+			}
+			if tc.operatorPullSecret != "" {
+				t.Setenv(util.ImagePullSecrets, tc.operatorPullSecret)
+			}
+			if tc.userPullSecrets != nil {
+				search.Spec.Observability.MetricsForwarder.Deployment = &v1.DeploymentConfiguration{SpecWrapper: v1.DeploymentSpecWrapper{Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ImagePullSecrets: tc.userPullSecrets}},
+				}}}
 			}
 			projectCM := newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL)
 			central := mock.NewEmptyFakeClientBuilder().
@@ -913,6 +932,7 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 			assert.Equal(t, testDefaultImage, dep.Spec.Template.Spec.Containers[0].Image)
 			assert.Equal(t, corev1.PullAlways, dep.Spec.Template.Spec.Containers[0].ImagePullPolicy)
 			assert.Equal(t, "metrics-forwarder", dep.Spec.Template.Spec.Containers[0].Name)
+			assert.Equal(t, tc.wantPullSecrets, dep.Spec.Template.Spec.ImagePullSecrets)
 			if tc.crossCluster {
 				assert.Empty(t, dep.GetOwnerReferences(), "no owner ref across cluster boundaries")
 				err := central.Get(t.Context(), types.NamespacedName{

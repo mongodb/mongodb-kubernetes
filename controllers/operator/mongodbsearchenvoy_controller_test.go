@@ -33,6 +33,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 )
 
@@ -1206,37 +1207,68 @@ func TestEnsureDeployment_Replicas(t *testing.T) {
 		},
 	}
 	for _, tc := range []struct {
+		name                 string
 		lbReplicas           *int32
 		expectedDeplReplicas int32
+		operatorPullSecret   string
+		userPullSecrets      []corev1.LocalObjectReference
+		expectedPullSecrets  []corev1.LocalObjectReference
 	}{
-		// defaults to 1 if replicas is not set in search resource
 		{
+			name:                 "defaults to 1 if replicas is not set in search resource",
 			expectedDeplReplicas: 1,
 		},
 		{
+			name:                 "operator pull secret",
 			lbReplicas:           new(int32(3)),
 			expectedDeplReplicas: 3,
+			operatorPullSecret:   "operator-pull-secret",
+			expectedPullSecrets:  []corev1.LocalObjectReference{{Name: "operator-pull-secret"}},
 		},
 		{
+			name:                 "operator pull secret merged with user override",
 			lbReplicas:           new(int32(4)),
 			expectedDeplReplicas: 4,
+			operatorPullSecret:   "operator-pull-secret",
+			userPullSecrets:      []corev1.LocalObjectReference{{Name: "user-pull-secret"}},
+			expectedPullSecrets:  []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}},
+		},
+		{
+			name:                 "operator pull secret already in user override is not duplicated",
+			expectedDeplReplicas: 1,
+			operatorPullSecret:   "operator-pull-secret",
+			userPullSecrets:      []corev1.LocalObjectReference{{Name: "operator-pull-secret"}, {Name: "user-pull-secret"}},
+			expectedPullSecrets:  []corev1.LocalObjectReference{{Name: "operator-pull-secret"}, {Name: "user-pull-secret"}},
 		},
 	} {
-		search.Spec.Clusters[0].LoadBalancer.Managed.Replicas = tc.lbReplicas
-		// cluster "a" is at index 0.
-		require.NoError(t, r.ensureDeployment(context.Background(), search, `{"x":1}`, newClusterWorkItem(search, "a", 0, r.kubeClient, r.memberClients, r.operatorClusterName), search.GetManagedLBForCluster("a"), nil, zap.S()))
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.operatorPullSecret != "" {
+				t.Setenv(util.ImagePullSecrets, tc.operatorPullSecret)
+			}
+			managed := search.Spec.Clusters[0].LoadBalancer.Managed
+			managed.Replicas = tc.lbReplicas
+			managed.Deployment = nil
+			if tc.userPullSecrets != nil {
+				managed.Deployment = &v1.DeploymentConfiguration{SpecWrapper: v1.DeploymentSpecWrapper{Spec: appsv1.DeploymentSpec{
+					Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ImagePullSecrets: tc.userPullSecrets}},
+				}}}
+			}
+			// cluster "a" is at index 0.
+			require.NoError(t, r.ensureDeployment(context.Background(), search, `{"x":1}`, newClusterWorkItem(search, "a", 0, r.kubeClient, r.memberClients, r.operatorClusterName), search.GetManagedLBForCluster("a"), nil, zap.S()))
 
-		dep := &appsv1.Deployment{}
-		require.NoError(t, memberA.Get(context.Background(),
-			types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}, dep))
-		require.NotNil(t, dep.Spec.Replicas)
-		assert.Equal(t, tc.expectedDeplReplicas, *dep.Spec.Replicas, "envoy replicas must be set to the same value configured in search resource")
-		assert.Empty(t, dep.OwnerReferences)
+			dep := &appsv1.Deployment{}
+			require.NoError(t, memberA.Get(context.Background(),
+				types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}, dep))
+			require.NotNil(t, dep.Spec.Replicas)
+			assert.Equal(t, tc.expectedDeplReplicas, *dep.Spec.Replicas, "envoy replicas must be set to the same value configured in search resource")
+			assert.Equal(t, tc.expectedPullSecrets, dep.Spec.Template.Spec.ImagePullSecrets)
+			assert.Empty(t, dep.OwnerReferences)
 
-		memberA.Delete(context.Background(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-			Name:      dep.Name,
-			Namespace: dep.Namespace,
-		}})
+			memberA.Delete(context.Background(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+				Name:      dep.Name,
+				Namespace: dep.Namespace,
+			}})
+		})
 	}
 }
 

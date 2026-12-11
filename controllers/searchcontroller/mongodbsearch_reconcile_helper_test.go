@@ -39,6 +39,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/mongot"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
 	"github.com/mongodb/mongodb-kubernetes/pkg/tls"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/maputil"
 )
 
@@ -4044,6 +4045,7 @@ func TestReconcileSharded_CreatesPerShardResources(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("test-search-search-0-%s", shardName), sts.Name)
 		assert.Equal(t, "test-ns", sts.Namespace)
 		assert.Equal(t, shardName, sts.Labels["shard"])
+		assert.Empty(t, sts.Spec.Template.Spec.ImagePullSecrets, "no pull secret without IMAGE_PULL_SECRETS")
 	}
 
 	// Verify per-shard ConfigMaps; each shard's config.yml carries the cluster's
@@ -4598,7 +4600,11 @@ func TestReconcileReplicaSet_CreatesResources(t *testing.T) {
 	// User label overrides must survive on the StatefulSet, but never displace
 	// the ownership labels applied after them. The override replaces the object
 	// labels wholesale, so it re-supplies the app label asserted below.
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 	search.Spec.Clusters[0].StatefulSetConfiguration = &v1.StatefulSetConfiguration{
+		SpecWrapper: v1.StatefulSetSpecWrapper{Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}},
+		}}}},
 		MetadataWrapper: v1.StatefulSetMetadataWrapper{
 			Labels: map[string]string{
 				"app":                                "test-search-search-0-svc",
@@ -4702,6 +4708,8 @@ func TestReconcileReplicaSet_CreatesResources(t *testing.T) {
 	assert.Equal(t, "test-search-search-0-svc", sts.Labels["app"])
 	assert.Empty(t, sts.Labels["shard"])
 	assert.Equal(t, "custom-value", sts.Labels["custom-label"])
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets,
+		"the operator pull secret is appended to the user's override")
 	// Owner-ref back to the MongoDBSearch CR drives PVC reclaim via GC on CR delete.
 	// assertSearchOwnershipLabels also pins that the "wrong-*" user overrides above
 	// did not displace the ownership labels.
