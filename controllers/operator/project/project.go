@@ -73,8 +73,7 @@ func ReadProject(ctx context.Context, config mdbv1.ProjectConfig, credentials md
 
 	organization, err := FindOrganization(ctx, config.OrgID, config.ProjectName, conn, log)
 	if err != nil {
-		var apiErr *apierror.Error
-		if errors.As(err, &apiErr) && apiErr.ErrorCode == apierror.OrganizationNotFound {
+		if apiErr, ok := errors.AsType[*apierror.Error](err); ok && apiErr.ErrorCode == apierror.OrganizationNotFound {
 			return nil, nil
 		}
 		return nil, err

@@ -40,13 +40,10 @@ func New(err error) error {
 	if err == nil {
 		return nil
 	}
-	var v *Error
-	switch {
-	case errors.As(err, &v):
+	if v, ok := errors.AsType[*Error](err); ok {
 		return v
-	default:
-		return &Error{Detail: err.Error()}
 	}
+	return &Error{Detail: err.Error()}
 }
 
 // NewNonNil returns empty 'Error' if the incoming parameter is nil. This allows to perform the checks for

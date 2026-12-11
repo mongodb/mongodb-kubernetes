@@ -12,7 +12,7 @@ func GetMultiPodName(stsName string, clusterNum, podNum int) string {
 }
 
 func GetMultiServiceName(stsName string, clusterNum, podNum int) string {
-	return fmt.Sprintf("%s-svc", GetMultiPodName(stsName, clusterNum, podNum))
+	return GetServiceName(GetMultiPodName(stsName, clusterNum, podNum))
 }
 
 func GetMultiHeadlessServiceName(stsName string, clusterNum int) string {
@@ -32,16 +32,22 @@ func GetMultiExternalServiceName(stsName string, clusterNum, podNum int) string 
 }
 
 func GetMultiServiceFQDN(stsName string, namespace string, clusterNum int, podNum int, clusterDomain string) string {
+	return GetMultiServiceFQDNForPod(GetMultiPodName(stsName, clusterNum, podNum), namespace, clusterDomain)
+}
+
+// GetMultiServiceFQDNForPod returns the FQDN of the per-pod service a multi-cluster pod is addressed by.
+func GetMultiServiceFQDNForPod(podName string, namespace string, clusterDomain string) string {
 	domain := "cluster.local"
 	if len(clusterDomain) > 0 {
 		domain = strings.TrimPrefix(clusterDomain, ".")
 	}
 
-	return fmt.Sprintf("%s.%s.svc.%s", GetMultiServiceName(stsName, clusterNum, podNum), namespace, domain)
+	return fmt.Sprintf("%s.%s.svc.%s", GetServiceName(podName), namespace, domain)
 }
 
-func GetMultiServiceExternalDomain(stsName, externalDomain string, clusterNum, podNum int) string {
-	return fmt.Sprintf("%s.%s", GetMultiPodName(stsName, clusterNum, podNum), externalDomain)
+// GetPodExternalFQDN returns the hostname of a pod published under an external domain.
+func GetPodExternalFQDN(podName, externalDomain string) string {
+	return fmt.Sprintf("%s.%s", podName, externalDomain)
 }
 
 // GetMultiClusterProcessHostnames returns the agent hostnames, which they should be registered in OM in multi-cluster mode.
@@ -63,10 +69,15 @@ func GetMultiClusterProcessHostnamesAndPodNames(stsName, namespace string, clust
 }
 
 func GetMultiClusterPodServiceFQDN(stsName string, namespace string, clusterNum int, externalDomain *string, podNum int, clusterDomain string) string {
+	return GetMultiClusterPodServiceFQDNForPod(GetMultiPodName(stsName, clusterNum, podNum), namespace, externalDomain, clusterDomain)
+}
+
+// GetMultiClusterPodServiceFQDNForPod returns the hostname a multi-cluster pod is registered with in the automation config.
+func GetMultiClusterPodServiceFQDNForPod(podName string, namespace string, externalDomain *string, clusterDomain string) string {
 	if externalDomain != nil {
-		return GetMultiServiceExternalDomain(stsName, *externalDomain, clusterNum, podNum)
+		return GetPodExternalFQDN(podName, *externalDomain)
 	}
-	return GetMultiServiceFQDN(stsName, namespace, clusterNum, podNum, clusterDomain)
+	return GetMultiServiceFQDNForPod(podName, namespace, clusterDomain)
 }
 
 func GetServiceDomain(namespace string, clusterDomain string, externalDomain *string) string {
@@ -110,7 +121,7 @@ func GetDNSNames(statefulSetName, service, namespace, clusterDomain string, repl
 
 func GetPodFQDN(podName string, serviceName string, namespace string, clusterDomain string, externalDomain *string) string {
 	if externalDomain != nil && len(*externalDomain) > 0 {
-		return fmt.Sprintf("%s.%s", podName, *externalDomain)
+		return GetPodExternalFQDN(podName, *externalDomain)
 	} else {
 		return fmt.Sprintf("%s.%s", podName, GetServiceFQDN(serviceName, namespace, clusterDomain))
 	}

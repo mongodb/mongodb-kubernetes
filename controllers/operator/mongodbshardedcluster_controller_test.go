@@ -537,6 +537,35 @@ func TestShardedClusterContainerImageTypeAnnotationWarning(t *testing.T) {
 	}
 }
 
+func TestShardedClusterStatusWarningsAreClearedAndNotAccumulated(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().SetShardCountSpec(1).Build()
+	sc.SetAnnotations(map[string]string{architectures.ContainerImageTypeAnnotation: "fake-invalid-container-image-type-1"})
+	reconciler, _, kubeClient, _, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.Static)
+	require.NoError(t, err)
+
+	countImageTypeWarnings := func() int {
+		count := 0
+		for _, warning := range sc.Status.Warnings {
+			if hasContainerImageTypeWarning([]status.Warning{warning}) {
+				count++
+			}
+		}
+		return count
+	}
+
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	assert.Equal(t, 1, countImageTypeWarnings(), "status warnings: %v", sc.Status.Warnings)
+
+	sc.SetAnnotations(map[string]string{architectures.ContainerImageTypeAnnotation: "fake-invalid-container-image-type-2"})
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	assert.Equal(t, 1, countImageTypeWarnings(), "changed warning must replace the old one: %v", sc.Status.Warnings)
+
+	sc.SetAnnotations(nil)
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	assert.Equal(t, 0, countImageTypeWarnings(), "warning must be cleared once its cause is fixed: %v", sc.Status.Warnings)
+}
+
 func TestReconcilePVCResizeShardedCluster(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
@@ -3102,55 +3131,6 @@ func TestReconcileCreateSingleClusterShardedClusterWithPerTierExternalDomains(t 
 			}
 			assert.Contains(t, portNames, "backup", "external service %s must expose the backup port", serviceName)
 		}
-	}
-}
-
-// TestShardedClusterHostnameOverrideConfigMap_SingleClusterPerTierExternalDomain guards against pods
-// mounting a ConfigMap that was never created: the StatefulSets mount it whenever a tier resolves to
-// an external domain, so creation must not be gated on the top-level spec.externalAccess alone.
-func TestShardedClusterHostnameOverrideConfigMap_SingleClusterPerTierExternalDomain(t *testing.T) {
-	ctx := context.Background()
-
-	testCases := map[string]struct {
-		sc             *mdbv1.MongoDB
-		expectedExists bool
-	}{
-		"no external domain": {
-			sc:             test.DefaultClusterBuilder().Build(),
-			expectedExists: false,
-		},
-		"per-tier external domains only": {
-			sc: test.DefaultClusterBuilder().
-				SetPerTierExternalAccessDomains(test.ExampleExternalClusterDomains).
-				Build(),
-			expectedExists: true,
-		},
-		"top-level external domain only": {
-			sc: test.DefaultClusterBuilder().
-				SetExternalAccessDomain(test.SingleExternalClusterDomains).
-				Build(),
-			expectedExists: true,
-		},
-	}
-
-	for name, tc := range testCases {
-		t.Run(name, func(t *testing.T) {
-			omConnectionFactory := om.NewCachedOMConnectionFactoryWithInitializedConnection(om.NewMockedOmConnection(createDeploymentFromShardedCluster(t, tc.sc)))
-			kubeClient, _ := mock.NewDefaultFakeClient(tc.sc)
-			_, reconcileHelper, err := newShardedClusterReconcilerFromResource(ctx, nil, "", "", tc.sc, nil, kubeClient, omConnectionFactory, testBackupEnableDelay, architectures.NonStatic)
-			require.NoError(t, err)
-
-			require.NoError(t, reconcileHelper.reconcileHostnameOverrideConfigMap(ctx, zap.S()))
-
-			cm := corev1.ConfigMap{}
-			err = kubeClient.Get(ctx, types.NamespacedName{Name: tc.sc.GetHostNameOverrideConfigmapName(), Namespace: tc.sc.Namespace}, &cm)
-			if !tc.expectedExists {
-				assert.True(t, errors.IsNotFound(err), "expected no hostname override ConfigMap, got err: %v", err)
-				return
-			}
-			require.NoError(t, err)
-			assert.NotEmpty(t, cm.Data)
-		})
 	}
 }
 

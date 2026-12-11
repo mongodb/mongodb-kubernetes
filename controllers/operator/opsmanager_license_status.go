@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"errors"
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -8,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
+	"github.com/mongodb/mongodb-kubernetes/controllers/om/apierror"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/workflow"
 )
 
@@ -20,6 +22,10 @@ const (
 
 // reportLicenseActive sets LicenseActive to the license Ops Manager holds, whoever installed it.
 func (h *LicenseReconcilerHelper) reportLicenseActive() {
+	if h.readErr != nil {
+		h.setLicenseActive(metav1.ConditionUnknown, status.ReasonLicenseUnknown, fmt.Sprintf("License state is unknown: %s.", h.readErr))
+		return
+	}
 	if h.observed == nil {
 		return
 	}
@@ -50,6 +56,10 @@ func (h *LicenseReconcilerHelper) reportLicenseActive() {
 		message += fmt.Sprintf(" Holder ID %s.", h.holderID)
 	}
 
+	h.setLicenseActive(active, reason, message)
+}
+
+func (h *LicenseReconcilerHelper) setLicenseActive(active metav1.ConditionStatus, reason, message string) {
 	condition := status.LicenseActiveCondition(active, reason, message)
 	condition.ObservedGeneration = h.opsManager.GetGeneration()
 	_ = meta.SetStatusCondition(&h.opsManager.Status.OpsManagerStatus.Conditions, condition)
@@ -85,4 +95,19 @@ func operatorManagedLicense(managed bool, reason, message string) workflow.Statu
 
 func licenseFailed(err error) workflow.Status {
 	return workflow.Failed(err).WithAdditionalOptions(status.NewLicenseStatusOptionWithCondition(status.OperatorManagedLicenseCondition(false, status.ReasonLicenseFailed, err.Error())))
+}
+
+// licenseRequestFailed returns Pending when Ops Manager gave no answer or a server error, such as while
+// its AppDB has no primary.
+func licenseRequestFailed(err error) workflow.Status {
+	if licenseRequestUnanswered(err) {
+		return workflow.Pending("Waiting for Ops Manager to handle the license request: %s", err.Error())
+	}
+	return licenseFailed(err)
+}
+
+// licenseRequestUnanswered reports whether Ops Manager gave no answer or a server error to a license request.
+func licenseRequestUnanswered(err error) bool {
+	apiErr, ok := errors.AsType[*apierror.Error](err)
+	return ok && (apiErr.Status == nil || apiErr.IsServerError())
 }
