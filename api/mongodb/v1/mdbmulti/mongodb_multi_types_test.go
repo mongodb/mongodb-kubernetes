@@ -428,3 +428,71 @@ func TestMongoDBMultiCluster_UnmarshalDefaultsAppDBAuth(t *testing.T) {
 	assert.Equal(t, []mdb.AuthMode{util.SCRAM}, mrs.Spec.Security.Authentication.Modes)
 	assert.True(t, mrs.Spec.Security.Authentication.IgnoreUnknownUsers)
 }
+
+func TestEffectiveInternalConnectivityAnnotations(t *testing.T) {
+	internalConnectivity := func(annotations map[string]string) *mdb.InternalConnectivityConfiguration {
+		return &mdb.InternalConnectivityConfiguration{Annotations: annotations}
+	}
+
+	tests := []struct {
+		name        string
+		spec        MongoDBMultiSpec
+		clusterName string
+		expected    map[string]string
+	}{
+		{
+			name:        "nil when nothing is set",
+			spec:        MongoDBMultiSpec{ClusterSpecList: defaultTestClusterSpecList()},
+			clusterName: "cluster-1",
+			expected:    nil,
+		},
+		{
+			name: "top level only",
+			spec: MongoDBMultiSpec{
+				DbCommonSpec:    mdb.DbCommonSpec{InternalConnectivity: internalConnectivity(map[string]string{"team": "db"})},
+				ClusterSpecList: defaultTestClusterSpecList(),
+			},
+			clusterName: "cluster-1",
+			expected:    map[string]string{"team": "db"},
+		},
+		{
+			name: "cluster item only",
+			spec: MongoDBMultiSpec{
+				ClusterSpecList: mdb.ClusterSpecList{
+					{ClusterName: "cluster-1", Members: 3, InternalConnectivity: internalConnectivity(map[string]string{"zone": "a"})},
+				},
+			},
+			clusterName: "cluster-1",
+			expected:    map[string]string{"zone": "a"},
+		},
+		{
+			name: "cluster item wins on key conflicts",
+			spec: MongoDBMultiSpec{
+				DbCommonSpec: mdb.DbCommonSpec{InternalConnectivity: internalConnectivity(map[string]string{"team": "db", "conflict": "top"})},
+				ClusterSpecList: mdb.ClusterSpecList{
+					{ClusterName: "cluster-1", Members: 3, InternalConnectivity: internalConnectivity(map[string]string{"conflict": "item"})},
+				},
+			},
+			clusterName: "cluster-1",
+			expected:    map[string]string{"team": "db", "conflict": "item"},
+		},
+		{
+			name: "different cluster is ignored",
+			spec: MongoDBMultiSpec{
+				DbCommonSpec: mdb.DbCommonSpec{InternalConnectivity: internalConnectivity(map[string]string{"team": "db"})},
+				ClusterSpecList: mdb.ClusterSpecList{
+					{ClusterName: "cluster-1", Members: 3, InternalConnectivity: internalConnectivity(map[string]string{"conflict": "item"})},
+					{ClusterName: "cluster-2", Members: 1},
+				},
+			},
+			clusterName: "cluster-2",
+			expected:    map[string]string{"team": "db"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, tt.spec.EffectiveInternalConnectivityAnnotations(tt.clusterName))
+		})
+	}
+}
