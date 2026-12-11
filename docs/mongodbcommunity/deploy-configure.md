@@ -36,13 +36,21 @@ To deploy your first replica set:
 
 4. The Community Kubernetes Operator creates secrets that contains users' connection strings and credentials.
 
-   The secrets follow this naming convention: `<metadata.name>-<auth-db>-<username>`, where:
+   The secrets follow this naming convention: `<metadata.name>-<auth-db>-<username>-<hash>`, where:
 
    | Variable | Description | Value in Sample |
    |----|----|----|
    | `<metadata.name>` | Name of the MongoDB database resource. | `example-mongodb` |
    | `<auth-db>` | [Authentication database](https://www.mongodb.com/docs/manual/core/security-users/#std-label-user-authentication-database) where you defined the database user. | `admin` |
    | `<username>` | Username of the database user. | `my-user` |
+   | `<hash>` | Short suffix derived from the resource namespace and name, database, and username. It stops two resources from generating the same Secret name. | `1a2b3c4d5e6f7890` |
+
+   **NOTE**: An existing deployment can keep the previous default name,
+   `<metadata.name>-<auth-db>-<username>`. The operator reuses that name only
+   if it controls the Secret, the Secret stores the same user, no other user
+   claims the name, and the Secret with the hashed name does not exist.
+   Check the actual Secret name after an upgrade before changing application
+   references.
 
    **NOTE**: Alternatively, you can specify an optional
    `users[i].connectionStringSecretName` field in the
@@ -81,7 +89,7 @@ To deploy your first replica set:
        - name: "CONNECTION_STRING"
          valueFrom:
            secretKeyRef:
-             name: <metadata.name>-<auth-db>-<username>
+             name: <connection-string-secret-name>
              key: connectionString.standardSrv
 
 5. Connect to one of your application's pods in the Kubernetes cluster:

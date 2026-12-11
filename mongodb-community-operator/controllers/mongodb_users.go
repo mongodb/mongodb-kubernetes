@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1"
 	"github.com/mongodb/mongodb-kubernetes/pkg/authentication/authtypes"
@@ -40,19 +41,85 @@ func (r ReplicaSetReconciler) ensureUserResources(ctx context.Context, mdb mdbv1
 	return nil
 }
 
+// connectionStringSecretName returns the Secret name this user writes to. A
+// generated name is the hashed name, unless this resource already controls a
+// Secret under the pre-hash name for this same user and the hashed name does
+// not exist yet.
+func (r ReplicaSetReconciler) connectionStringSecretName(ctx context.Context, mdb mdbv1.MongoDBCommunity, user authtypes.User) (string, error) {
+	if user.ConnectionStringSecretNameExplicit {
+		return user.ConnectionStringSecretName, nil
+	}
+
+	// GetAuthUsers already resolved the generated name for this user.
+	generated := user.ConnectionStringSecretName
+	specUser := mdbv1.MongoDBUser{DB: user.Database, Name: user.Username}
+	legacy := specUser.GetLegacyConnectionStringSecretName(mdb.Name)
+	if legacy == generated {
+		return generated, nil
+	}
+
+	// One legacy name can match several users. It then represents at most one of
+	// them, so none may reuse it. Only users that write to the same namespace can
+	// compete for this Secret. An explicit user competes through the name it
+	// asked for, a generated user through the legacy name.
+	legacyClaims := 0
+	for _, u := range mdb.GetAuthUsers() {
+		if u.ConnectionStringSecretNamespace != user.ConnectionStringSecretNamespace {
+			continue
+		}
+		claimed := u.ConnectionStringSecretName
+		if !u.ConnectionStringSecretNameExplicit {
+			claimed = (mdbv1.MongoDBUser{DB: u.Database, Name: u.Username}).GetLegacyConnectionStringSecretName(mdb.Name)
+		}
+		if claimed == legacy {
+			legacyClaims++
+		}
+	}
+	if legacyClaims > 1 {
+		return generated, nil
+	}
+
+	legacySecret, err := r.client.GetSecret(ctx, types.NamespacedName{Name: legacy, Namespace: user.ConnectionStringSecretNamespace})
+	if err != nil {
+		if apiErrors.IsNotFound(err) {
+			return generated, nil
+		}
+		return "", err
+	}
+	// Two users can normalize to one legacy name. Keep the Secret only for the
+	// user it stores, so the other user gets a distinct hashed name.
+	if !metav1.IsControlledBy(&legacySecret, &mdb) || string(legacySecret.Data["username"]) != user.Username {
+		return generated, nil
+	}
+
+	// Keep the legacy name only while the hashed name does not exist, so two
+	// Secrets never describe one user.
+	if _, err := r.client.GetSecret(ctx, types.NamespacedName{Name: generated, Namespace: user.ConnectionStringSecretNamespace}); apiErrors.IsNotFound(err) {
+		return legacy, nil
+	} else if err != nil {
+		return "", err
+	}
+	return generated, nil
+}
+
 // updateConnectionStringSecrets updates secrets where user specific connection strings are stored.
 // The client applications can mount these secrets and connect to the mongodb cluster
 func (r ReplicaSetReconciler) updateConnectionStringSecrets(ctx context.Context, mdb mdbv1.MongoDBCommunity) error {
 	// Check every target secret and read every password before writing anything. A failed
 	// reconcile skips cleanup, so failing on a later user would orphan earlier writes.
 	type userWithPassword struct {
-		user authtypes.User
-		pwd  string
+		user      authtypes.User
+		name      string
+		namespace string
+		pwd       string
 	}
 	var toWrite []userWithPassword
 
 	for _, user := range mdb.GetAuthUsers() {
-		secretName := user.ConnectionStringSecretName
+		secretName, err := r.connectionStringSecretName(ctx, mdb, user)
+		if err != nil {
+			return err
+		}
 
 		existingSecret, err := r.client.GetSecret(ctx, types.NamespacedName{
 			Name:      secretName,
@@ -61,8 +128,11 @@ func (r ReplicaSetReconciler) updateConnectionStringSecrets(ctx context.Context,
 		if err != nil && !apiErrors.IsNotFound(err) {
 			return err
 		}
-		if err == nil && !secret.HasOwnerReferences(existingSecret, mdb.GetOwnerReferences()) {
-			return fmt.Errorf("connection string secret %s already exists and is not managed by the operator", secretName)
+		if err == nil && !metav1.IsControlledBy(&existingSecret, &mdb) {
+			return secret.OwnerConflictError{NamespacedName: types.NamespacedName{
+				Name:      secretName,
+				Namespace: user.ConnectionStringSecretNamespace,
+			}}
 		}
 
 		pwd := ""
@@ -79,13 +149,18 @@ func (r ReplicaSetReconciler) updateConnectionStringSecrets(ctx context.Context,
 				return err
 			}
 		}
-		toWrite = append(toWrite, userWithPassword{user: user, pwd: pwd})
+		toWrite = append(toWrite, userWithPassword{
+			user:      user,
+			name:      secretName,
+			namespace: user.ConnectionStringSecretNamespace,
+			pwd:       pwd,
+		})
 	}
 
 	for _, u := range toWrite {
 		connectionStringSecret := secret.Builder().
-			SetName(u.user.ConnectionStringSecretName).
-			SetNamespace(u.user.ConnectionStringSecretNamespace).
+			SetName(u.name).
+			SetNamespace(u.namespace).
 			SetAnnotations(u.user.ConnectionStringSecretAnnotations).
 			SetField("connectionString.standard", mdb.MongoAuthUserURI(u.user, u.pwd)).
 			SetField("connectionString.standardSrv", mdb.MongoAuthUserSRVURI(u.user, u.pwd)).
@@ -94,7 +169,7 @@ func (r ReplicaSetReconciler) updateConnectionStringSecrets(ctx context.Context,
 			SetOwnerReferences(mdb.GetOwnerReferences()).
 			Build()
 
-		if err := secret.CreateOrUpdate(ctx, r.client, connectionStringSecret); err != nil {
+		if err := secret.CreateOrUpdateIfOwned(ctx, r.client, connectionStringSecret, mdb.GetOwnerReferences()); err != nil {
 			return err
 		}
 

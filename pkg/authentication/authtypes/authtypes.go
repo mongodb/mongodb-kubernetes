@@ -69,6 +69,11 @@ type User struct {
 	// Note: there will be one secret with connection strings per user created.
 	ConnectionStringSecretName string
 
+	// ConnectionStringSecretNameExplicit is true when ConnectionStringSecretName came
+	// from the resource spec instead of being generated. A chosen name can equal the
+	// generated name, so the value cannot be inferred from the name.
+	ConnectionStringSecretNameExplicit bool
+
 	// ConnectionStringSecretNamespace is the namespace of the secret object created by the operator which exposes the connection strings for the user.
 	ConnectionStringSecretNamespace string `json:"connectionStringSecretNamespace,omitempty"`
 

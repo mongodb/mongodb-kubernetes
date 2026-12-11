@@ -3,6 +3,7 @@ package util
 import (
 	"context"
 	"crypto/md5" //nolint //Part of the algorithm
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"net/url"
@@ -40,6 +41,22 @@ func NormalizeName(name string) string {
 		name = name[0:validation.DNS1123SubdomainMaxLength]
 	}
 	return name
+}
+
+// GenerateNameWithHash appends a stable 16-hex suffix derived from identity to a
+// normalized base. The suffix makes the name unique across owners that could
+// otherwise produce the same base. The base is truncated and trimmed so the
+// result stays a valid DNS subdomain.
+func GenerateNameWithHash(base, identity string) string {
+	sum := sha256.Sum256([]byte(identity))
+	suffix := hex.EncodeToString(sum[:8])
+	maxBase := validation.DNS1123SubdomainMaxLength - 1 - len(suffix)
+
+	base = strings.Trim(base, "-.")
+	if len(base) > maxBase {
+		base = strings.Trim(base[:maxBase], "-.")
+	}
+	return base + "-" + suffix
 }
 
 // FindLeftDifference finds the difference between arrays of string - the elements that are present in "left" but absent

@@ -2,10 +2,12 @@ package util
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/identifiable"
 )
@@ -392,4 +394,18 @@ func TestContainsLineBreakOrNUL(t *testing.T) {
 	assert.True(t, ContainsLineBreakOrNUL("a\nb"))
 	assert.True(t, ContainsLineBreakOrNUL("a\rb"))
 	assert.True(t, ContainsLineBreakOrNUL("a\x00b"))
+}
+
+func TestGenerateNameWithHash(t *testing.T) {
+	base := NormalizeName("a-b-c-d")
+	a := GenerateNameWithHash(base, "ns\x00a-b\x00c\x00d")
+	b := GenerateNameWithHash(base, "ns\x00a\x00b-c\x00d")
+	assert.NotEqual(t, a, b, "different owners must not share a generated name")
+	assert.Equal(t, a, GenerateNameWithHash(base, "ns\x00a-b\x00c\x00d"), "the name must be stable")
+	assert.LessOrEqual(t, len(a), validation.DNS1123SubdomainMaxLength)
+
+	long := strings.Repeat("a.", 120) + "b"
+	got := GenerateNameWithHash(long, "id")
+	assert.Empty(t, validation.IsDNS1123Subdomain(got))
+	assert.NotContains(t, got, ".-")
 }

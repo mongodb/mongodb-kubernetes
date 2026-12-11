@@ -129,6 +129,7 @@ func TestReplicaSetReconcilerCleanupPemSecret(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        "my-rs",
 			Namespace:   "my-ns",
+			UID:         "my-rs-uid",
 			Annotations: map[string]string{},
 		},
 		Spec: mdbv1.MongoDBCommunitySpec{
@@ -166,8 +167,10 @@ func TestReplicaSetReconcilerCleanupPemSecret(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "CERT", string(secret.Data["tls.crt"]))
 	assert.Equal(t, "KEY", string(secret.Data["tls.key"]))
+	secret.OwnerReferences = mdb.GetOwnerReferences()
+	assert.NoError(t, r.client.Update(ctx, &secret))
 
-	r.cleanupPemSecret(ctx, mdb.Spec, lastAppliedSpec, "my-ns")
+	r.cleanupPemSecret(ctx, mdb, lastAppliedSpec)
 
 	_, err = r.client.GetSecret(ctx, mdb.AgentCertificatePemSecretNamespacedName())
 	assert.Error(t, err)
@@ -183,7 +186,7 @@ func TestReplicaSetReconcilerCleanupConnectionStringSecrets(t *testing.T) {
 	})
 
 	t.Run("no change same resource", func(t *testing.T) {
-		actual := getConnectionStringSecretsToDelete(lastApplied.Spec, lastApplied.Spec, "my-rs")
+		actual := getConnectionStringSecretsToDelete(lastApplied.Spec, lastApplied.Spec, "my-rs", "my-ns")
 
 		assert.Equal(t, []string(nil), actual)
 	})
@@ -206,7 +209,7 @@ func TestReplicaSetReconcilerCleanupConnectionStringSecrets(t *testing.T) {
 			},
 		)
 
-		actual := getConnectionStringSecretsToDelete(current.Spec, lastApplied.Spec, "my-rs")
+		actual := getConnectionStringSecretsToDelete(current.Spec, lastApplied.Spec, "my-rs", "my-ns")
 
 		assert.Equal(t, []string(nil), actual)
 	})
@@ -221,7 +224,7 @@ func TestReplicaSetReconcilerCleanupConnectionStringSecrets(t *testing.T) {
 		})
 
 		expected := []string{"connection-string-secret"}
-		actual := getConnectionStringSecretsToDelete(current.Spec, lastApplied.Spec, "my-rs")
+		actual := getConnectionStringSecretsToDelete(current.Spec, lastApplied.Spec, "my-rs", "my-ns")
 
 		assert.Equal(t, expected, actual)
 	})
@@ -253,7 +256,31 @@ func TestReplicaSetReconcilerCleanupConnectionStringSecrets(t *testing.T) {
 		})
 
 		expected := []string{"connection-string-secret", "connection-string-secret-2"}
-		actual := getConnectionStringSecretsToDelete(current.Spec, lastApplied.Spec, "my-rs")
+		actual := getConnectionStringSecretsToDelete(current.Spec, lastApplied.Spec, "my-rs", "my-ns")
+
+		assert.Equal(t, expected, actual)
+	})
+
+	t.Run("generated user switched to an explicit name", func(t *testing.T) {
+		generated := newScramReplicaSet(mdbv1.MongoDBUser{
+			Name: "testUser",
+			PasswordSecretRef: v1.SecretKeyReference{
+				Name: "password-secret-name",
+			},
+		})
+		explicit := newScramReplicaSet(mdbv1.MongoDBUser{
+			Name: "testUser",
+			PasswordSecretRef: v1.SecretKeyReference{
+				Name: "password-secret-name",
+			},
+			ConnectionStringSecretName: "explicit-name",
+		})
+
+		expected := []string{
+			generated.Spec.Users[0].GetConnectionStringSecretName("my-ns", "my-rs"),
+			generated.Spec.Users[0].GetLegacyConnectionStringSecretName("my-rs"),
+		}
+		actual := getConnectionStringSecretsToDelete(explicit.Spec, generated.Spec, "my-rs", "my-ns")
 
 		assert.Equal(t, expected, actual)
 	})
@@ -276,7 +303,7 @@ func TestReplicaSetReconcilerCleanupConnectionStringSecrets_OnlyDeletesOwnedSecr
 		ConnectionStringSecretName: victimSecretName,
 	})
 	// the diff between lastApplied and an empty user list queues victimSecretName for deletion
-	require.Equal(t, []string{victimSecretName}, getConnectionStringSecretsToDelete(newMdb().Spec, lastApplied.Spec, "my-rs"))
+	require.Equal(t, []string{victimSecretName}, getConnectionStringSecretsToDelete(newMdb().Spec, lastApplied.Spec, "my-rs", "my-ns"))
 
 	runCleanup := func(t *testing.T, ownerRefs []metav1.OwnerReference) (kubeClient.Client, mdbv1.MongoDBCommunity) {
 		mdb := newMdb()

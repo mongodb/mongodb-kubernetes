@@ -8,6 +8,7 @@ import (
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/types"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/pkg/authentication/authtypes"
@@ -78,12 +79,30 @@ func ensureAgent(ctx context.Context, auth *automationconfig.Auth, secretGetUpda
 // ensureScramCredentials will ensure that the ScramSha1 & ScramSha256 credentials exist and are stored in the credentials
 // secret corresponding to user of the given MongoDB deployment.
 func ensureScramCredentials(ctx context.Context, getUpdateCreator secret.GetUpdateCreator, user authtypes.User, mdbNamespacedName types.NamespacedName, ownerRef []metav1.OwnerReference) (scramcredentials.ScramCreds, scramcredentials.ScramCreds, error) {
+	// The user chooses this name, so another resource can point the resource at a
+	// foreign Secret. Read it once and check that exact object before its data is
+	// used, so a replacement after the check cannot be consumed.
+	existing, err := getUpdateCreator.GetSecret(ctx, types.NamespacedName{
+		Name:      user.ScramCredentialsSecretName,
+		Namespace: mdbNamespacedName.Namespace,
+	})
+	var credentialsSecret *corev1.Secret
+	switch {
+	case err == nil:
+		if err := secret.CheckOwned(existing, ownerRef); err != nil {
+			return scramcredentials.ScramCreds{}, scramcredentials.ScramCreds{}, err
+		}
+		credentialsSecret = &existing
+	case !secret.SecretNotExist(err):
+		return scramcredentials.ScramCreds{}, scramcredentials.ScramCreds{}, err
+	}
+
 	password, err := secret.ReadKey(ctx, getUpdateCreator, user.PasswordSecretKey, types.NamespacedName{Name: user.PasswordSecretName, Namespace: mdbNamespacedName.Namespace})
 	if err != nil {
 		// if the password is deleted, that's fine we can read from the stored credentials that were previously generated
 		if secret.SecretNotExist(err) {
 			zap.S().Debugf("password secret was not found, reading from credentials from secret/%s", user.ScramCredentialsSecretName)
-			return readExistingCredentials(ctx, getUpdateCreator, mdbNamespacedName, user.ScramCredentialsSecretName)
+			return readExistingCredentials(credentialsSecret)
 		}
 		return scramcredentials.ScramCreds{}, scramcredentials.ScramCreds{}, fmt.Errorf("could not read secret key: %s", err)
 	}
@@ -91,7 +110,7 @@ func ensureScramCredentials(ctx context.Context, getUpdateCreator secret.GetUpda
 	// we should only need to generate new credentials in two situations.
 	// 1. We are creating the credentials for the first time
 	// 2. We are changing the password
-	shouldGenerateNewCredentials, err := needToGenerateNewCredentials(ctx, getUpdateCreator, user.Username, user.ScramCredentialsSecretName, mdbNamespacedName, password)
+	shouldGenerateNewCredentials, err := needToGenerateNewCredentials(credentialsSecret, user.Username, password)
 	if err != nil {
 		return scramcredentials.ScramCreds{}, scramcredentials.ScramCreds{}, fmt.Errorf("could not determine if new credentials need to be generated: %s", err)
 	}
@@ -99,7 +118,7 @@ func ensureScramCredentials(ctx context.Context, getUpdateCreator secret.GetUpda
 	// there are no changes required, we can re-use the same credentials.
 	if !shouldGenerateNewCredentials {
 		zap.S().Debugf("Credentials have not changed, using credentials stored in: secret/%s", user.ScramCredentialsSecretName)
-		return readExistingCredentials(ctx, getUpdateCreator, mdbNamespacedName, user.ScramCredentialsSecretName)
+		return readExistingCredentials(credentialsSecret)
 	}
 
 	// the password has changed, or we are generating it for the first time
@@ -120,19 +139,15 @@ func ensureScramCredentials(ctx context.Context, getUpdateCreator secret.GetUpda
 
 // needToGenerateNewCredentials determines if it is required to generate new credentials or not.
 // this will be the case if we are either changing password, or are generating credentials for the first time.
-func needToGenerateNewCredentials(ctx context.Context, secretGetter secret.Getter, username, scramCredentialsSecretName string, mdbNamespacedName types.NamespacedName, password string) (bool, error) {
-	s, err := secretGetter.GetSecret(ctx, types.NamespacedName{Name: scramCredentialsSecretName, Namespace: mdbNamespacedName.Namespace})
-	if err != nil {
+func needToGenerateNewCredentials(credentialsSecret *corev1.Secret, username, password string) (bool, error) {
+	if credentialsSecret == nil {
 		// haven't generated credentials yet, so we are changing password
-		if secret.SecretNotExist(err) {
-			zap.S().Debugf("No existing credentials found, generating new credentials")
-			return true, nil
-		}
-		return false, err
+		zap.S().Debugf("No existing credentials found, generating new credentials")
+		return true, nil
 	}
 
-	existingSha1Salt := s.Data[sha1SaltKey]
-	existingSha256Salt := s.Data[sha256SaltKey]
+	existingSha1Salt := credentialsSecret.Data[sha1SaltKey]
+	existingSha256Salt := credentialsSecret.Data[sha256SaltKey]
 
 	// the salts are stored encoded, we need to decode them before we use them for
 	// salt generation
@@ -151,7 +166,7 @@ func needToGenerateNewCredentials(ctx context.Context, secretGetter secret.Gette
 		return false, err
 	}
 
-	existingSha1Creds, existingSha256Creds, err := readExistingCredentials(ctx, secretGetter, mdbNamespacedName, scramCredentialsSecretName)
+	existingSha1Creds, existingSha256Creds, err := readExistingCredentials(credentialsSecret)
 	if err != nil {
 		return false, err
 	}
@@ -206,18 +221,18 @@ func createScramCredentialsSecret(ctx context.Context, getUpdateCreator secret.G
 		SetField(sha256ServerKeyKey, sha256Creds.ServerKey).
 		SetOwnerReferences(ref).
 		Build()
-	return secret.CreateOrUpdate(ctx, getUpdateCreator, scramCredsSecret)
+	return secret.CreateOrUpdateIfOwned(ctx, getUpdateCreator, scramCredsSecret, ref)
 }
 
 // readExistingCredentials reads the existing set of credentials for both ScramSha 1 & 256
-func readExistingCredentials(ctx context.Context, secretGetter secret.Getter, mdbObjectKey types.NamespacedName, scramCredentialsSecretName string) (scramcredentials.ScramCreds, scramcredentials.ScramCreds, error) {
-	credentialsSecret, err := secretGetter.GetSecret(ctx, types.NamespacedName{Name: scramCredentialsSecretName, Namespace: mdbObjectKey.Namespace})
-	if err != nil {
-		return scramcredentials.ScramCreds{}, scramcredentials.ScramCreds{}, fmt.Errorf("could not get secret %s/%s: %s", mdbObjectKey.Namespace, scramCredentialsSecretName, err)
+// from a Secret whose ownership the caller checked.
+func readExistingCredentials(credentialsSecret *corev1.Secret) (scramcredentials.ScramCreds, scramcredentials.ScramCreds, error) {
+	if credentialsSecret == nil {
+		return scramcredentials.ScramCreds{}, scramcredentials.ScramCreds{}, fmt.Errorf("scram credentials secret does not exist")
 	}
 
 	// we should really never hit this situation. It would only be possible if the secret storing credentials is manually edited.
-	if !secret.HasAllKeys(credentialsSecret, sha1SaltKey, sha1ServerKeyKey, sha1ServerKeyKey, sha256SaltKey, sha256ServerKeyKey, sha256StoredKeyKey) {
+	if !secret.HasAllKeys(*credentialsSecret, sha1SaltKey, sha1ServerKeyKey, sha1ServerKeyKey, sha256SaltKey, sha256ServerKeyKey, sha256StoredKeyKey) {
 		return scramcredentials.ScramCreds{}, scramcredentials.ScramCreds{}, fmt.Errorf("credentials secret did not have all of the required keys")
 	}
 

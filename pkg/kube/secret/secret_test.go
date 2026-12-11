@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -289,4 +290,39 @@ func getDefaultSecret() corev1.Secret {
 		SetStringMapToData(map[string]string{"password": "my-password"}).
 		Build()
 	return secret
+}
+
+func TestCreateOrUpdateIfOwned(t *testing.T) {
+	ctx := context.Background()
+	controller := true
+	owner := []metav1.OwnerReference{{APIVersion: "test.example/v1", Kind: "Owner", Name: "owner", UID: "owner-uid", Controller: &controller}}
+	other := []metav1.OwnerReference{{APIVersion: "test.example/v1", Kind: "Owner", Name: "other", UID: "other-uid", Controller: &controller}}
+	ownerObj := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{UID: "owner-uid"}}
+	mock := &mockSecretGetUpdateCreateDeleter{secrets: map[client.ObjectKey]corev1.Secret{}}
+	key := types.NamespacedName{Name: "s", Namespace: "ns"}
+
+	desired := Builder().SetName("s").SetNamespace("ns").SetField("k", "v1").Build()
+	require.NoError(t, CreateOrUpdateIfOwned(ctx, mock, desired, owner))
+	stored, err := mock.GetSecret(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, "v1", string(stored.Data["k"]))
+	assert.True(t, metav1.IsControlledBy(&stored, ownerObj))
+
+	update := Builder().SetName("s").SetNamespace("ns").SetField("k", "v2").Build()
+	require.NoError(t, CreateOrUpdateIfOwned(ctx, mock, update, owner))
+	stored, err = mock.GetSecret(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, "v2", string(stored.Data["k"]))
+	assert.True(t, metav1.IsControlledBy(&stored, ownerObj), "the update must keep the owner reference")
+
+	foreign := Builder().SetName("s").SetNamespace("ns").SetField("k", "foreign").Build()
+	err = CreateOrUpdateIfOwned(ctx, mock, foreign, other)
+	var conflict OwnerConflictError
+	assert.ErrorAs(t, err, &conflict)
+	stored, err = mock.GetSecret(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, "v2", string(stored.Data["k"]))
+
+	empty := Builder().SetName("s").SetNamespace("ns").SetField("k", "empty").Build()
+	assert.Error(t, CreateOrUpdateIfOwned(ctx, mock, empty, nil))
 }

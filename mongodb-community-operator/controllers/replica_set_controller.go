@@ -258,8 +258,8 @@ func (r ReplicaSetReconciler) Reconcile(ctx context.Context, request reconcile.R
 	}
 
 	if lastAppliedSpec != nil {
-		r.cleanupScramSecrets(ctx, mdb.Spec, *lastAppliedSpec, mdb.Namespace)
-		r.cleanupPemSecret(ctx, mdb.Spec, *lastAppliedSpec, mdb.Namespace)
+		r.cleanupScramSecrets(ctx, mdb, *lastAppliedSpec)
+		r.cleanupPemSecret(ctx, mdb, *lastAppliedSpec)
 		r.cleanupConnectionStringSecrets(ctx, mdb, *lastAppliedSpec)
 	}
 
