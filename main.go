@@ -344,6 +344,9 @@ func run() error {
 
 	// Setup all Controllers
 	if slices.Contains(crds, mongoDBCRDPlural) {
+		if !slices.Contains(crds, mongoDBSearchCRDPlural) {
+			log.Info("mongodbsearch is not watched, so MongoDBSearch settings will not be applied to MongoDB resources")
+		}
 		if err := setupMongoDBCRD(
 			ctx,
 			mgr,
@@ -361,6 +364,7 @@ func run() error {
 			memberClusterObjectsMap,
 			backupEnableDelay,
 			omMetricsMultiplexer,
+			slices.Contains(crds, mongoDBSearchCRDPlural),
 		); err != nil {
 			return err
 		}
@@ -494,6 +498,7 @@ func setupMongoDBCRD(
 	memberClusterObjectsMap map[string]runtime_cluster.Cluster,
 	backupEnableDelay time.Duration,
 	omMetrics operator.OMMetricsMultiplexer,
+	mongoDBSearchWatched bool,
 ) error {
 	if err := operator.AddStandaloneController(
 		ctx,
@@ -529,6 +534,7 @@ func setupMongoDBCRD(
 		defaultImageType,
 		omMetrics,
 		managedCertificateAllowedIssuers(),
+		mongoDBSearchWatched,
 	); err != nil {
 		return err
 	}
@@ -550,6 +556,7 @@ func setupMongoDBCRD(
 		backupEnableDelay,
 		omMetrics,
 		managedCertificateAllowedIssuers(),
+		mongoDBSearchWatched,
 	); err != nil {
 		return err
 	}

@@ -1240,6 +1240,9 @@ func (r *ShardedClusterReconcileHelper) applySearchParametersForShards(ctx conte
 // lookupCorrespondingSearchResource finds the MongoDBSearch resource that references this sharded cluster.
 func (r *ShardedClusterReconcileHelper) lookupCorrespondingSearchResource(ctx context.Context) (*searchv1.MongoDBSearch, error) {
 	sc := r.sc
+	if r.commonController.skipMongoDBSearchLookup {
+		return nil, nil
+	}
 
 	searchList := &searchv1.MongoDBSearchList{}
 	if err := r.commonController.client.List(ctx, searchList, &client.ListOptions{
@@ -2242,6 +2245,7 @@ func AddShardedClusterController(
 	backupEnableDelay time.Duration,
 	omMetrics OMMetricsMultiplexer,
 	allowedIssuers certs.AllowedIssuers,
+	mongoDBSearchWatched bool,
 ) error {
 	// Create a new controller
 	// Make sure cert-manager is installed and the operator has the RBAC the managed-certificate
@@ -2249,6 +2253,7 @@ func AddShardedClusterController(
 	// message when it is false.
 	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
 	reconciler := newShardedClusterReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, multicluster.ClustersMapToClientMap(memberClustersMap), om.NewOpsManagerConnection, backupEnableDelay, omMetrics, certManagerReadiness)
+	reconciler.skipMongoDBSearchLookup = !mongoDBSearchWatched
 	options := controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: env.ReadIntOrDefault(util.MaxConcurrentReconcilesEnv, 1)} // nolint:forbidigo
 	c, err := controller.New(util.MongoDbShardedClusterController, mgr, options)
 	if err != nil {
