@@ -15,7 +15,7 @@
   "search": {
     "version": "1.70.1",
     "metricsForwarderVersion": "0.165.0",
-    "envoyVersion": "v1.37.11"
+    "envoyVersion": "v1.40.2"
   },
   "latestOpsManagerAgentMapping": [
     {
