@@ -4597,10 +4597,10 @@ func TestReconcileReplicaSet_CreatesResources(t *testing.T) {
 	search := newTestMongoDBSearch("test-search", "test-ns")
 	search.UID = "search-uid"
 	search.Spec.Security = searchv1.Security{TLS: &searchv1.TLS{CertsSecretPrefix: "my-prefix"}}
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 	// User label overrides must survive on the StatefulSet, but never displace
 	// the ownership labels applied after them. The override replaces the object
 	// labels wholesale, so it re-supplies the app label asserted below.
-	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 	search.Spec.Clusters[0].StatefulSetConfiguration = &v1.StatefulSetConfiguration{
 		SpecWrapper: v1.StatefulSetSpecWrapper{Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}},
@@ -4708,8 +4708,7 @@ func TestReconcileReplicaSet_CreatesResources(t *testing.T) {
 	assert.Equal(t, "test-search-search-0-svc", sts.Labels["app"])
 	assert.Empty(t, sts.Labels["shard"])
 	assert.Equal(t, "custom-value", sts.Labels["custom-label"])
-	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets,
-		"the operator pull secret is appended to the user's override")
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets)
 	// Owner-ref back to the MongoDBSearch CR drives PVC reclaim via GC on CR delete.
 	// assertSearchOwnershipLabels also pins that the "wrong-*" user overrides above
 	// did not displace the ownership labels.

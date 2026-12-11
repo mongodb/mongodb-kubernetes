@@ -153,9 +153,7 @@ def test_create_search_resource(mdbs: MongoDBSearch):
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
-def test_metrics_forwarder_status(
-    om: MongoDBOpsManager, mdbs: MongoDBSearch, operator_installation_config: dict[str, str]
-):
+def test_metrics_forwarder_status(om: MongoDBOpsManager, mdbs: MongoDBSearch):
     wait_for_metrics_forwarder_phase(mdbs, Phase.Running)
 
     # Per-cluster surface: single-cluster + managed LB + metrics forwarder enabled, so the
@@ -165,10 +163,10 @@ def test_metrics_forwarder_status(
     tester = om.get_om_tester(project_name=MDB_RESOURCE_NAME)
     tester.assert_mongot_hosts_converged(mdbs.mongot_pod_hostnames())
 
-    pull_secret = operator_installation_config.get("registry.imagePullSecrets")
-    if not pull_secret:
-        logger.info("registry.imagePullSecrets is not configured, skipping the pod imagePullSecrets check")
-        return
+
+@mark.e2e_search_enterprise_metrics_forwarder_replicaset
+def test_search_pods_use_operator_image_pull_secret(mdbs: MongoDBSearch, operator_installation_config: dict[str, str]):
+    pull_secret = operator_installation_config["registry.imagePullSecrets"]
     apps = client.AppsV1Api()
     templates = {
         "mongot": apps.read_namespaced_stateful_set(mongot_statefulset_name(mdbs.name), mdbs.namespace).spec.template,

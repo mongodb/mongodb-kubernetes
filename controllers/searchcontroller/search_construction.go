@@ -195,15 +195,13 @@ func CreateSearchStatefulSetFunc(mdbSearch *searchv1.MongoDBSearch, sizing searc
 	return statefulset.Apply(stsModifications...)
 }
 
-// WithOperatorImagePullSecrets adds the operator's configured image pull secret
-// (registry.imagePullSecrets) to the pod template. Apply it after user overrides,
-// which replace the imagePullSecrets list rather than merging it.
+// WithOperatorImagePullSecrets adds the operator's IMAGE_PULL_SECRETS secret. Apply it
+// after user overrides: merge.PodTemplateSpecs replaces the imagePullSecrets list.
 func WithOperatorImagePullSecrets() podtemplatespec.Modification {
-	name, _ := env.Read(util.ImagePullSecrets) // nolint:forbidigo
-	if name == "" {
-		return podtemplatespec.NOOP()
+	if name, _ := env.Read(util.ImagePullSecrets); name != "" { // nolint:forbidigo
+		return podtemplatespec.WithImagePullSecrets(name)
 	}
-	return podtemplatespec.WithImagePullSecrets(name)
+	return podtemplatespec.NOOP()
 }
 
 // withDataPVCRetentionPolicy reclaims the mongot index PVC on StatefulSet delete
