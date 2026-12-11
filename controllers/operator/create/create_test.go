@@ -1916,6 +1916,19 @@ func TestResizePVCsStorage(t *testing.T) {
 			t.Fatal("no pvc was compared while we should have at least detected and compared one")
 		}
 	}
+
+	// Later Pending passes must not update PVCs that already request the target size.
+	resourceVersions := map[string]string{}
+	for _, pvc := range pvcList.Items {
+		resourceVersions[pvc.Namespace+"/"+pvc.Name] = pvc.ResourceVersion
+	}
+	err = resizePVCsStorage(context.TODO(), fakeClient, createStatefulSet(testStsName, testStsNamespace, "30Gi", "30Gi", "20Gi"), zap.S())
+	assert.NoError(t, err)
+	pvcList = corev1.PersistentVolumeClaimList{}
+	assert.NoError(t, fakeClient.List(context.TODO(), &pvcList))
+	for _, pvc := range pvcList.Items {
+		assert.Equal(t, resourceVersions[pvc.Namespace+"/"+pvc.Name], pvc.ResourceVersion, pvc.Name)
+	}
 }
 
 // Helper function to create a StatefulSet
@@ -2136,7 +2149,7 @@ func TestHasFinishedResizing(t *testing.T) {
 		err = fakeClient.Create(ctx, pvc2InDifferentNamespace)
 		assert.NoError(t, err)
 
-		finished, err := hasFinishedResizing(ctx, fakeClient, sts)
+		finished, err := hasFinishedResizing(ctx, fakeClient, sts, time.Time{})
 		assert.NoError(t, err)
 		assert.True(t, finished, "PVCs should be finished resizing")
 	}
@@ -2148,9 +2161,52 @@ func TestHasFinishedResizing(t *testing.T) {
 		err := fakeClient.Create(ctx, pvc2Incomplete)
 		assert.NoError(t, err)
 
-		finished, err := hasFinishedResizing(ctx, fakeClient, sts)
+		finished, err := hasFinishedResizing(ctx, fakeClient, sts, time.Time{})
 		assert.NoError(t, err)
 		assert.False(t, finished, "PVCs should not be finished resizing")
+	}
+
+	{
+		// Scenario 3: the provider rounded the capacity up, or the expansion only finishes on pod restart
+		fakeClient, _ := mock.NewDefaultFakeClient()
+		pvc1RoundedUp := createPVCWithCapacity("data-"+sts.Name+"-0", sts.Namespace, "22G")
+		pvc2OfflineExpansion := createPVCWithCapacity("logs-"+sts.Name+"-0", sts.Namespace, "10Gi")
+		pvc2OfflineExpansion.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue}}
+		pvc2OfflineExpansion.Status.AllocatedResources = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("30Gi")}
+		require.NoError(t, fakeClient.Create(ctx, pvc1RoundedUp))
+		require.NoError(t, fakeClient.Create(ctx, pvc2OfflineExpansion))
+
+		finished, err := hasFinishedResizing(ctx, fakeClient, sts, time.Time{})
+		assert.NoError(t, err)
+		assert.True(t, finished, "a larger capacity or a pending file system resize should count as finished")
+	}
+
+	// Scenario 4: FileSystemResizePending is left over from a previous offline resize whose pods have not
+	// restarted yet; it only counts once the resize controller has expanded the volume for this request.
+	stsCreated := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		allocated string
+		changed   time.Time
+		finished  bool
+	}{
+		{name: "allocated below the request", allocated: "20Gi", changed: stsCreated.Add(time.Hour)},
+		{name: "allocated covers the request", allocated: "30Gi", changed: stsCreated.Add(-time.Hour), finished: true},
+		{name: "no allocatedResources, condition before the StatefulSet was recreated", changed: stsCreated.Add(-time.Second)},
+		{name: "no allocatedResources, condition at the StatefulSet recreate", changed: stsCreated},
+		{name: "no allocatedResources, condition after the StatefulSet was recreated", changed: stsCreated.Add(time.Second), finished: true},
+	} {
+		fakeClient, _ := mock.NewDefaultFakeClient()
+		offline := createPVCWithCapacity("logs-"+sts.Name+"-0", sts.Namespace, "10Gi")
+		offline.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(tc.changed)}}
+		if tc.allocated != "" {
+			offline.Status.AllocatedResources = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(tc.allocated)}
+		}
+		require.NoError(t, fakeClient.Create(ctx, offline))
+
+		finished, err := hasFinishedResizing(ctx, fakeClient, sts, stsCreated)
+		assert.NoError(t, err)
+		assert.Equal(t, tc.finished, finished, tc.name)
 	}
 }
 

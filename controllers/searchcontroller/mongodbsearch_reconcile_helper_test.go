@@ -1,6 +1,7 @@
 package searchcontroller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,6 +33,7 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
+	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status/pvc"
 	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/workflow"
@@ -5850,10 +5854,19 @@ func TestCleanupStaleShardResources_MCFanOut(t *testing.T) {
 		}
 	}
 	proxyLabels := khandler.SearchOwnershipLabels(search, "", proxyServiceComponent)
+	// Both shards are mid-resize with their StatefulSets orphan-deleted.
+	staleSts, liveSts := search.MongotStatefulSetForClusterShard(0, "sh-stale").Name, search.MongotStatefulSetForClusterShard(0, "sh-0").Name
+	search.Status.PVCs = status.PVCS{{Phase: pvc.PhaseSTSOrphaned, StatefulsetName: staleSts}, {Phase: pvc.PhaseSTSOrphaned, StatefulsetName: liveSts}}
+	pod := func(name string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"}}
+	}
 
 	// cluster-a (idx 0): keep shard-0 + cluster-level; sh-stale must be swept,
-	// including its generated ingress TLS Secret; the unowned Service stays.
+	// including its generated ingress TLS Secret and orphaned pods; the unowned Service stays.
 	clusterA := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().WithObjects(
+		pod(staleSts+"-0"),
+		pod(staleSts+"--1"),
+		pod(liveSts+"-0"),
 		proxySvc("mdb-search-search-0-sh-0-proxy-svc", proxyLabels),
 		proxySvc("mdb-search-search-0-sh-stale-proxy-svc", proxyLabels),
 		proxySvc("mdb-search-search-0-proxy-svc", proxyLabels),
@@ -5896,6 +5909,9 @@ func TestCleanupStaleShardResources_MCFanOut(t *testing.T) {
 	assertObjectPresence(t, clusterA, svcName("foreign-svc"), &corev1.Service{}, true, "cluster-a unowned Service")
 	assertObjectPresence(t, clusterA, search.TLSOperatorSecretForClusterShard(0, "sh-0"), &corev1.Secret{}, true, "cluster-a active shard TLS operator Secret")
 	assertObjectPresence(t, clusterA, search.TLSOperatorSecretForClusterShard(0, "sh-stale"), &corev1.Secret{}, false, "cluster-a stale shard TLS operator Secret")
+	assertObjectPresence(t, clusterA, svcName(staleSts+"-0"), &corev1.Pod{}, false, "cluster-a stale shard pod orphaned by a resize")
+	assertObjectPresence(t, clusterA, svcName(staleSts+"--1"), &corev1.Pod{}, true, "a pod name without a valid ordinal is not the StatefulSet's")
+	assertObjectPresence(t, clusterA, svcName(liveSts+"-0"), &corev1.Pod{}, true, "cluster-a live shard pod awaiting its recreated StatefulSet")
 	assertObjectPresence(t, clusterB, svcName("mdb-search-search-1-sh-0-proxy-svc"), &corev1.Service{}, true, "cluster-b active per-shard proxy Service")
 	assertObjectPresence(t, clusterB, search.MongotStatefulSetForClusterShard(0, "sh-0"), &appsv1.StatefulSet{}, false,
 		"an active name on another physical cluster must not preserve a stale StatefulSet")
@@ -6382,24 +6398,162 @@ func TestReconcileRSMC_MissingClientSkipsClusterAndPends(t *testing.T) {
 // A failing member cluster must not block the units on the other clusters: the
 // error is aggregated and returned once, after all units ran.
 func TestReconcileRSMC_FailingClusterDoesNotBlockOthers(t *testing.T) {
-	injectedErr := fmt.Errorf("injected cluster-a apply failure")
-	baseA := mock.NewEmptyFakeClientBuilder().Build()
-	clusterA := kubernetesClient.NewClient(interceptor.NewClient(baseA, interceptor.Funcs{
-		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-			return injectedErr
+	stsA := types.NamespacedName{Name: "mdb-search-search-0", Namespace: "ns"}
+	forbidden := func(msg string) error {
+		return apierrors.NewForbidden(schema.GroupResource{Resource: "persistentvolumeclaims"}, "data-mdb-search-search-0-0", errors.New(msg))
+	}
+	tests := []struct {
+		name string
+		// growA creates cluster-a's StatefulSet and PVC, then increases its storage before the failing reconcile.
+		growA bool
+		// resizedA reports cluster-a's PVC as already expanded, so the resize orphan-deletes its StatefulSet.
+		resizedA bool
+		// growB does the same as growA for cluster-b, whose resize stays in progress.
+		growB     bool
+		funcs     interceptor.Funcs
+		wantPhase status.Phase
+		wantMsg   []string
+		wantPVCs  status.PVCS
+	}{
+		{
+			name: "apply failure",
+			funcs: interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				return fmt.Errorf("injected cluster-a apply failure")
+			}},
+			wantMsg: []string{"injected cluster-a apply failure"},
 		},
-	}))
-	clusterB := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build())
-	central := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build())
-	helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-a": clusterA, "cluster-b": clusterB}, central)
+		{
+			name: "StatefulSet read failure in the PVC resize check",
+			funcs: interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*appsv1.StatefulSet); ok {
+					return fmt.Errorf("injected cluster-a read failure")
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			}},
+			wantMsg: []string{`StatefulSet mdb-search-search-0 on cluster "cluster-a"`, "injected cluster-a read failure"},
+		},
+		{
+			name:  "PVC expansion rejected by a StorageClass without allowVolumeExpansion",
+			growA: true,
+			funcs: interceptor.Funcs{Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					return forbidden("only dynamically provisioned pvc can be resized and the storageclass that provisions the pvc must support resize")
+				}
+				return cl.Update(ctx, obj, opts...)
+			}},
+			wantMsg: []string{`on cluster "cluster-a"`, "failed to resize PVC ns/data-mdb-search-search-0-0 to 20G", "allowVolumeExpansion: true", "must support resize"},
+		},
+		{
+			name:  "PVC access forbidden without operator.enablePVCResize",
+			growA: true,
+			funcs: interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*corev1.PersistentVolumeClaimList); ok {
+					return forbidden(`User "system:serviceaccount:ns:operator" cannot list resource "persistentvolumeclaims"`)
+				}
+				return cl.List(ctx, list, opts...)
+			}},
+			wantMsg: []string{`on cluster "cluster-a"`, "failed to list PVCs in namespace ns", "operator.enablePVCResize=true"},
+		},
+		{
+			name: "pod read failure in the orphaned pod check",
+			funcs: interceptor.Funcs{
+				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*corev1.Pod); ok {
+						return fmt.Errorf("injected cluster-a pod read failure")
+					}
+					return cl.Get(ctx, key, obj, opts...)
+				},
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*corev1.PodList); ok {
+						return fmt.Errorf("injected cluster-a pod read failure")
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			},
+			wantMsg: []string{`StatefulSet mdb-search-search-0 on cluster "cluster-a"`, "injected cluster-a pod read failure"},
+		},
+		{
+			name:  "transient PVC update conflict while another cluster is resizing",
+			growA: true,
+			growB: true,
+			funcs: interceptor.Funcs{Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "persistentvolumeclaims"}, obj.GetName(), errors.New("the object has been modified; please apply your changes to the latest version and try again"))
+				}
+				return cl.Update(ctx, obj, opts...)
+			}},
+			wantPhase: status.PhasePending,
+			wantMsg:   []string{`StatefulSet mdb-search-search-0 on cluster "cluster-a"`, "transient error, retrying", "current state of sts: mdb-search-search-1"},
+			wantPVCs:  status.PVCS{{Phase: pvc.PhasePVCResize, StatefulsetName: "mdb-search-search-1"}},
+		},
+		{
+			name:     "StatefulSet recreate failure after the resize orphan-deleted it",
+			growA:    true,
+			resizedA: true,
+			funcs: interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if sts, ok := obj.(*appsv1.StatefulSet); ok && sts.Spec.Template.Annotations[statefulset.PVCSizeAnnotation] != "" {
+					return fmt.Errorf("injected cluster-a recreate failure")
+				}
+				return cl.Create(ctx, obj, opts...)
+			}},
+			wantMsg:  []string{"injected cluster-a recreate failure"},
+			wantPVCs: status.PVCS{{Phase: pvc.PhaseSTSOrphaned, StatefulsetName: stsA.Name}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clusterA := kubernetesClient.NewClient(interceptor.NewClient(mock.NewEmptyFakeClientBuilder().Build(), tc.funcs))
+			clusterB := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build())
+			central := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build())
+			helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-a": clusterA, "cluster-b": clusterB}, central)
 
-	st := helper.reconcile(t.Context(), zap.S())
-	require.False(t, st.IsOK())
-	assert.Contains(t, MessageFromStatus(st), "injected cluster-a apply failure")
+			grow := func(c kubernetesClient.Client, index int, resized bool) {
+				stsName := helper.mdbSearch.StatefulSetNamespacedNameForCluster(index)
+				sts := &appsv1.StatefulSet{}
+				require.NoError(t, c.Get(t.Context(), stsName, sts))
+				p := &corev1.PersistentVolumeClaim{
+					ObjectMeta: metav1.ObjectMeta{Name: "data-" + stsName.Name + "-0", Namespace: stsName.Namespace},
+					Spec:       sts.Spec.VolumeClaimTemplates[0].Spec,
+				}
+				require.NoError(t, c.Create(t.Context(), p))
+				if resized {
+					p.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20G")}
+					require.NoError(t, c.Status().Update(t.Context(), p))
+				}
+				helper.mdbSearch.Spec.Clusters[index].Persistence = &v1.Persistence{SingleConfig: &v1.PersistenceConfig{Storage: "20G"}}
+			}
+			if tc.growA || tc.growB {
+				helper.reconcile(t.Context(), zap.S())
+			}
+			if tc.growA {
+				grow(clusterA, 0, tc.resizedA)
+			}
+			if tc.growB {
+				grow(clusterB, 1, false)
+			}
 
-	// cluster-b's unit was still applied despite cluster-a failing first.
-	require.NoError(t, clusterB.Get(t.Context(),
-		types.NamespacedName{Name: "mdb-search-search-1", Namespace: "ns"}, &appsv1.StatefulSet{}))
+			st := helper.reconcile(t.Context(), zap.S())
+			require.Equal(t, cmp.Or(tc.wantPhase, status.PhaseFailed), st.Phase(), MessageFromStatus(st))
+			for _, msg := range tc.wantMsg {
+				assert.Contains(t, MessageFromStatus(st), msg)
+			}
+			assert.Equal(t, tc.wantPVCs, helper.mdbSearch.Status.PVCs)
+
+			// cluster-b's unit was still applied despite cluster-a failing first.
+			require.NoError(t, clusterB.Get(t.Context(),
+				types.NamespacedName{Name: "mdb-search-search-1", Namespace: "ns"}, &appsv1.StatefulSet{}))
+			if tc.growA {
+				sts := &appsv1.StatefulSet{}
+				err := clusterA.Get(t.Context(), stsA, sts)
+				if tc.resizedA {
+					assert.True(t, apierrors.IsNotFound(err), "the orphan-deleted StatefulSet is recreated by the next reconcile")
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, "16G", sts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String(), "a failed resize leaves the StatefulSet untouched")
+			}
+		})
+	}
 }
 
 // ValidateSearchSourceAuth pairs the search's auth mode with the source's: a SCRAM search
