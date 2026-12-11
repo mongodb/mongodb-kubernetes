@@ -251,6 +251,7 @@ func (r *MongoDBSearchEnvoyReconciler) Reconcile(ctx context.Context, request re
 type clusterWorkItem struct {
 	ClusterName     string
 	ClusterIndex    int
+	Local           bool
 	Client          kubernetesClient.Client
 	OwnerReferences []metav1.OwnerReference
 }
@@ -281,6 +282,7 @@ func newClusterWorkItem(search *searchv1.MongoDBSearch, clusterName string, clus
 		ClusterIndex: clusterIndex,
 	}
 	if clusterName == "" || clusterName == operatorClusterName {
+		work.Local = true
 		work.Client = central
 		work.OwnerReferences = search.GetOwnerReferences()
 		return work

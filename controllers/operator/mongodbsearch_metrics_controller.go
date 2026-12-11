@@ -52,6 +52,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
 	kubeSecret "github.com/mongodb/mongodb-kubernetes/pkg/kube/secret"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
+	"github.com/mongodb/mongodb-kubernetes/pkg/resourcenames"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
@@ -1254,7 +1255,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) ensureMetricsForwarderDeployme
 						metricsForwarderConfigHashAnnotation: configHash,
 					},
 				},
-				Spec: buildMetricsForwarderPodSpec(search, agentKeySecretName, caConfigMapName, w.ClusterIndex, r.defaultImage, r.imagePullPolicy, resources, managedSecurityContext),
+				Spec: buildMetricsForwarderPodSpec(search, agentKeySecretName, caConfigMapName, w.ClusterIndex, r.defaultImage, r.imagePullPolicy, resources, managedSecurityContext, resourcenames.WorkloadMetricsForwarderServiceAccount.Name(w.Local)),
 			},
 		}
 
@@ -1291,7 +1292,7 @@ func deploymentReplicaFailure(dep *appsv1.Deployment) string {
 	return ""
 }
 
-func buildMetricsForwarderPodSpec(search *searchv1.MongoDBSearch, agentKeySecretName, caConfigMapName string, clusterIndex int, image string, imagePullPolicy corev1.PullPolicy, resources corev1.ResourceRequirements, managedSecurityContext bool) corev1.PodSpec {
+func buildMetricsForwarderPodSpec(search *searchv1.MongoDBSearch, agentKeySecretName, caConfigMapName string, clusterIndex int, image string, imagePullPolicy corev1.PullPolicy, resources corev1.ResourceRequirements, managedSecurityContext bool, serviceAccountName string) corev1.PodSpec {
 	volumes := []corev1.Volume{
 		{
 			Name: "metrics-forwarder-config",
@@ -1357,7 +1358,7 @@ func buildMetricsForwarderPodSpec(search *searchv1.MongoDBSearch, agentKeySecret
 	}
 
 	return corev1.PodSpec{
-		ServiceAccountName: util.MetricsForwarderServiceAccount,
+		ServiceAccountName: serviceAccountName,
 		SecurityContext:    podSecurityContext,
 		Containers: []corev1.Container{
 			{
