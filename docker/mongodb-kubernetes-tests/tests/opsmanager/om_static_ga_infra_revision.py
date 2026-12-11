@@ -1,3 +1,5 @@
+import time
+
 import pymongo
 import pytest
 from kubernetes import client
@@ -7,6 +9,7 @@ from kubetester.kubetester import fixture as yaml_fixture
 from kubetester.mongodb import MongoDB
 from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
+from pymongo.errors import PyMongoError
 from pytest import fixture, mark
 from tests.constants import OPERATOR_NAME
 
@@ -16,6 +19,10 @@ REPLICA_SET_NAME = "mdb"
 AGENT_CONTAINER_NAME = "mongodb-agent"
 INFRA_REVISION_ENV = "MONGODB_AGENT_INFRA_REVISION"
 CUSTOM_AGENT_URL_ENV = "MDB_CUSTOM_AGENT_URL"
+STOP_FOR_NODE_REPLACEMENT_STEP = "StopForNodeReplacement"
+WAIT_NODE_REPLACEMENT_STEP = "WaitNodeReplacement"
+# The kubelet marks a pod NotReady only after 4 failed 5 s probes, so only longer waits must show NotReady.
+WAIT_NOT_READY_AFTER_SECONDS = 30
 
 # Dev OM build that supports desiredInfraRevision; replace with a released version once OM ships the field.
 DEV_OM_VERSION = "10.0.0-alpha0.489.20261106T1228Z"
@@ -169,7 +176,7 @@ def read_member_pods(replica_set: MongoDB) -> dict:
     return pods
 
 
-def count_unavailable_members(replica_set: MongoDB, previous_uids: dict) -> int:
+def count_unavailable_members(pods: dict, previous_uids: dict) -> int:
     """Counts members being replaced: pods that are missing, terminating, or recreated and not Ready yet.
 
     A pod that was not replaced is ignored even when its readiness probe flaps, as peers' probes do while the agents
@@ -177,11 +184,36 @@ def count_unavailable_members(replica_set: MongoDB, previous_uids: dict) -> int:
     """
     return sum(
         1
-        for pod_name, pod in read_member_pods(replica_set).items()
+        for pod_name, pod in pods.items()
         if pod is None
         or pod.metadata.deletion_timestamp
         or (pod.metadata.uid != previous_uids[pod_name] and not pod_is_ready(pod))
     )
+
+
+def read_automation_steps(replica_set: MongoDB) -> dict:
+    """Returns {pod_name: execution step} of the automation processes, whatever their k8s/<namespace>/ prefix."""
+    automation_status = replica_set.get_om_tester().api_get_automation_status()
+    return {
+        process["name"].split("/")[-1]: process["execution"]["step"]
+        for process in automation_status.get("processes", [])
+        if isinstance(process.get("execution"), dict) and "step" in process["execution"]
+    }
+
+
+def mongod_accepts_connections(namespace: str, pod_name: str) -> bool:
+    mongo_client = pymongo.MongoClient(
+        f"{pod_name}.{REPLICA_SET_NAME}-svc.{namespace}.svc.cluster.local:27017",
+        directConnection=True,
+        serverSelectionTimeoutMS=2000,
+    )
+    try:
+        mongo_client.admin.command("ping")
+        return True
+    except PyMongoError:
+        return False
+    finally:
+        mongo_client.close()
 
 
 @mark.e2e_om_static_ga_infra_revision
@@ -210,14 +242,41 @@ def test_desired_infra_revision_follows_template_change(replica_set: MongoDB, na
     }
     replica_set.update()
 
-    # shortcut: 5 s sampling can miss a brief two-pod overlap; tighten once the operator exposes a rollout gauge.
+    # shortcut: 2 s sampling can miss a brief two-pod overlap; tighten once the operator exposes a rollout gauge.
     max_unavailable = 0
+    # The agent's own handshake: each replaced pod must be seen stopping its mongod, and never reachable while waiting.
+    observed_steps = {pod_name: set() for pod_name in previous_uids}
+    waiting_since = {}
+    violations = []
+
+    def sample_rollout():
+        nonlocal max_unavailable
+        pods = read_member_pods(replica_set)
+        max_unavailable = max(max_unavailable, count_unavailable_members(pods, previous_uids))
+        steps = read_automation_steps(replica_set)
+        now = time.monotonic()
+        for pod_name, pod in pods.items():
+            if pod is None or pod.metadata.uid != previous_uids[pod_name]:
+                continue
+            step = steps.get(pod_name)
+            if step in (STOP_FOR_NODE_REPLACEMENT_STEP, WAIT_NODE_REPLACEMENT_STEP):
+                observed_steps[pod_name].add(step)
+            if step != WAIT_NODE_REPLACEMENT_STEP:
+                waiting_since.pop(pod_name, None)
+                continue
+            waiting_since.setdefault(pod_name, now)
+            if mongod_accepts_connections(replica_set.namespace, pod_name):
+                violations.append(f"pod {pod_name} is waiting for node replacement but its mongod accepts connections")
+            if now - waiting_since[pod_name] > WAIT_NOT_READY_AFTER_SECONDS and pod_is_ready(pod):
+                violations.append(
+                    f"pod {pod_name} has been waiting for node replacement for over {WAIT_NOT_READY_AFTER_SECONDS} s "
+                    "but is Ready"
+                )
 
     # The rolling restart is done once pods, StatefulSet and automation config all agree on a new revision.
     def converged_on_new_revision():
-        nonlocal max_unavailable
         try:
-            max_unavailable = max(max_unavailable, count_unavailable_members(replica_set, previous_uids))
+            sample_rollout()
             revision = assert_infra_revisions_match(replica_set, namespace)
         except Exception as e:
             return False, str(e)
@@ -226,7 +285,7 @@ def test_desired_infra_revision_follows_template_change(replica_set: MongoDB, na
     wait_until(
         converged_on_new_revision,
         timeout=1200,
-        sleep_time=5,
+        sleep_time=2,
         msg="infra revision to follow the template change",
     )
     assert max_unavailable <= 1, (
@@ -244,6 +303,12 @@ def test_desired_infra_revision_follows_template_change(replica_set: MongoDB, na
     }
     unreplaced = [pod_name for pod_name, uid in previous_uids.items() if current_uids[pod_name] == uid]
     assert not unreplaced, f"member pods {unreplaced} were not replaced, uids {previous_uids} -> {current_uids}"
+    assert not violations, "agent handshake violations during the rollout:\n" + "\n".join(violations)
+    not_stopped_by_agent = [pod_name for pod_name in previous_uids if not observed_steps[pod_name]]
+    assert not not_stopped_by_agent, (
+        f"member pods {not_stopped_by_agent} were replaced without the agent reporting "
+        f"{STOP_FOR_NODE_REPLACEMENT_STEP} or {WAIT_NODE_REPLACEMENT_STEP} first, observed steps {observed_steps}"
+    )
 
     status_after = read_replica_set_status(replica_set)
     term_delta = status_after["term"] - previous_term
