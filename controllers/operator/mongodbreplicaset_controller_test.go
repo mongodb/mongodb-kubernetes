@@ -3179,3 +3179,19 @@ func TestLookupCorrespondingSearchResource_AuthGate(t *testing.T) {
 		assert.NotNil(t, lookup(t, newSource(mdbv1.AuthMode("SCRAM-SHA-256")), newSearch(false)))
 	})
 }
+
+func TestLookupCorrespondingSearchResource_SearchNotWatched(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().Build()
+	kubeClient := mock.NewEmptyFakeClientBuilderWithoutSearchIndex().Build()
+	reconciler := &ReconcileMongoDbReplicaSet{ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, nil)}
+	helper := &ReplicaSetReconcilerHelper{resource: rs, reconciler: reconciler, log: zap.S()}
+
+	_, err := helper.lookupCorrespondingSearchResource(ctx)
+	require.Error(t, err, "listing by the search index must fail when the index isn't registered")
+
+	reconciler.skipMongoDBSearchLookup = true
+	search, err := helper.lookupCorrespondingSearchResource(ctx)
+	require.NoError(t, err)
+	assert.Nil(t, search)
+}

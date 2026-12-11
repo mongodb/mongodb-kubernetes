@@ -106,6 +106,9 @@ type ReconcileCommonController struct {
 	customAgentURL      string
 	omMetrics           OMMetricsMultiplexer
 	agentErrorsThrottle func(key any) bool
+
+	// The MongoDBSearch field index only exists when mongodbsearch is watched, so listing by it fails otherwise.
+	skipMongoDBSearchLookup bool
 }
 
 // OMMetricsMultiplexer must be passed as a true nil, not a typed-nil pointer.
