@@ -1,4 +1,4 @@
-suite: test metrics forwarder RBAC (rendered for the base install only)
+suite: test metrics forwarder RBAC (rendered in base and member mode)
 templates:
   - database-roles.yaml
 tests:
@@ -63,10 +63,42 @@ tests:
           value: ns2
         documentIndex: 14
 
-  - it: member mode renders no forwarder RBAC
+  - it: member mode renders the forwarder ServiceAccount, Role and RoleBinding with the member prefix
     set:
       memberCluster.enabled: true
       memberCluster.name: cluster-east
     asserts:
       - hasDocuments:
-          count: 5
+          count: 8
+      - isKind:
+          of: ServiceAccount
+        documentIndex: 5
+      - isKind:
+          of: Role
+        documentIndex: 6
+      - isKind:
+          of: RoleBinding
+        documentIndex: 7
+      - equal:
+          path: metadata.name
+          value: mck-member-metrics-forwarder
+        documentIndex: 5
+      - equal:
+          path: metadata.name
+          value: mck-member-metrics-forwarder
+        documentIndex: 6
+      - equal:
+          path: metadata.name
+          value: mck-member-metrics-forwarder
+        documentIndex: 7
+      - isNotEmpty:
+          path: metadata.annotations["mongodb.com/rbac-version"]
+        documentIndex: 5
+      - equal:
+          path: roleRef.name
+          value: mck-member-metrics-forwarder
+        documentIndex: 7
+      - equal:
+          path: subjects[0].name
+          value: mck-member-metrics-forwarder
+        documentIndex: 7

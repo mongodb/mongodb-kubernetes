@@ -113,8 +113,6 @@ subjects:
   - kind: ServiceAccount
     name: {{ $namePrefix }}-appdb
     namespace: {{ $namespace }}
-{{- /* TODO(m1kola): KUBE-798: The metrics forwarder RBAC is rendered for the base install only; render it in member mode too. */}}
-{{- if not $memberMode }}
 
 ---
 apiVersion: v1
@@ -162,6 +160,5 @@ subjects:
   - kind: ServiceAccount
     name: {{ $namePrefix }}-metrics-forwarder
     namespace: {{ $namespace }}
-{{- end }}
 
 {{- end }}
