@@ -204,7 +204,7 @@ require (
 	sigs.k8s.io/structured-merge-diff/v6 v6.3.0 // indirect
 )
 
-go 1.26.11
+go 1.27.4
 
 tool (
 	github.com/josvazg/gobump
