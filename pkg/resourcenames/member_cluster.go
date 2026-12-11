@@ -42,9 +42,10 @@ type workloadServiceAccount struct {
 }
 
 var (
-	WorkloadAppDBServiceAccount        = workloadServiceAccount{memberName: memberClusterResourceName + "-appdb", baseInstallName: util.AppDBServiceAccount}
-	WorkloadDatabasePodsServiceAccount = workloadServiceAccount{memberName: memberClusterResourceName + "-database-pods", baseInstallName: util.MongoDBServiceAccount}
-	WorkloadOpsManagerServiceAccount   = workloadServiceAccount{memberName: memberClusterResourceName + "-ops-manager", baseInstallName: util.OpsManagerServiceAccount}
+	WorkloadAppDBServiceAccount            = workloadServiceAccount{memberName: memberClusterResourceName + "-appdb", baseInstallName: util.AppDBServiceAccount}
+	WorkloadDatabasePodsServiceAccount     = workloadServiceAccount{memberName: memberClusterResourceName + "-database-pods", baseInstallName: util.MongoDBServiceAccount}
+	WorkloadOpsManagerServiceAccount       = workloadServiceAccount{memberName: memberClusterResourceName + "-ops-manager", baseInstallName: util.OpsManagerServiceAccount}
+	WorkloadMetricsForwarderServiceAccount = workloadServiceAccount{memberName: memberClusterResourceName + "-metrics-forwarder", baseInstallName: util.MetricsForwarderServiceAccount}
 )
 
 // Name returns the ServiceAccount name for this workload. baseInstall selects the fixed SA
