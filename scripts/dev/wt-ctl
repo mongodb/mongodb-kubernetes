@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#
+# wt-ctl: a git worktree per branch with a prefix of its own for its kind clusters, namespace and devcontainer.
+# Usage: docs/dev/devcontainer-worktrees.md and `scripts/dev/wt-ctl --help`.
+#
+set -Eeuo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# On the host, keep scratch files and the caches of the tools wt-ctl runs inside the checkout.
+# In the devcontainer they are volumes.
+if [[ ! -f /.dockerenv ]]; then
+    wt_cache="$(cd "${script_dir}/../.." && pwd)/.generated/cache"
+    mkdir -p "${wt_cache}/scratch" "${wt_cache}/xdg" "${wt_cache}/kube" "${wt_cache}/uv"
+    export TMPDIR="${wt_cache}/scratch"
+    export XDG_CACHE_HOME="${wt_cache}/xdg"
+    export KUBECACHEDIR="${wt_cache}/kube"
+    export UV_CACHE_DIR="${wt_cache}/uv"
+fi
+
+# Load the checkout's env (devenv: set_env_context.sh needs the repo root as cwd); a failing devenv stops here.
+# A fresh checkout has none until `create` builds it, so run the main checkout's wt-ctl then.
+set +u
+if [[ -f "${script_dir}/../../.generated/context.export.env" ]]; then
+    # shellcheck source=devenv
+    source "${script_dir}/devenv" || exit 1
+else
+    main_checkout="$(cd "$(git -C "${script_dir}" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)"
+    if [[ "${main_checkout}/scripts/dev" != "${script_dir}" && -x "${main_checkout}/scripts/dev/wt-ctl" ]]; then
+        echo "[wt-ctl] no generated context env here; running the one of ${main_checkout}" >&2
+        exec "${main_checkout}/scripts/dev/wt-ctl" "$@"
+    fi
+    echo "[wt-ctl] no generated context env in $(pwd); running without it" >&2
+fi
+set -u
+
+export PYTHONPATH="${script_dir}${PYTHONPATH:+:${PYTHONPATH}}"
+exec python3 -m wt_ctl "$@"
