@@ -16,3 +16,4 @@ export CUSTOM_MDB_VERSION=7.0.22 # we only have ibm static images starting with 
 export KUBE_ENVIRONMENT_NAME=kind
 export CLUSTER_TYPE=kind
 export MDB_DEFAULT_ARCHITECTURE=static
+source "${script_dir}/variables/static_ga_agent"

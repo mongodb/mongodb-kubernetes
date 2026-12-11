@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+
+set -Eeou pipefail
+
+# Agent built from mms-automation PR 14967 at 5dd031d3f11d. The tarball filename
+# carries the image tag the operator derives, so the pipeline builds
+# mongodb-agent:110.0.0.9546-1 from this URL.
+export MDB_CUSTOM_AGENT_URL="https://mciuploads.s3.amazonaws.com/mms-automation/mongodb-mms-build-agent/builds/patches/6b198beb57c7210007b71836/automation-agent/local/mongodb-mms-automation-agent-110.0.0.9546-1.rhel8_x86_64.tar.gz"
+export AGENT_VERSION="110.0.0.9546-1"
