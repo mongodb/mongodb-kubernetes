@@ -14,9 +14,10 @@ func TestWorkloadServiceAccountName(t *testing.T) {
 		baseInstallName string
 		memberName      string
 	}{
-		"appdb":         {sa: WorkloadAppDBServiceAccount, baseInstallName: util.AppDBServiceAccount, memberName: "mck-member-appdb"},
-		"database pods": {sa: WorkloadDatabasePodsServiceAccount, baseInstallName: util.MongoDBServiceAccount, memberName: "mck-member-database-pods"},
-		"ops manager":   {sa: WorkloadOpsManagerServiceAccount, baseInstallName: util.OpsManagerServiceAccount, memberName: "mck-member-ops-manager"},
+		"appdb":             {sa: WorkloadAppDBServiceAccount, baseInstallName: util.AppDBServiceAccount, memberName: "mck-member-appdb"},
+		"database pods":     {sa: WorkloadDatabasePodsServiceAccount, baseInstallName: util.MongoDBServiceAccount, memberName: "mck-member-database-pods"},
+		"ops manager":       {sa: WorkloadOpsManagerServiceAccount, baseInstallName: util.OpsManagerServiceAccount, memberName: "mck-member-ops-manager"},
+		"metrics forwarder": {sa: WorkloadMetricsForwarderServiceAccount, baseInstallName: util.MetricsForwarderServiceAccount, memberName: "mck-member-metrics-forwarder"},
 	}
 
 	for name, w := range workloads {
