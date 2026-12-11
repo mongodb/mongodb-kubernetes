@@ -17,9 +17,15 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts" / "dev"))
 from wt_ctl.domains.kind import KindDomain  # noqa: E402
+from wt_ctl.domains.network import worktree_values  # noqa: E402
 from wt_ctl.runner import Runner  # noqa: E402
 
 CONTEXTS = Path("scripts/dev/contexts")
+# The MetalLB pools of root-context, which wt-ctl moves to the row of each worktree.
+POOLS = sum(
+    name.startswith("KIND_METALLB_RANGE_")
+    for name in worktree_values(0, (REPO / CONTEXTS / "root-context").read_text())
+)
 COMPOSE_OVERRIDES = Path(".devcontainer/compose.user.yml")
 BRANCHES = ["it-a", "it-b"]
 KUBE_CONFIG = Path.home() / ".kube" / "config"
@@ -32,7 +38,10 @@ if (Path(sys.prefix) / "bin" / "activate").is_file():
 
 def run(*cmd, cwd=None, check=True):
     p = subprocess.run([str(c) for c in cmd], cwd=cwd, env=ENV, text=True, capture_output=True)
-    assert not check or p.returncode == 0, f"{cmd} failed:\n{p.stdout[-2000:]}\n{p.stderr[-3000:]}"
+    if check and p.returncode != 0:
+        words = " ".join([Path(str(cmd[0])).name, *map(str, cmd[1:])])
+        last = (p.stderr.strip() or p.stdout.strip() or "no output").splitlines()[-1]
+        raise AssertionError(f"{words} failed (rc={p.returncode}): {last}\n{p.stdout[-2000:]}\n{p.stderr[-3000:]}")
     return p.stdout.strip()
 
 
@@ -104,7 +113,7 @@ def test_each_worktree_has_its_own_prefix_and_its_own_load_balancer_row(worktree
     assert prefix(worktrees.a) != prefix(worktrees.b)
     for worktree in (worktrees.a, worktrees.b):
         row = 128 + int(re.search(r"devc(\d+)-", prefix(worktree)).group(1))
-        assert len(re.findall(rf'="172\.18\.{row}\.\d+-172\.18\.{row}\.\d+"', worktree_context(worktree))) == 6
+        assert len(re.findall(rf'="172\.18\.{row}\.\d+-172\.18\.{row}\.\d+"', worktree_context(worktree))) == POOLS
         assert re.search(rf'^NAMESPACE="?{prefix(worktree)}', (worktree / ".generated/context.env").read_text(), re.M)
 
 

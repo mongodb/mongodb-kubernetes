@@ -14,6 +14,7 @@ from .domains.evg import EvgDomain
 from .domains.kfp import unregister_worktree
 from .domains.kind import KindDomain
 from .domains.network import read_pin, worktree_prefix
+from .domains.worktree import WorktreeDomain
 from .errors import WtCtlError
 from .paths import WorktreeRefs, worktree_path_for
 from .runner import Runner
@@ -24,11 +25,24 @@ def delete(runner: Runner, refs: WorktreeRefs, args: argparse.Namespace) -> None
     if not any(targets.values()):
         raise WtCtlError("nothing to delete: pass --all, or some of --om --devcontainer --evg --clusters --worktree")
     wt = worktree_path_for(runner, refs, args.branch)
+    # The worktree goes last, so a delete that is run again after it finished finds no directory.
+    if not wt.is_dir():
+        sys.stderr.write(f"[wt-ctl] {wt} does not exist: already deleted, or {args.branch} has no worktree\n")
+        return
     pin = read_pin(wt)
-    if not wt.is_dir() or pin is None:
+    if pin is None:
         raise WtCtlError(f"{wt} is not a worktree created by wt-ctl")
     if wt == refs.worktree_root:
         raise WtCtlError("run delete from another checkout than the one it deletes")
+    worktrees = WorktreeDomain(runner)
+    known = {e.path.resolve() for e in worktrees.list_worktrees(refs.main_repo_root)}
+    # A removal that failed part-way drops git's record but leaves the files. Deleting a directory git does not know
+    # is left to the user.
+    if targets["worktree"] and wt.resolve() not in known:
+        raise WtCtlError(
+            f"{wt} is left over from a worktree removal that failed: git no longer knows it as a worktree. "
+            f"Remove it with: chmod -R u+w {wt} && rm -rf {wt}"
+        )
     # Checked first: git refuses at the last step, after the clusters and the containers are already gone.
     if targets["worktree"] and not args.force and runner.run(["git", "-C", str(wt), "status", "--porcelain"]).stdout:
         raise WtCtlError(f"{wt} has uncommitted changes, nothing was deleted: commit or stash them, or pass --force")
@@ -55,9 +69,8 @@ def delete(runner: Runner, refs: WorktreeRefs, args: argparse.Namespace) -> None
             sys.stderr.write(f"[wt-ctl] warning: kfp contexts not unregistered: {exc.render()}\n")
         DevcontainerDomain(runner, wt).down()
     if step("evg"):
-        EvgDomain(runner).leave(wt, pin.index)
+        EvgDomain(runner).leave(wt)
     if step("clusters"):
-        KindDomain(runner).delete_clusters(worktree_prefix(pin.index))
+        KindDomain(runner).delete_clusters(worktree_prefix(pin.index), wt / ".generated" / "current.kubeconfig")
     if step("worktree"):
-        argv = ["git", "-C", str(refs.main_repo_root), "worktree", "remove", str(wt)]
-        runner.run(argv + (["--force"] if args.force else []))
+        worktrees.remove(refs.main_repo_root, wt, force=args.force)

@@ -10,6 +10,7 @@ same branch. The files a worktree keeps of its own are ``.generated/``, with its
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -30,28 +31,13 @@ from .domains.network import (
 )
 from .domains.registry_auth import copy_to_container, ensure_store, push_to_host, store_path
 from .envfile import inside_container, read_env_file
-from .errors import WtCtlError
+from .errors import ExternalCommandFailed, WtCtlError
 from .paths import WorktreeRefs, devc_dir, logs_dir, shared_state_dir, worktree_path_for
+from .preflight import preflight, target_commit
 from .runner import Runner
 
 DEFAULT_SINGLE_CONTEXT = "root-context"
 DEFAULT_MULTI_CONTEXT = "e2e_multi_cluster_kind"
-
-# create_worktree.sh copies the invoking checkout's .generated/, and with it that worktree's clusters, registry
-# store and kubeconfigs. A new worktree starts without them.
-INHERITED_STATE = (
-    ".generated/registry-auth",
-    ".generated/wt-ctl",
-    ".generated/kind-kubeconfigs",
-    ".generated/current.kubeconfig",
-    ".generated/current.devc.kubeconfig",
-    ".generated/multicluster_kubeconfig",
-    ".generated/multicluster.devc.kubeconfig",
-    ".generated/.current_topology",
-    ".generated/.current-evg-host",
-    ".generated/.current-evg-host-address",
-    ".generated/ssh",
-)
 
 
 def resolve_topology(
@@ -100,6 +86,7 @@ class Create:
 
     def run(self) -> None:
         need_yaml()
+        self.step("preflight", self.preflight)
         self.step("worktree", self.create_worktree)
         self.step("prefix", self.write_prefix)
         multi = self.step("context", self.switch_context)
@@ -126,16 +113,28 @@ class Create:
     def log(self, name: str) -> Path:
         return logs_dir(self.wt) / f"{name}.log"
 
+    def preflight(self) -> None:
+        checkout = self.wt if self.wt.is_dir() else self.host
+        target = "HEAD" if self.wt.is_dir() else target_commit(self.runner, checkout, self.args.branch)
+        # A worktree that has its index resumes, and low disk must not block that. Anything else allocates.
+        disk_path = None
+        if read_pin(self.wt) is None:
+            disk_path = self.wt if self.wt.is_dir() else self.wt.parent
+        preflight(self.runner, checkout, target, disk_path, bool(self.evg_name) and not self.args.skip_evg)
+
     def create_worktree(self) -> None:
         """Make the worktree, or adopt one made by hand with ``git worktree add``: ``init_worktree.sh`` copies in the
         private-context, ``bin/`` and a context from the invoking checkout, or from the main checkout when ``create``
-        runs inside the worktree itself, and builds the venv, as for a new worktree."""
-        private = self.wt / "scripts" / "dev" / "contexts" / "private-context"
-        if private.is_file():
-            if not (self.wt / ".generated" / ".current_context").is_file():
-                raise WtCtlError(
-                    f"no context in {self.wt / '.generated'}: run `make switch context=<context>` there first"
-                )
+        runs inside the worktree itself, and builds the venv, as for a new worktree. Both scripts are this wt-ctl's."""
+        # What init_worktree.sh leaves when it is done. A worktree that lacks one of these, such as one whose venv build
+        # failed, is finished by the init below, which keeps what the worktree already has.
+        venv = Path(os.environ.get("PROJECT_VENV_PATH") or self.wt / "venv")
+        done = (
+            self.wt / "scripts" / "dev" / "contexts" / "private-context",
+            self.wt / ".generated" / ".current_context",
+            venv / "bin" / "activate",
+        )
+        if all(f.is_file() for f in done):
             return
         source = self.host if self.host != self.wt else self.refs.main_repo_root
         contexts = source / "scripts" / "dev" / "contexts"
@@ -144,7 +143,9 @@ class Create:
         if not (source / ".generated" / ".current_context").is_file():
             raise WtCtlError(f"no context in {source / '.generated'}: run `make switch context=<context>` there first")
         log = logs_dir(self.host) / f"worktree-{self.wt.name}.log"
-        scripts = source / "scripts" / "dev"
+        # The scripts of this wt-ctl, not of the source: the main checkout can be on a branch with older ones, and a
+        # worktree's own branch can predate them.
+        scripts = Path(__file__).resolve().parent.parent
         # The scripts derive the new path from PROJECT_DIR: the source checkout, as the worktree's own may not exist yet.
         env = {**self.env, "PROJECT_DIR": str(source)}
         if self.wt.is_dir():
@@ -152,9 +153,6 @@ class Create:
         else:
             argv = [str(scripts / "create_worktree.sh"), self.args.branch]
         self.runner.stream(argv, log_path=log, cwd=source, env=env)
-        for relative in INHERITED_STATE:
-            path = self.wt / relative
-            shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
         # Like private-context (init_worktree.sh copies that one), the gitignored compose overrides belong to the user.
         overrides = devc_dir(source) / "compose.user.yml"
         if overrides.is_file() and source != self.wt:
@@ -219,10 +217,8 @@ class Create:
         return problem is not None
 
     def prepare_host(self) -> None:
-        distro, region = self.args.distro, self.args.region
-        EvgDomain(self.runner).prepare_host(
-            self.wt, self.evg_name, distro, region, shared_state_dir(self.refs.main_repo_root) / "evg-spawn.lock"
-        )
+        args = self.args
+        EvgDomain(self.runner).prepare_host(self.wt, self.evg_name, args.distro, args.region, args.host_hours)
 
     def recreate_on_host(self, multi: bool) -> None:
         """Sync the checkout, put the worktree's registry credentials on the host, recreate the clusters there and
@@ -245,16 +241,21 @@ class Create:
         refresh_worktree(self.runner, self.wt)
 
     def start_devcontainer(self, devc: DevcontainerDomain) -> None:
-        # `up` skips postStartCommand, and its context switch, for a container that is already running.
+        # `up` skips postStartCommand, its context switch and its k8s-proxy registration, for a container that is
+        # already running. The kubeconfig step before this one has written the kubeconfig of the current clusters.
         was_running = devc.is_running()
         devc.prepare_and_up(self.log("devcontainer"))
         if was_running:
             devc.switch_context(self.log("devcontainer"))
         copy_to_container(self.runner, devc, self.wt)
         if self.evg_name:
-            EvgDomain(self.runner).check_tunnel(devc)
+            evg = EvgDomain(self.runner)
+            evg.restart_stale_tunnel(self.wt, devc)
+            evg.check_tunnel(devc)
         elif sys.platform.startswith("linux"):
             KindDomain(self.runner).join_network(self.wt, devc.project)
+        if was_running:  # after the network join and the tunnel, through which k8s-proxy reaches the new servers
+            devc.register_k8s_proxy()
 
     def prepare_e2e(self, devc: DevcontainerDomain) -> None:
         # The reset deletes what a running operator watches, so stop it first, and wait for the apiserver:
@@ -268,10 +269,13 @@ class Create:
         refresh_worktree(self.runner, self.wt)
 
     def start_operator(self, devc: DevcontainerDomain) -> None:
-        devc.bash(
-            "scripts/dev/op_run.sh --detach || echo '[op_run] the operator did not start: run op_run.sh in the container'",
-            self.log("op_run"),
-        )
+        try:
+            devc.bash("scripts/dev/op_run.sh --detach", self.log("op_run"))
+        except ExternalCommandFailed as exc:
+            raise WtCtlError(
+                f"the operator did not start: {self.log('op_run')} has why. Fix it, then run `wt-ctl attach -- "
+                "/workspace/scripts/dev/op_run.sh --detach`, or this create again with --skip-recreate"
+            ) from exc
 
 
 def refresh_worktree(runner: Runner, wt: Path) -> None:

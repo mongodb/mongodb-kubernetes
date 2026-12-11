@@ -125,7 +125,10 @@ def mint(runner: Runner) -> dict:
             password = runner.run(argv, env={"AWS_PAGER": ""}, input_text="").stdout.strip()
         except ExternalCommandFailed as exc:
             reason = (exc.stderr.strip().splitlines() or ["aws failed without a message"])[-1]
-            raise WtCtlError(f"could not mint an ECR token: {reason}\n  fix: {MINT_FIX}") from exc
+            profile = os.environ.get("AWS_PROFILE") or "(none)"
+            raise WtCtlError(
+                f"could not mint an ECR token with AWS_PROFILE={profile}: {reason}\n  fix: {MINT_FIX}"
+            ) from exc
         fresh[registry] = {"auth": base64.b64encode(f"AWS:{password}".encode()).decode()}
     return fresh
 
@@ -140,8 +143,8 @@ def ensure_store(runner: Runner, wt: Path, *, force: bool = False) -> bool:
         entries = [a[registry] for a in (stored, user) if (a.get(registry) or {}).get("auth")]
         if entries:
             auths[registry] = max(entries, key=lambda e: decode_ecr_expiry(e["auth"]) or 0)
-    # The kind nodes used to read the user's file, so its inline credentials for other registries stay available.
-    auths.update({r: e for r, e in user.items() if r not in ECR_REGISTRIES and e.get("auth")})
+    # Only the ECR tokens: nothing renews the user's other logins here, and an expired one makes every pull from that
+    # registry fail where an anonymous pull would pass.
     left = seconds_left(auths)
     minted = False
     if force or left is None or left < RENEW_BELOW_S:

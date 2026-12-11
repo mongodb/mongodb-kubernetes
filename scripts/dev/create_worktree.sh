@@ -93,7 +93,7 @@ if [[ ! -f "${worktree_path}/scripts/dev/contexts/private-context" \
   init_flags=()
   [[ ${force} == 1 ]] && init_flags+=(-f)
   # Guarded expansion: empty array must not trip `set -u` on bash 3.2 (macOS).
-  time "${PROJECT_DIR}/scripts/dev/init_worktree.sh" "${init_flags[@]+"${init_flags[@]}"}" "${worktree_path}" "${PROJECT_DIR}"
+  time "${script_dir}/init_worktree.sh" "${init_flags[@]+"${init_flags[@]}"}" "${worktree_path}" "${PROJECT_DIR}"
 fi
 
 (

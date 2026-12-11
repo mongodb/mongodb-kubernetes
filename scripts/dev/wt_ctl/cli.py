@@ -11,7 +11,7 @@ from .create import Create, refresh_worktree
 from .delete import delete
 from .domains import kfp
 from .domains.devcontainer import DevcontainerDomain
-from .domains.evg import DEFAULT_DISTRO, DEFAULT_REGION
+from .domains.evg import DEFAULT_DISTRO, DEFAULT_HOST_HOURS, DEFAULT_REGION
 from .domains.network import NetworkDomain, env_lines_for, worktree_values
 from .errors import WtCtlError
 from .header import emit_banner
@@ -41,6 +41,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sc.add_argument("--distro", default=DEFAULT_DISTRO, help="distro of a spawned host (default: %(default)s).")
     sc.add_argument("--region", default=DEFAULT_REGION, help="region of a spawned host (default: %(default)s).")
+    sc.add_argument(
+        "--host-hours",
+        type=int,
+        default=DEFAULT_HOST_HOURS,
+        help="hours a newly spawned host lives (minimum and default: %(default)s); existing hosts are unchanged.",
+    )
     topology = sc.add_mutually_exclusive_group()
     topology.add_argument("--single-cluster", dest="multi_cluster", action="store_false", default=None)
     topology.add_argument("--multi-cluster", dest="multi_cluster", action="store_true")
@@ -121,12 +127,17 @@ def cmd_kfp(refs: WorktreeRefs, args: argparse.Namespace) -> int:
 def main(argv: list[str]) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.cmd == "create" and args.host_hours < DEFAULT_HOST_HOURS:
+        parser.error(f"--host-hours must be at least {DEFAULT_HOST_HOURS}")
     runner = Runner()
     try:
         refs = resolve_worktree(runner)
         emit_banner(refs, quiet=args.quiet)
         if args.cmd == "create":
             args.branch = args.branch or refs.branch
+            # git names a detached HEAD "HEAD", which would be the worktree ../HEAD of every detached checkout.
+            if args.branch == "HEAD":
+                raise WtCtlError("detached HEAD: pass a branch name")
             Create(runner, refs, args).run()
         elif args.cmd == "delete":
             delete(runner, refs, args)
@@ -142,6 +153,7 @@ def main(argv: list[str]) -> int:
             return run_auth(runner, refs, args)
         elif args.cmd == "kubeconfig":
             refresh_worktree(runner, refs.worktree_root)
+            DevcontainerDomain(runner, refs.worktree_root).register_k8s_proxy()
         elif args.cmd == "network" and args.net_cmd == "allocate":
             return cmd_network_allocate(runner, refs, args)
         else:
