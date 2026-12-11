@@ -395,12 +395,82 @@ spec:
       displayName: Operator Config
       kind: OperatorConfig
       name: operatorconfigs.operator.mongodb.com
+      specDescriptors:
+      - description: Controls whether automatic recovery of resources with 
+          broken automation config is active.
+        displayName: Automatic Recovery Mode
+        path: automaticRecovery.mode
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:Enabled
+        - urn:alm:descriptor:com.tectonic.ui:select:Disabled
+      - description: Back-off in seconds before the operator attempts automatic 
+          recovery.
+        displayName: Automatic Recovery Delay
+        path: automaticRecovery.delay
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:number
+      - description: Default container architecture for all managed workloads. 
+          Can be overridden per resource.
+        displayName: Default Architecture
+        path: defaultArchitecture
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:NonStatic
+        - urn:alm:descriptor:com.tectonic.ui:select:Static
+      - description: Maximum number of concurrent reconciliations per 
+          controller.
+        displayName: Max Concurrent Reconciles
+        path: maxConcurrentReconciles
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:number
+      - description: Timeout in seconds for connecting to a member cluster's 
+          Kubernetes API server.
+        displayName: Member Cluster Client Timeout
+        path: multiCluster.memberClusterClientTimeout
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:number
+      - description: Number of consecutive successful health checks required 
+          before a previously failed member cluster is considered recovered.
+        displayName: Member Cluster Required Healthy Streak
+        path: multiCluster.memberClusterRequiredHealthyStreak
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:number
+      - description: Whether HTTP_PROXY, HTTPS_PROXY and NO_PROXY are propagated
+          from the operator container to managed workload containers.
+        displayName: Proxy Environment Propagation Policy
+        path: proxy.envPropagationPolicy
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:Propagate
+        - urn:alm:descriptor:com.tectonic.ui:select:NoPropagation
       version: v1
     - description: MemberCluster represents a member cluster in a multi-cluster 
         MCK deployment.
       displayName: Member Cluster
       kind: MemberCluster
       name: memberclusters.operator.mongodb.com
+      resources:
+      - kind: Secret
+        name: Credential Secret holding a single-context kubeconfig
+        version: v1
+      specDescriptors:
+      - description: Logical cluster identity used to resolve clusterSpecList 
+          clusterName references in workload resources.
+        displayName: Cluster Name
+        path: clusterName
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:text
+      - description: Secret with a single-context kubeconfig the operator uses 
+          to authenticate against this member cluster.
+        displayName: Credential Secret
+        path: credentialSecretRef.name
+        x-descriptors:
+        - urn:alm:descriptor:io.kubernetes:Secret
+      statusDescriptors:
+      - description: Current status of the member cluster. The Registered 
+          condition is True when the operator holds a live client for it.
+        displayName: Conditions
+        path: conditions
+        x-descriptors:
+        - urn:alm:descriptor:io.kubernetes.conditions
       version: v1
   description: |
     MongoDB Controllers for Kubernetes (MCK) is an open-source project. It represents a merge of the previous
