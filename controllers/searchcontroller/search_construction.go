@@ -199,8 +199,8 @@ func CreateSearchStatefulSetFunc(mdbSearch *searchv1.MongoDBSearch, sizing searc
 // (registry.imagePullSecrets) to the pod template. Apply it after user overrides,
 // which replace the imagePullSecrets list rather than merging it.
 func WithOperatorImagePullSecrets() podtemplatespec.Modification {
-	name, found := env.Read(util.ImagePullSecrets) // nolint:forbidigo
-	if !found || name == "" {
+	name, _ := env.Read(util.ImagePullSecrets) // nolint:forbidigo
+	if name == "" {
 		return podtemplatespec.NOOP()
 	}
 	return podtemplatespec.WithImagePullSecrets(name)
