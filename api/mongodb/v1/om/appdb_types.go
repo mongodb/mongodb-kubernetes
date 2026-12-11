@@ -344,7 +344,7 @@ func (b *AppDbBuilder) Build() *AppDBSpec {
 
 func (m *AppDBSpec) UnmarshalJSON(data []byte) error {
 	type MongoDBJSON *AppDBSpec
-	if err := json.Unmarshal(data, (MongoDBJSON)(m)); err != nil {
+	if err := json.Unmarshal(data, MongoDBJSON(m)); err != nil {
 		return err
 	}
 

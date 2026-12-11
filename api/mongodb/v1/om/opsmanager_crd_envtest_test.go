@@ -454,10 +454,8 @@ func TestOpsManagerCELValidation_AppDBOrExternalRefRequired(t *testing.T) {
 			name: "applicationDatabase set is accepted",
 			mutate: func(om *omv1.MongoDBOpsManager) {
 				om.Spec.AppDB = &omv1.AppDBSpec{
-					Version: "6.0.0",
-					MonitoringAgent: mdbv1.MonitoringAgentConfig{
-						StartupParameters: mdbv1.StartupParameters{},
-					},
+					Version:         "6.0.0",
+					MonitoringAgent: mdbv1.MonitoringAgentConfig{StartupParameters: mdbv1.StartupParameters{}},
 				}
 			},
 		},

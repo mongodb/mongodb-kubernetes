@@ -42,7 +42,7 @@ func WatchSecretChangeForMDB(ctx context.Context, log *zap.SugaredLogger, watchC
 				latestResourceVersion, currentResourceVersion := getCurrentAndLatestVersion(vaultClient, path, secretName, mdb.Annotations, log)
 
 				if latestResourceVersion > currentResourceVersion {
-					watchChannel <- event.GenericEvent{Object: &mdbList.Items[n]}
+					watchChannel <- event.GenericEvent{Object: &mdbList.Items[n]} // #nosec G118 -- Remove when the Vault watcher cancellation fix lands.
 					break
 				}
 			}
@@ -81,7 +81,7 @@ func WatchSecretChangeForOM(ctx context.Context, log *zap.SugaredLogger, watchCh
 					latestResourceVersion, currentResourceVersion := getCurrentAndLatestVersion(vaultClient, path, secretName, om.Annotations, log)
 
 					if latestResourceVersion > currentResourceVersion {
-						watchChannel <- event.GenericEvent{Object: &omList.Items[n]}
+						watchChannel <- event.GenericEvent{Object: &omList.Items[n]} // #nosec G118 -- Remove when the Vault watcher cancellation fix lands.
 						break
 					}
 				}

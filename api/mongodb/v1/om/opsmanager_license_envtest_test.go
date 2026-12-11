@@ -18,10 +18,8 @@ func TestOpsManager_LicenseSpecRoundTrip(t *testing.T) {
 	k8sClient := env.Shared(t).Client
 	om := newOpsManager(t, func(om *omv1.MongoDBOpsManager) {
 		om.Spec.AppDB = &omv1.AppDBSpec{
-			Version: "6.0.0",
-			MonitoringAgent: mdbv1.MonitoringAgentConfig{
-				StartupParameters: mdbv1.StartupParameters{},
-			},
+			Version:         "6.0.0",
+			MonitoringAgent: mdbv1.MonitoringAgentConfig{StartupParameters: mdbv1.StartupParameters{}},
 		}
 		om.Spec.License = &omv1.MongoDBOpsManagerLicense{
 			SecretRef:             &omv1.SecretRef{Name: "om-license"},
@@ -46,10 +44,8 @@ func TestOpsManager_LicenseReleaseReceiptsPolicyDefaultsToOnlyListed(t *testing.
 	k8sClient := env.Shared(t).Client
 	om := newOpsManager(t, func(om *omv1.MongoDBOpsManager) {
 		om.Spec.AppDB = &omv1.AppDBSpec{
-			Version: "6.0.0",
-			MonitoringAgent: mdbv1.MonitoringAgentConfig{
-				StartupParameters: mdbv1.StartupParameters{},
-			},
+			Version:         "6.0.0",
+			MonitoringAgent: mdbv1.MonitoringAgentConfig{StartupParameters: mdbv1.StartupParameters{}},
 		}
 		om.Spec.License = &omv1.MongoDBOpsManagerLicense{
 			SecretRef: &omv1.SecretRef{Name: "om-license"},

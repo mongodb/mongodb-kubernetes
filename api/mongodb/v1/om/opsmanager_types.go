@@ -773,7 +773,7 @@ type MongoDBUserRef struct {
 
 func (om *MongoDBOpsManager) UnmarshalJSON(data []byte) error {
 	type MongoDBJSON *MongoDBOpsManager
-	if err := json.Unmarshal(data, (MongoDBJSON)(om)); err != nil {
+	if err := json.Unmarshal(data, MongoDBJSON(om)); err != nil {
 		return err
 	}
 	om.InitDefaultFields()

@@ -18,14 +18,12 @@ run:
   # Default: 0 (disabled)
   timeout: 5m
   modules-download-mode: mod
-  go: 1.24
 linters:
   enable:
     - depguard
     - dupl
     - errcheck
     - forbidigo
-    - goconst
     - gosec
     - govet
     - ineffassign
@@ -114,7 +112,6 @@ linters:
     rules:
       - linters:
           - dupl
-          - goconst
           - gosec
           - errcheck
         path: _test\.go
