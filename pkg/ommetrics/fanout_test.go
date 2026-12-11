@@ -132,8 +132,7 @@ func TestFanoutIsolatesFailingDestination(t *testing.T) {
 	mustEnsure(t, reg, badProject, "k", TLSOptions{})
 
 	err := exportOnce(reg)
-	var destErr *destinationError
-	if !errors.As(err, &destErr) || destErr.dest != mustKey(t, badProject) {
+	if destErr, ok := errors.AsType[*destinationError](err); !ok || destErr.dest != mustKey(t, badProject) {
 		t.Fatalf("export error = %v, want destinationError for %v", err, badProject)
 	}
 	if !goodHit.Load() {

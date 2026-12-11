@@ -39,6 +39,8 @@ type LicenseReconcilerHelper struct {
 	installedSecretRef   string
 	observed             *api.LicenseView
 	holderID             string
+	// readErr is set when the license state or identity could not be read.
+	readErr error
 	// receiptLicenseSecrets maps each listed released artifact to its license Secret.
 	receiptLicenseSecrets map[string]string
 }
@@ -157,8 +159,14 @@ func (h *LicenseReconcilerHelper) reconcileLicense(ctx context.Context) workflow
 		return st
 	}
 
-	if st := h.observeLicense(ctx); !st.IsOK() {
-		return st
+	// Only LicenseActive depends on the read, so a read Ops Manager gave no answer to keeps the phase and is retried.
+	if err := h.observeLicense(ctx); err != nil {
+		h.readErr = err
+		if !licenseRequestUnanswered(err) {
+			return licenseFailed(err)
+		}
+		h.log.Warnf("%v, retrying in %d seconds", err, util.RetryTimeSec)
+		return workflow.OK().WithRetry(util.RetryTimeSec)
 	}
 
 	requestedID, releasedID, st := h.reconcileLicenseIntent(ctx, receipts)
@@ -211,8 +219,8 @@ func (h *LicenseReconcilerHelper) releaseOnDeletion(ctx context.Context) workflo
 		return st
 	}
 
-	if st := h.observeLicense(ctx); !st.IsOK() {
-		return st
+	if err := h.observeLicense(ctx); err != nil {
+		return licenseRequestFailed(err)
 	}
 
 	releasedID, st := h.releaseInstalledLicense(ctx)
@@ -298,7 +306,7 @@ func (h *LicenseReconcilerHelper) reconcileReleaseReceipts(ctx context.Context, 
 
 		receipt, err := h.omAdmin.ReadLicenseReceipt(ctx, artifactID)
 		if err != nil {
-			return licenseFailed(xerrors.Errorf("failed to read Ops Manager license receipt for %s: %w", artifactID, err))
+			return licenseRequestFailed(xerrors.Errorf("failed to read Ops Manager license receipt for %s: %w", artifactID, err))
 		}
 		if err := h.createReleaseReceiptSecret(ctx, secretName, receipt); err != nil {
 			return licenseFailed(xerrors.Errorf("failed to write license receipt secret %s: %w", secretName, err))
@@ -307,24 +315,25 @@ func (h *LicenseReconcilerHelper) reconcileReleaseReceipts(ctx context.Context, 
 	return workflow.OK()
 }
 
-func (h *LicenseReconcilerHelper) observeLicense(ctx context.Context) workflow.Status {
+// observeLicense reads the license state and identity.
+func (h *LicenseReconcilerHelper) observeLicense(ctx context.Context) error {
 	state, err := h.omAdmin.ReadLicenseState(ctx)
 	if err != nil {
 		// Older Ops Manager versions without the license API are fine when the operator never recorded an install.
 		if h.lastInstallSecretRef == "" && apierror.NewNonNil(err).IsNotFound() {
-			return workflow.OK()
+			return nil
 		}
-		return licenseFailed(xerrors.Errorf("failed to read the Ops Manager license state: %w", err))
+		return xerrors.Errorf("failed to read the Ops Manager license state: %w", err)
 	}
 
 	h.observed = &state
 	// Ops Manager versions with the license API but without the identity API are fine, the holder stays unset.
 	identity, err := h.omAdmin.ReadLicenseIdentity(ctx)
 	if err != nil && !apierror.NewNonNil(err).IsNotFound() {
-		return licenseFailed(xerrors.Errorf("failed to read the Ops Manager license identity: %w", err))
+		return xerrors.Errorf("failed to read the Ops Manager license identity: %w", err)
 	}
 	h.holderID = identity.HolderID
-	return workflow.OK()
+	return nil
 }
 
 // installLicenseFromSecret installs the license the spec asks for and returns the artifact it
@@ -350,7 +359,7 @@ func (h *LicenseReconcilerHelper) installLicenseFromSecret(ctx context.Context, 
 		if apierror.NewNonNil(err).IsLicenseArtifactOutdated() {
 			return artifactID, "", workflow.OK()
 		}
-		return "", "", licenseFailed(xerrors.Errorf("failed to install Ops Manager license %s: %w", artifactID, err))
+		return "", "", licenseRequestFailed(xerrors.Errorf("failed to install Ops Manager license %s: %w", artifactID, err))
 	}
 	h.observed = &state
 	h.log.Info("Installed Ops Manager license from secret")
@@ -395,7 +404,7 @@ func (h *LicenseReconcilerHelper) releaseInstalledLicense(ctx context.Context) (
 		return "", workflow.OK()
 	}
 	if err != nil {
-		return "", licenseFailed(xerrors.Errorf("failed to release Ops Manager license %s: %w", artifactID, err))
+		return "", licenseRequestFailed(xerrors.Errorf("failed to release Ops Manager license %s: %w", artifactID, err))
 	}
 	h.observed = &released
 	return artifactID, workflow.OK()

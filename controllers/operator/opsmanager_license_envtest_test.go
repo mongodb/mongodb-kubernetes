@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -633,13 +634,16 @@ func TestLicenseE2E_ReleasesWhenOMStillHoldsInstalledArtifact(t *testing.T) {
 
 func TestLicenseE2E_ObserveRetriesOnGetFailureWithSpecLicense(t *testing.T) {
 	h := newLicenseEnvHarness(t)
-	h.admin.LicenseReadErr = fmt.Errorf("read failed")
+	h.admin.LicenseReadErr = apierror.New(fmt.Errorf("read failed"))
 
 	om := h.createOM(func(om *omv1.MongoDBOpsManager) {
 		om.Spec.License = &omv1.MongoDBOpsManagerLicense{}
 	})
 	st := h.reconcile(om.Name)
-	assert.False(t, st.IsOK())
+	assert.True(t, st.IsOK())
+	result, err := st.ReconcileResult()
+	require.NoError(t, err)
+	assert.Equal(t, util.RetryTimeSec*time.Second, result.RequeueAfter)
 }
 
 func TestLicenseE2E_RotateWithoutSpecLicense(t *testing.T) {
