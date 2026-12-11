@@ -20,14 +20,6 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 )
 
-func scalingOrderItems(namesAndMembers ...any) mdb.ClusterSpecList {
-	var list mdb.ClusterSpecList
-	for i := 0; i < len(namesAndMembers); i += 2 {
-		list = append(list, mdb.ClusterSpecItem{ClusterName: namesAndMembers[i].(string), Members: namesAndMembers[i+1].(int)})
-	}
-	return list
-}
-
 func scalingOrderSummary(list mdb.ClusterSpecList) []string {
 	var summary []string
 	for _, item := range list {
@@ -70,43 +62,43 @@ func TestMultiReplicaSetScalingDoesNotDependOnClusterSpecListOrder(t *testing.T)
 		{
 			name:         "unaligned: desired order differs from last achieved order",
 			mapping:      map[string]int{"c3": 0, "c2": 1, "c1": 2},
-			lastAchieved: scalingOrderItems("c3", 2, "c2", 1, "c1", 1),
-			desired:      scalingOrderItems("c3", 2, "c1", 2, "c2", 1),
+			lastAchieved: mdb.ClusterSpecList{{ClusterName: "c3", Members: 2}, {ClusterName: "c2", Members: 1}, {ClusterName: "c1", Members: 1}},
+			desired:      mdb.ClusterSpecList{{ClusterName: "c3", Members: 2}, {ClusterName: "c1", Members: 2}, {ClusterName: "c2", Members: 1}},
 			expected:     map[string]int{"c3": 2, "c2": 1, "c1": 2},
 		},
 		{
 			name:         "control aligned: desired order equals last achieved order",
 			mapping:      map[string]int{"c3": 0, "c2": 1, "c1": 2},
-			lastAchieved: scalingOrderItems("c3", 2, "c2", 1, "c1", 1),
-			desired:      scalingOrderItems("c3", 2, "c2", 1, "c1", 2),
+			lastAchieved: mdb.ClusterSpecList{{ClusterName: "c3", Members: 2}, {ClusterName: "c2", Members: 1}, {ClusterName: "c1", Members: 1}},
+			desired:      mdb.ClusterSpecList{{ClusterName: "c3", Members: 2}, {ClusterName: "c2", Members: 1}, {ClusterName: "c1", Members: 2}},
 			expected:     map[string]int{"c3": 2, "c2": 1, "c1": 2},
 		},
 		{
 			name:         "control: mapping equals list position",
 			mapping:      map[string]int{"c1": 0, "c2": 1, "c3": 2},
-			lastAchieved: scalingOrderItems("c1", 1, "c2", 1, "c3", 2),
-			desired:      scalingOrderItems("c1", 2, "c2", 1, "c3", 2),
+			lastAchieved: mdb.ClusterSpecList{{ClusterName: "c1", Members: 1}, {ClusterName: "c2", Members: 1}, {ClusterName: "c3", Members: 2}},
+			desired:      mdb.ClusterSpecList{{ClusterName: "c1", Members: 2}, {ClusterName: "c2", Members: 1}, {ClusterName: "c3", Members: 2}},
 			expected:     map[string]int{"c1": 2, "c2": 1, "c3": 2},
 		},
 		{
 			name:         "e2e multi_cluster_replica_set_scale_up: second scaling step with the last two clusters swapped",
 			mapping:      map[string]int{"c1": 0, "c2": 1, "c3": 2},
-			lastAchieved: scalingOrderItems("c1", 2, "c2", 1, "c3", 1),
-			desired:      scalingOrderItems("c1", 2, "c3", 2, "c2", 1),
+			lastAchieved: mdb.ClusterSpecList{{ClusterName: "c1", Members: 2}, {ClusterName: "c2", Members: 1}, {ClusterName: "c3", Members: 1}},
+			desired:      mdb.ClusterSpecList{{ClusterName: "c1", Members: 2}, {ClusterName: "c3", Members: 2}, {ClusterName: "c2", Members: 1}},
 			expected:     map[string]int{"c1": 2, "c2": 1, "c3": 2},
 		},
 		{
 			name:         "extra: cluster re-added at the end, last achieved order differs from mapping",
 			mapping:      map[string]int{"c1": 0, "c2": 1, "c3": 2},
-			lastAchieved: scalingOrderItems("c1", 1, "c3", 1, "c2", 1),
-			desired:      scalingOrderItems("c1", 1, "c3", 2, "c2", 1),
+			lastAchieved: mdb.ClusterSpecList{{ClusterName: "c1", Members: 1}, {ClusterName: "c3", Members: 1}, {ClusterName: "c2", Members: 1}},
+			desired:      mdb.ClusterSpecList{{ClusterName: "c1", Members: 1}, {ClusterName: "c3", Members: 2}, {ClusterName: "c2", Members: 1}},
 			expected:     map[string]int{"c1": 1, "c3": 2, "c2": 1},
 		},
 		{
 			name:         "extra: middle cluster removed, mapping index beyond list length",
 			mapping:      map[string]int{"c1": 0, "c2": 1, "c3": 2},
-			lastAchieved: scalingOrderItems("c1", 1, "c3", 1),
-			desired:      scalingOrderItems("c1", 1, "c3", 2),
+			lastAchieved: mdb.ClusterSpecList{{ClusterName: "c1", Members: 1}, {ClusterName: "c3", Members: 1}},
+			desired:      mdb.ClusterSpecList{{ClusterName: "c1", Members: 1}, {ClusterName: "c3", Members: 2}},
 			expected:     map[string]int{"c1": 1, "c3": 2},
 		},
 	}
@@ -145,34 +137,34 @@ func TestIsScalingDownMatchesClustersByName(t *testing.T) {
 	}{
 		{
 			name:         "scale up after a cluster was removed",
-			lastAchieved: scalingOrderItems("c1", 1, "c2", 0, "c3", 1),
-			desired:      scalingOrderItems("c1", 1, "c3", 2),
+			lastAchieved: mdb.ClusterSpecList{{ClusterName: "c1", Members: 1}, {ClusterName: "c2", Members: 0}, {ClusterName: "c3", Members: 1}},
+			desired:      mdb.ClusterSpecList{{ClusterName: "c1", Members: 1}, {ClusterName: "c3", Members: 2}},
 			expected:     false,
 		},
 		{
 			name:         "removed cluster still has members",
-			lastAchieved: scalingOrderItems("c1", 1, "c2", 1, "c3", 1),
-			desired:      scalingOrderItems("c1", 1, "c3", 1),
+			lastAchieved: mdb.ClusterSpecList{{ClusterName: "c1", Members: 1}, {ClusterName: "c2", Members: 1}, {ClusterName: "c3", Members: 1}},
+			desired:      mdb.ClusterSpecList{{ClusterName: "c1", Members: 1}, {ClusterName: "c3", Members: 1}},
 			expected:     true,
 		},
 		{
 			name:         "scale down with the last two clusters swapped",
-			lastAchieved: scalingOrderItems("c1", 2, "c2", 2, "c3", 2),
-			desired:      scalingOrderItems("c1", 2, "c3", 1, "c2", 2),
+			lastAchieved: mdb.ClusterSpecList{{ClusterName: "c1", Members: 2}, {ClusterName: "c2", Members: 2}, {ClusterName: "c3", Members: 2}},
+			desired:      mdb.ClusterSpecList{{ClusterName: "c1", Members: 2}, {ClusterName: "c3", Members: 1}, {ClusterName: "c2", Members: 2}},
 			expected:     true,
 		},
 		{
 			name:                "failover moves members out of a cluster",
-			lastAchieved:        scalingOrderItems("c1", 3, "c2", 2),
-			desired:             scalingOrderItems("c1", 2, "c2", 2),
-			clusterSpecOverride: scalingOrderItems("c1", 3),
+			lastAchieved:        mdb.ClusterSpecList{{ClusterName: "c1", Members: 3}, {ClusterName: "c2", Members: 2}},
+			desired:             mdb.ClusterSpecList{{ClusterName: "c1", Members: 2}, {ClusterName: "c2", Members: 2}},
+			clusterSpecOverride: mdb.ClusterSpecList{{ClusterName: "c1", Members: 3}},
 			expected:            false,
 		},
 		{
 			name:                "removed cluster still has members during failover",
-			lastAchieved:        scalingOrderItems("c1", 3, "c2", 2),
-			desired:             scalingOrderItems("c1", 2),
-			clusterSpecOverride: scalingOrderItems("c1", 3),
+			lastAchieved:        mdb.ClusterSpecList{{ClusterName: "c1", Members: 3}, {ClusterName: "c2", Members: 2}},
+			desired:             mdb.ClusterSpecList{{ClusterName: "c1", Members: 2}},
+			clusterSpecOverride: mdb.ClusterSpecList{{ClusterName: "c1", Members: 3}},
 			expected:            true,
 		},
 	}
@@ -234,63 +226,63 @@ func TestMultiReplicaSetReconcileScalingDoesNotDependOnClusterSpecListOrder(t *t
 		{
 			name: "control: scale up without reordering",
 			steps: []mdb.ClusterSpecList{
-				scalingOrderItems(c1, 1, c2, 1, c3, 1),
-				scalingOrderItems(c1, 2, c2, 1, c3, 2),
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c2, Members: 1}, {ClusterName: c3, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 2}, {ClusterName: c2, Members: 1}, {ClusterName: c3, Members: 2}},
 			},
 			expected: map[string]int{c1: 2, c2: 1, c3: 2},
 		},
 		{
 			name: "scale up with the last two clusters swapped",
 			steps: []mdb.ClusterSpecList{
-				scalingOrderItems(c1, 1, c2, 1, c3, 1),
-				scalingOrderItems(c1, 2, c3, 2, c2, 1),
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c2, Members: 1}, {ClusterName: c3, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 2}, {ClusterName: c3, Members: 2}, {ClusterName: c2, Members: 1}},
 			},
 			expected: map[string]int{c1: 2, c2: 1, c3: 2},
 		},
 		{
 			name: "reorder only, then scale up",
 			steps: []mdb.ClusterSpecList{
-				scalingOrderItems(c1, 1, c2, 1, c3, 1),
-				scalingOrderItems(c1, 1, c3, 1, c2, 1),
-				scalingOrderItems(c1, 1, c3, 2, c2, 1),
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c2, Members: 1}, {ClusterName: c3, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c3, Members: 1}, {ClusterName: c2, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c3, Members: 2}, {ClusterName: c2, Members: 1}},
 			},
 			expected: map[string]int{c1: 1, c2: 1, c3: 2},
 		},
 		{
 			name: "scale down with the last two clusters swapped",
 			steps: []mdb.ClusterSpecList{
-				scalingOrderItems(c1, 2, c2, 2, c3, 2),
-				scalingOrderItems(c1, 2, c3, 1, c2, 2),
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 2}, {ClusterName: c2, Members: 2}, {ClusterName: c3, Members: 2}},
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 2}, {ClusterName: c3, Members: 1}, {ClusterName: c2, Members: 2}},
 			},
 			expected: map[string]int{c1: 2, c2: 2, c3: 1},
 		},
 		{
 			name: "remove the middle cluster, then scale up the last cluster",
 			steps: []mdb.ClusterSpecList{
-				scalingOrderItems(c1, 1, c2, 1, c3, 1),
-				scalingOrderItems(c1, 1, c3, 1),
-				scalingOrderItems(c1, 1, c3, 2),
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c2, Members: 1}, {ClusterName: c3, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c3, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c3, Members: 2}},
 			},
 			expected: map[string]int{c1: 1, c3: 2},
 		},
 		{
 			name: "remove the middle cluster, add it back at the end, then scale up",
 			steps: []mdb.ClusterSpecList{
-				scalingOrderItems(c1, 1, c2, 1, c3, 1),
-				scalingOrderItems(c1, 1, c3, 1),
-				scalingOrderItems(c1, 1, c3, 1, c2, 1),
-				scalingOrderItems(c1, 1, c3, 2, c2, 2),
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c2, Members: 1}, {ClusterName: c3, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c3, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c3, Members: 1}, {ClusterName: c2, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c1, Members: 1}, {ClusterName: c3, Members: 2}, {ClusterName: c2, Members: 2}},
 			},
 			expected: map[string]int{c1: 1, c2: 2, c3: 2},
 		},
 		{
 			name: "add a cluster, remove the middle cluster, add it back at the end, then scale up the added cluster",
 			steps: []mdb.ClusterSpecList{
-				scalingOrderItems(c3, 2, c2, 1),
-				scalingOrderItems(c3, 2, c2, 1, c1, 1),
-				scalingOrderItems(c3, 2, c1, 1),
-				scalingOrderItems(c3, 2, c1, 1, c2, 1),
-				scalingOrderItems(c3, 2, c1, 2, c2, 1),
+				mdb.ClusterSpecList{{ClusterName: c3, Members: 2}, {ClusterName: c2, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c3, Members: 2}, {ClusterName: c2, Members: 1}, {ClusterName: c1, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c3, Members: 2}, {ClusterName: c1, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c3, Members: 2}, {ClusterName: c1, Members: 1}, {ClusterName: c2, Members: 1}},
+				mdb.ClusterSpecList{{ClusterName: c3, Members: 2}, {ClusterName: c1, Members: 2}, {ClusterName: c2, Members: 1}},
 			},
 			expected: map[string]int{c1: 2, c2: 1, c3: 2},
 		},
