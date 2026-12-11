@@ -33,6 +33,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 )
 
@@ -1157,6 +1158,7 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 	central := fake.NewClientBuilder().WithScheme(scheme).Build()
 	memberA := fake.NewClientBuilder().WithScheme(scheme).Build()
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA}, "")
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 
 	search := &searchv1.MongoDBSearch{
 		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
@@ -1164,7 +1166,12 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 			Clusters: []searchv1.ClusterSpec{{
 				Name: "a",
 				LoadBalancer: &searchv1.LoadBalancerConfig{
-					Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-a.example.com"},
+					Managed: &searchv1.ManagedLBConfig{
+						ExternalHostname: "mongot-a.example.com",
+						Deployment: &v1.DeploymentConfiguration{SpecWrapper: v1.DeploymentSpecWrapper{Spec: appsv1.DeploymentSpec{
+							Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}}}},
+						}}},
+					},
 				},
 			}},
 		},
@@ -1180,6 +1187,7 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 		types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}, dep))
 	assert.Equal(t, "envoy:latest", dep.Spec.Template.Spec.Containers[0].Image)
 	assert.Equal(t, corev1.PullAlways, dep.Spec.Template.Spec.Containers[0].ImagePullPolicy)
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, dep.Spec.Template.Spec.ImagePullSecrets)
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, memberA.Get(context.Background(),
 		types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(0), Namespace: "ns"}, cm))

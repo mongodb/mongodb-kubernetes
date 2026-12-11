@@ -21,6 +21,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/probes"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
 )
 
 const (
@@ -192,6 +193,15 @@ func CreateSearchStatefulSetFunc(mdbSearch *searchv1.MongoDBSearch, sizing searc
 	}
 
 	return statefulset.Apply(stsModifications...)
+}
+
+// WithOperatorImagePullSecrets adds the operator's IMAGE_PULL_SECRETS secret. Apply it
+// after user overrides: merge.PodTemplateSpecs replaces the imagePullSecrets list.
+func WithOperatorImagePullSecrets() podtemplatespec.Modification {
+	if name, _ := env.Read(util.ImagePullSecrets); name != "" { // nolint:forbidigo
+		return podtemplatespec.WithImagePullSecrets(name)
+	}
+	return podtemplatespec.NOOP()
 }
 
 // withDataPVCRetentionPolicy reclaims the mongot index PVC on StatefulSet delete
