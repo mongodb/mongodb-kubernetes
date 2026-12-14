@@ -48,7 +48,7 @@ manifests as YAML to stdout.
 
 Apply the output to the member cluster with kubectl, or commit it to Git for GitOps.
 
-By default the operator's permissions are namespaced: each operator role is rendered
+By default the operator's permissions are namespaced: the operator role is rendered
 as a Role in every workload namespace (plus the operator namespace) with a
 RoleBinding alongside it. --operator-cluster-scoped switches to a ClusterRole with a
 single ClusterRoleBinding for a cluster-wide operator.
