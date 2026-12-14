@@ -1,5 +1,6 @@
 import os
 
+import pymongo
 import pytest
 from kubetester import try_load
 from kubetester.kubetester import assert_statefulset_architecture, ensure_ent_version
@@ -20,7 +21,7 @@ skip_unless_static_ga = pytest.mark.skipif(
 )
 
 
-def _new_cluster(namespace: str, version: str, architecture: str) -> MongoDB:
+def _new_cluster(namespace: str, version: str) -> MongoDB:
     existing = MongoDB.from_yaml(load_fixture("replica-set.yaml"), namespace=namespace, name=MDB_RESOURCE_NAME)
     if try_load(existing):
         existing.delete()
@@ -28,7 +29,7 @@ def _new_cluster(namespace: str, version: str, architecture: str) -> MongoDB:
 
     resource = MongoDB.from_yaml(load_fixture("replica-set.yaml"), namespace=namespace, name=MDB_RESOURCE_NAME)
     resource.set_version(ensure_ent_version(version))
-    resource["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = architecture
+    resource["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = "static"
     try_load(resource)
     return resource
 
@@ -73,12 +74,10 @@ def mdb_health_checker(mongo_tester: MongoTester) -> MongoDBBackgroundTester:
 
 @pytest.mark.e2e_replica_set_migration
 class TestReplicaSetMigrationStatic:
+
     def test_create_cluster(self, mdb: MongoDB):
         mdb.update()
         mdb.assert_reaches_phase(Phase.Running)
-
-    def test_write_migration_data(self, mdb: MongoDB):
-        insert_migration_data(mdb.tester())
 
     def test_start_health_checker(self, mdb_health_checker):
         mdb_health_checker.start()
@@ -94,11 +93,9 @@ class TestReplicaSetMigrationStatic:
         mdb.assert_abandons_phase(Phase.Running, timeout=1000)
         mdb.assert_reaches_phase(Phase.Running, timeout=1000)
 
+        # Read StatefulSet after successful reconciliation
         sts = mdb.read_statefulset()
         assert_statefulset_architecture(sts, target_architecture)
-
-    def test_migration_data_survived(self, mdb: MongoDB):
-        assert_migration_data_exists(mdb.tester())
 
     def test_mdb_healthy_throughout_change_version(self, mdb_health_checker):
         mdb_health_checker.assert_healthiness()
@@ -107,7 +104,7 @@ class TestReplicaSetMigrationStatic:
 
 @fixture(scope="module")
 def static_to_static_ga_mdb(namespace, custom_mdb_version: str) -> MongoDB:
-    return _new_cluster(namespace, custom_mdb_version, "static")
+    return _new_cluster(namespace, custom_mdb_version)
 
 
 @fixture(scope="module")

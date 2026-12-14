@@ -48,7 +48,7 @@ def read_processes(pod: str, namespace: str, container: str) -> list[str]:
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
-def query_proxy(pod: str, namespace: str) -> dict:
+def query_proxy(pod: str, namespace: str, api_client=None) -> dict:
     """Asks the proxy for its state from the agent container, the way the agent does it: over the socket."""
     # The status code is appended on a line of its own. The Kubernetes client turns an output that is only JSON into a
     # dict and returns its Python repr, which json.loads cannot read; the extra line keeps the output a plain string.
@@ -57,6 +57,7 @@ def query_proxy(pod: str, namespace: str) -> dict:
         namespace,
         ["curl", "-sS", "--unix-socket", PROXY_SOCKET, "-w", "\n%{http_code}", "http://proxy/v1/process"],
         container=AGENT_CONTAINER,
+        api_client=api_client,
     )
     payload, _, status = out.rpartition("\n")
     assert status == "200", f"{pod}: the proxy answered {status}: {payload}"
