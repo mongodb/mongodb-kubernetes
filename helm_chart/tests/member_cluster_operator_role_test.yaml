@@ -1,0 +1,127 @@
+suite: test member-cluster operator role (memberCluster.enabled)
+templates:
+  - operator-roles-base.yaml
+tests:
+  - it: renders a single role named after the operator namespace, bound to the member SA
+    set:
+      memberCluster.enabled: true
+      memberCluster.name: my_cluster_1
+      operator.namespace: custom-ns
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: Role
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mck-member-role-custom-ns
+        documentIndex: 0
+      - equal:
+          path: metadata.namespace
+          value: custom-ns
+        documentIndex: 0
+      - isKind:
+          of: RoleBinding
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: mck-member-role-custom-ns-binding
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mck-member-role-custom-ns
+        documentIndex: 1
+      - equal:
+          path: subjects[0]
+          value:
+            kind: ServiceAccount
+            name: mck-member-sa
+            namespace: custom-ns
+        documentIndex: 1
+
+  - it: includes the multi-cluster deletecollection rules in the same role
+    set:
+      memberCluster.enabled: true
+      memberCluster.name: my_cluster_1
+      operator.namespace: custom-ns
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ['']
+            resources: [secrets, configmaps, services]
+            verbs: [deletecollection]
+        documentIndex: 0
+      - contains:
+          path: rules
+          content:
+            apiGroups: [apps]
+            resources: [statefulsets, deployments]
+            verbs: [deletecollection]
+        documentIndex: 0
+
+  - it: renders one Role and RoleBinding per binding namespace with the same names
+    set:
+      memberCluster.enabled: true
+      memberCluster.name: my_cluster_1
+      memberCluster.workloadNamespaces: [ns1, ns2]
+      operator.namespace: custom-ns
+    asserts:
+      - hasDocuments:
+          count: 6
+      - equal:
+          path: metadata.namespace
+          value: ns1
+        documentIndex: 0
+      - equal:
+          path: metadata.namespace
+          value: ns2
+        documentIndex: 2
+      - equal:
+          path: metadata.namespace
+          value: custom-ns
+        documentIndex: 4
+      - equal:
+          path: metadata.name
+          value: mck-member-role-custom-ns
+        documentIndex: 2
+      - equal:
+          path: metadata.name
+          value: mck-member-role-custom-ns-binding
+        documentIndex: 5
+
+  - it: renders a ClusterRole and ClusterRoleBinding when cluster-scoped
+    set:
+      memberCluster.enabled: true
+      memberCluster.name: my_cluster_1
+      memberCluster.clusterScoped: true
+      operator.namespace: custom-ns
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: ClusterRole
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mck-member-role-custom-ns
+        documentIndex: 0
+      - isKind:
+          of: ClusterRoleBinding
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: mck-member-role-custom-ns-binding
+        documentIndex: 1
+      - equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: mck-member-role-custom-ns
+        documentIndex: 1
+      - equal:
+          path: subjects[0].namespace
+          value: custom-ns
+        documentIndex: 1

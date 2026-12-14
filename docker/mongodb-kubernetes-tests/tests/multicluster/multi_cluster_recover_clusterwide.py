@@ -155,6 +155,10 @@ def test_create_service_entry(service_entries: List[CustomObject]):
         service_entry.update()
 
 
+def member_operator_role_names(operator_namespace: str) -> tuple[str, str]:
+    return f"mck-member-role-{operator_namespace}", f"mck-member-role-{operator_namespace}-binding"
+
+
 @mark.e2e_multi_cluster_recover_clusterwide
 def test_delete_cluster_role_and_binding(
     namespace: str,
@@ -181,14 +185,10 @@ def test_delete_cluster_role_and_binding(
         delete_cluster_role(name, central_cluster_client)
         delete_cluster_role_binding(name, central_cluster_client)
 
-    # Member-cluster RBAC (mck-member-*, unified names identical on every member cluster):
-    # the member roles are namespaced Roles/RoleBindings rendered once per binding namespace
-    # (the workload namespaces mdba_ns/mdbb_ns plus the operator/member namespace), while
-    # telemetry remains cluster-scoped.
-    member_namespaced_role_names = (
-        "mck-member-role-base",
-        "mck-member-role-multicluster",
-    )
+    # Member-cluster RBAC (mck-member-*): the member roles are namespaced Roles/RoleBindings
+    # rendered once per binding namespace (the workload namespaces mdba_ns/mdbb_ns plus the
+    # operator/member namespace), while telemetry remains cluster-scoped.
+    member_role_name, member_role_binding_name = member_operator_role_names(namespace)
     member_cluster_role_names = (
         "mck-member-cluster-telemetry",
         "mck-member-cluster-telemetry-binding",
@@ -196,9 +196,8 @@ def test_delete_cluster_role_and_binding(
     member_binding_namespaces = (mdba_ns, mdbb_ns, namespace)
     for mcc in member_cluster_clients:
         for ns in member_binding_namespaces:
-            for name in member_namespaced_role_names:
-                delete_role(ns, name, mcc.api_client)
-                delete_role_binding(ns, f"{name}-binding", mcc.api_client)
+            delete_role(ns, member_role_name, mcc.api_client)
+            delete_role_binding(ns, member_role_binding_name, mcc.api_client)
         for name in member_cluster_role_names:
             delete_cluster_role(name, mcc.api_client)
             delete_cluster_role_binding(name, mcc.api_client)
