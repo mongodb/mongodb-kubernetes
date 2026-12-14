@@ -1,5 +1,5 @@
 ---
-kind: feature
+kind: other
 date: 2026-11-20
 ---
 
