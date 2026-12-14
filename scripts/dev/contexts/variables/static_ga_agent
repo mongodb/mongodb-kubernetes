@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
-set -Eeou pipefail
+if [[ "${MDB_STATIC_GA_INTERNAL:-false}" != "true" ]]; then
+  return 0
+fi
 
 # Agent built from mms-automation PR 14967 at 5dd031d3f11d. The tarball filename
 # carries the image tag the operator derives, so the pipeline builds

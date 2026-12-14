@@ -16,8 +16,7 @@ if [[ -z "${MDB_AGENT_IMAGE_REPOSITORY:-}" ]]; then
   exit 1
 fi
 
-# A context that exports AGENT_VERSION already chose the agent, for example the
-# static contexts pin the PR 14967 build. The mapping below is the fallback.
+# A static-ga context pins its agent before the mapping fallback.
 if [[ -z "${AGENT_VERSION:-}" ]]; then
   if [[ -n "${CUSTOM_OM_VERSION:-}" && "${CUSTOM_OM_VERSION}" != *-dev* ]]; then
     AGENT_VERSION="$(jq -r --arg om "${CUSTOM_OM_VERSION}" \
