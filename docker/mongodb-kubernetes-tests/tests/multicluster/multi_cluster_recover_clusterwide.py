@@ -26,6 +26,7 @@ from pytest import fixture, mark
 from tests.conftest import _install_multi_cluster_operator
 
 from ..constants import MULTI_CLUSTER_OPERATOR_NAME
+from . import member_cluster_rbac_names
 from .conftest import cluster_spec_list, create_service_entries_objects
 from .multi_cluster_clusterwide import create_namespace
 
@@ -155,10 +156,6 @@ def test_create_service_entry(service_entries: List[CustomObject]):
         service_entry.update()
 
 
-def member_operator_role_names(operator_namespace: str) -> tuple[str, str]:
-    return f"mck-member-role-{operator_namespace}", f"mck-member-role-{operator_namespace}-binding"
-
-
 @mark.e2e_multi_cluster_recover_clusterwide
 def test_delete_cluster_role_and_binding(
     namespace: str,
@@ -188,16 +185,16 @@ def test_delete_cluster_role_and_binding(
     # Member-cluster RBAC (mck-member-*): the member roles are namespaced Roles/RoleBindings
     # rendered once per binding namespace (the workload namespaces mdba_ns/mdbb_ns plus the
     # operator/member namespace), while telemetry remains cluster-scoped.
-    member_role_name, member_role_binding_name = member_operator_role_names(namespace)
+    rbac_names = member_cluster_rbac_names(namespace)
     member_cluster_role_names = (
-        "mck-member-cluster-telemetry",
-        "mck-member-cluster-telemetry-binding",
+        rbac_names.telemetry_cluster_role,
+        rbac_names.telemetry_cluster_role_binding,
     )
     member_binding_namespaces = (mdba_ns, mdbb_ns, namespace)
     for mcc in member_cluster_clients:
         for ns in member_binding_namespaces:
-            delete_role(ns, member_role_name, mcc.api_client)
-            delete_role_binding(ns, member_role_binding_name, mcc.api_client)
+            delete_role(ns, rbac_names.operator_role, mcc.api_client)
+            delete_role_binding(ns, rbac_names.operator_role_binding, mcc.api_client)
         for name in member_cluster_role_names:
             delete_cluster_role(name, mcc.api_client)
             delete_cluster_role_binding(name, mcc.api_client)

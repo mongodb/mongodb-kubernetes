@@ -20,6 +20,7 @@ tests:
       memberCluster.enabled: true
       memberCluster.name: my_cluster_1
       memberCluster.clusterMongoDBRole: true
+      operator.namespace: custom-ns
     asserts:
       - hasDocuments:
           count: 2
@@ -28,7 +29,7 @@ tests:
         documentIndex: 0
       - equal:
           path: metadata.name
-          value: mck-member-cluster-mongodb-role
+          value: mck-member-clustermongodbrole-custom-ns
         documentIndex: 0
       - equal:
           path: rules[0].apiGroups[0]
@@ -53,11 +54,11 @@ tests:
         documentIndex: 1
       - equal:
           path: metadata.name
-          value: mck-member-cluster-mongodb-role-binding
+          value: mck-member-clustermongodbrole-custom-ns-binding
         documentIndex: 1
       - equal:
           path: roleRef.name
-          value: mck-member-cluster-mongodb-role
+          value: mck-member-clustermongodbrole-custom-ns
         documentIndex: 1
       - equal:
           path: subjects[0].kind
@@ -69,19 +70,31 @@ tests:
         documentIndex: 1
       - equal:
           path: subjects[0].namespace
-          value: NAMESPACE
+          value: custom-ns
         documentIndex: 1
       - isNotEmpty:
           path: metadata.annotations["mongodb.com/rbac-version"]
         documentIndex: 1
 
-  - it: honours the operator namespace override
+  - it: names contain the operator namespace
     set:
       memberCluster.enabled: true
       memberCluster.clusterMongoDBRole: true
-      operator.namespace: custom-ns
+      operator.namespace: other-ns
     asserts:
       - equal:
+          path: metadata.name
+          value: mck-member-clustermongodbrole-other-ns
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mck-member-clustermongodbrole-other-ns-binding
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mck-member-clustermongodbrole-other-ns
+        documentIndex: 1
+      - equal:
           path: subjects[0].namespace
-          value: custom-ns
+          value: other-ns
         documentIndex: 1
