@@ -74,17 +74,6 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/webhook"
 )
 
-const (
-	mongoDBCRDPlural             = "mongodb"
-	mongoDBUserCRDPlural         = "mongodbusers"
-	mongoDBOpsManagerCRDPlural   = "opsmanagers"
-	mongoDBMultiClusterCRDPlural = "mongodbmulticluster"
-	mongoDBCommunityCRDPlural    = "mongodbcommunity"
-	mongoDBSearchCRDPlural       = "mongodbsearch"
-	voyageAICRDPlural            = "voyageais"
-	voyageRouterCRDPlural        = "voyagerouters"
-)
-
 var (
 	log             *zap.SugaredLogger
 	operatorEnvOnce sync.Once
@@ -264,12 +253,6 @@ func run() error {
 
 	propagateProxyEnv := operatorCfg.Spec.Proxy.EnvPropagationPolicy == operatorv1.ProxyEnvPropagationPolicyPropagate
 
-	// The CRDs the operator reconciles are configured via OperatorConfig.spec.watchedResources
-	watchedResources := make([]string, len(operatorCfg.Spec.WatchedResources))
-	for i, r := range operatorCfg.Spec.WatchedResources {
-		watchedResources[i] = string(r)
-	}
-
 	log.Info("Registering Components.")
 
 	omMetricsCfg := ommetrics.NewConfig()
@@ -362,83 +345,63 @@ func run() error {
 	clusterMongoDBRolesGate := featuregate.NewClusterMongoDBRolesGate(clusterIdentity, memberClustersProvider)
 
 	// Setup all Controllers
-	if slices.Contains(watchedResources, mongoDBCRDPlural) {
-		if err := setupMongoDBCRD(
-			ctx,
-			mgr,
-			imageUrls,
-			initDatabaseNonStaticImageVersion,
-			databaseNonStaticImageVersion,
-			forceEnterprise,
-			clusterMongoDBRolesGate,
-			agentDebug,
-			agentDebugImage,
-			mongodbProxyImage,
-			imagePullPolicy,
-			defaultArchitecture,
-			defaultImageType,
-			propagateProxyEnv,
-			automaticRecoveryEnabled,
-			automaticRecoveryBackoffSeconds,
-			memberClustersProvider,
-			clusterIdentity,
-			backupEnableDelay,
-			omMetricsMultiplexer,
-			operatorCfg.Spec.MaxConcurrentReconciles,
-		); err != nil {
-			return err
-		}
+	if err := setupMongoDBCRD(
+		ctx,
+		mgr,
+		imageUrls,
+		initDatabaseNonStaticImageVersion,
+		databaseNonStaticImageVersion,
+		forceEnterprise,
+		clusterMongoDBRolesGate,
+		agentDebug,
+		agentDebugImage,
+		mongodbProxyImage,
+		imagePullPolicy,
+		defaultArchitecture,
+		defaultImageType,
+		propagateProxyEnv,
+		automaticRecoveryEnabled,
+		automaticRecoveryBackoffSeconds,
+		memberClustersProvider,
+		clusterIdentity,
+		backupEnableDelay,
+		omMetricsMultiplexer,
+		operatorCfg.Spec.MaxConcurrentReconciles,
+	); err != nil {
+		return err
 	}
-	if slices.Contains(watchedResources, mongoDBOpsManagerCRDPlural) {
-		if err := setupMongoDBOpsManagerCRD(ctx, mgr, memberClustersProvider, imageUrls, initDatabaseNonStaticImageVersion, initOpsManagerImageVersion, defaultArchitecture, defaultImageType, mongodbProxyImage, imagePullPolicy, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
-			return err
-		}
+	if err := setupMongoDBOpsManagerCRD(ctx, mgr, memberClustersProvider, imageUrls, initDatabaseNonStaticImageVersion, initOpsManagerImageVersion, defaultArchitecture, defaultImageType, mongodbProxyImage, imagePullPolicy, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
+		return err
 	}
-	if slices.Contains(watchedResources, mongoDBUserCRDPlural) {
-		if err := setupMongoDBUserCRD(ctx, mgr, memberClustersProvider, backupEnableDelay, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
-			return err
-		}
+	if err := setupMongoDBUserCRD(ctx, mgr, memberClustersProvider, backupEnableDelay, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
+		return err
 	}
-	if slices.Contains(watchedResources, mongoDBMultiClusterCRDPlural) {
-		if err := setupMongoDBMultiClusterCRD(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, clusterMongoDBRolesGate, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, requiredHealthyStreak, memberClusterClientTimeout, memberClustersProvider, clusterIdentity, omMetricsMultiplexer, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
-			return err
-		}
+	if err := setupMongoDBMultiClusterCRD(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, clusterMongoDBRolesGate, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, requiredHealthyStreak, memberClusterClientTimeout, memberClustersProvider, clusterIdentity, omMetricsMultiplexer, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
+		return err
 	}
-	if slices.Contains(watchedResources, mongoDBSearchCRDPlural) {
-		if err := setupMongoDBSearchCRD(ctx, mgr, memberClustersProvider, clusterIdentity, operatorCfg.Spec.MaxConcurrentReconciles, memberClusterClientTimeout, requiredHealthyStreak); err != nil {
-			return err
-		}
+	if err := setupMongoDBSearchCRD(ctx, mgr, memberClustersProvider, clusterIdentity, operatorCfg.Spec.MaxConcurrentReconciles, memberClusterClientTimeout, requiredHealthyStreak); err != nil {
+		return err
 	}
-	if slices.Contains(watchedResources, voyageAICRDPlural) {
-		if err := setupVoyageAICRD(ctx, mgr, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
-			return err
-		}
+	if err := setupVoyageAICRD(ctx, mgr, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
+		return err
 	}
-	if slices.Contains(watchedResources, voyageRouterCRDPlural) {
-		if err := setupVoyageRouterCRD(ctx, mgr, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
-			return err
-		}
+	if err := setupVoyageRouterCRD(ctx, mgr, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
+		return err
 	}
 
-	for _, r := range watchedResources {
-		log.Infof("Registered CRD: %s", r)
-	}
-
-	if slices.Contains(watchedResources, mongoDBCommunityCRDPlural) {
-		if err := setupCommunityController(
-			ctx,
-			mgr,
-			env.ReadOrDefault(mcoConstruct.MongodbCommunityRepoUrlEnv, "quay.io/mongodb"),
-			// when running MCO resource -> mongodb-community-server
-			// when running appdb -> mongodb-enterprise-server
-			env.ReadOrPanic(mcoConstruct.MongodbCommunityImageEnv),
-			env.ReadOrDefault(mcoConstruct.MongoDBCommunityImageTypeEnv, mcoConstruct.DefaultImageType),
-			env.ReadOrPanic(util.MongodbCommunityAgentImageEnv),
-			env.ReadOrPanic(mcoConstruct.VersionUpgradeHookImageEnv),
-			env.ReadOrPanic(mcoConstruct.ReadinessProbeImageEnv),
-		); err != nil {
-			return err
-		}
+	if err := setupCommunityController(
+		ctx,
+		mgr,
+		env.ReadOrDefault(mcoConstruct.MongodbCommunityRepoUrlEnv, "quay.io/mongodb"),
+		// when running MCO resource -> mongodb-community-server
+		// when running appdb -> mongodb-enterprise-server
+		env.ReadOrPanic(mcoConstruct.MongodbCommunityImageEnv),
+		env.ReadOrDefault(mcoConstruct.MongoDBCommunityImageTypeEnv, mcoConstruct.DefaultImageType),
+		env.ReadOrPanic(util.MongodbCommunityAgentImageEnv),
+		env.ReadOrPanic(mcoConstruct.VersionUpgradeHookImageEnv),
+		env.ReadOrPanic(mcoConstruct.ReadinessProbeImageEnv),
+	); err != nil {
+		return err
 	}
 
 	if telemetry.IsTelemetryActivated() {

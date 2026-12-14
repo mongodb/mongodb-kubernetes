@@ -96,7 +96,7 @@ def central_mc_operator(
     member_cluster_clients: List[MultiClusterClient],
     member_cluster_names: List[str],
 ) -> Operator:
-    """Central MC operator (watch_search=False); uses only the first two harness member clusters."""
+    """Central MC operator; uses only the first two harness member clusters."""
     return install_central_mc_operator(
         namespace,
         central_cluster_name,
@@ -104,7 +104,6 @@ def central_mc_operator(
         central_cluster_client,
         member_cluster_clients[:2],
         member_cluster_names[:2],
-        watch_search=False,
     )
 
 

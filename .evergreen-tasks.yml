@@ -84,11 +84,6 @@ tasks:
     commands:
       - func: "e2e_test"
 
-  - name: e2e_operator_partial_crd
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
   - name: e2e_operator_clusterwide
     tags: [ "patch-run", "e2e_medium" ]
     commands:

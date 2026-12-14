@@ -13,37 +13,6 @@ const (
 	FeatureModeDisabled FeatureMode = "Disabled"
 )
 
-// WatchedResource identifies a CRD that the operator will actively reconcile.
-// +kubebuilder:validation:Enum=mongodb;opsmanagers;mongodbusers;mongodbcommunity;mongodbsearch;mongodbmulticluster;clustermongodbroles;voyageais;voyagerouters
-type WatchedResource string
-
-const (
-	WatchedResourceMongoDB             WatchedResource = "mongodb"
-	WatchedResourceOpsManagers         WatchedResource = "opsmanagers"
-	WatchedResourceMongoDBUsers        WatchedResource = "mongodbusers"
-	WatchedResourceMongoDBCommunity    WatchedResource = "mongodbcommunity"
-	WatchedResourceMongoDBSearch       WatchedResource = "mongodbsearch"
-	WatchedResourceMongoDBMultiCluster WatchedResource = "mongodbmulticluster"
-	WatchedResourceClusterMongoDBRoles WatchedResource = "clustermongodbroles"
-	WatchedResourceVoyageAI            WatchedResource = "voyageais"
-	WatchedResourceVoyageRouter        WatchedResource = "voyagerouters"
-)
-
-// AllWatchedResources lists every CRD the operator can reconcile. It is the default value
-// for OperatorConfig.spec.watchedResources when the field is omitted.
-// TODO(m1kola): KUBE-645: drop watchedResources as a feature-switch mechanism; clustermongodbroles no longer gates anything.
-var AllWatchedResources = []WatchedResource{
-	WatchedResourceMongoDB,
-	WatchedResourceOpsManagers,
-	WatchedResourceMongoDBUsers,
-	WatchedResourceMongoDBCommunity,
-	WatchedResourceMongoDBSearch,
-	WatchedResourceMongoDBMultiCluster,
-	WatchedResourceClusterMongoDBRoles,
-	WatchedResourceVoyageAI,
-	WatchedResourceVoyageRouter,
-}
-
 // Architecture defines the container architecture used by operator-managed workloads.
 // +kubebuilder:validation:Enum=NonStatic;Static
 type Architecture string
@@ -106,12 +75,6 @@ type AutomaticRecoveryConfig struct {
 
 // OperatorConfigSpec defines the desired state of OperatorConfig.
 type OperatorConfigSpec struct {
-	// WatchedResources controls which CRDs the operator actively reconciles.
-	// Defaults to all known MCK CRDs when omitted.
-	// +optional
-	// +listType=set
-	WatchedResources []WatchedResource `json:"watchedResources,omitempty"`
-
 	// DefaultArchitecture sets the default container architecture for all managed workloads.
 	// Can be overridden per-resource.
 	// +optional

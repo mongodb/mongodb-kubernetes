@@ -12388,26 +12388,6 @@ spec:
                     - NoPropagation
                     type: string
                 type: object
-              watchedResources:
-                description: |-
-                  WatchedResources controls which CRDs the operator actively reconciles.
-                  Defaults to all known MCK CRDs when omitted.
-                items:
-                  description: WatchedResource identifies a CRD that the operator
-                    will actively reconcile.
-                  enum:
-                  - mongodb
-                  - opsmanagers
-                  - mongodbusers
-                  - mongodbcommunity
-                  - mongodbsearch
-                  - mongodbmulticluster
-                  - clustermongodbroles
-                  - voyageais
-                  - voyagerouters
-                  type: string
-                type: array
-                x-kubernetes-list-type: set
             type: object
         type: object
     served: true

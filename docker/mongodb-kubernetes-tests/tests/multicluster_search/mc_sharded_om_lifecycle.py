@@ -520,7 +520,6 @@ def central_mc_operator(
         central_cluster_client,
         member_cluster_clients,
         member_cluster_names,
-        watch_search=True,
     )
 
 
