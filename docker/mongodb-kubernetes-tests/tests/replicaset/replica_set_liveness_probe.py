@@ -5,15 +5,15 @@ import pytest
 from kubernetes import client
 from kubetester.kubetester import KubernetesTester
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import skip_if_static_containers
+from kubetester.kubetester import get_default_architecture, skip_if_static_containers
 from kubetester.mongodb import MongoDB
 from pytest import fixture
 
 
 @fixture(scope="module")
-def replica_set(namespace: str, custom_mdb_version: str, operator_installation_config: dict[str, str]) -> MongoDB:
+def replica_set(namespace: str, custom_mdb_version: str) -> MongoDB:
     resource = MongoDB.from_yaml(yaml_fixture("replica-set-liveness.yaml"), "my-replica-set", namespace)
-    if operator_installation_config.get("operator.mdbDefaultArchitecture") == "static-ga":
+    if get_default_architecture() == "static-ga":
         resource["spec"]["version"] = custom_mdb_version
         # One member is enough. The failed proxy leaves the pod unready, and
         # OrderedReady would block the other members.

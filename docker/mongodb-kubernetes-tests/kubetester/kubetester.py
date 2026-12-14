@@ -82,8 +82,15 @@ def is_default_architecture_static() -> bool:
     return get_default_architecture() in {"static", "static-ga"}
 
 
-def get_default_architecture() -> str:
+def get_configured_default_architecture() -> str:
     return os.getenv("MDB_DEFAULT_ARCHITECTURE", "non-static")
+
+
+def get_default_architecture() -> str:
+    architecture = get_configured_default_architecture()
+    if architecture == "static" and os.getenv("MDB_STATIC_GA_INTERNAL", "false").lower() == "true":
+        return "static-ga"
+    return architecture
 
 
 def with_custom_env_var(config: dict[str, str], name: str, value: str) -> dict[str, str]:
@@ -123,7 +130,8 @@ def with_static_ga_internal(config: dict[str, str]) -> dict[str, str]:
     if config.get("operator.mdbDefaultArchitecture") != "static-ga":
         return config
     config["operator.mdbDefaultArchitecture"] = "static"
-    return with_custom_env_var(config, "MDB_STATIC_GA_INTERNAL", "true")
+    config["operator.mdbStaticGAInternal"] = "true"
+    return config
 
 
 def get_migration_target_architecture() -> str:
