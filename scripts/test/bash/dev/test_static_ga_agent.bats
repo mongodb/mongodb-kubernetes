@@ -1,0 +1,32 @@
+#!/usr/bin/env bats
+
+setup() {
+  cd "$BATS_TEST_DIRNAME/../../../.."
+  unset MDB_STATIC_GA_INTERNAL MDB_CUSTOM_AGENT_URL AGENT_VERSION TEST_NAME
+}
+
+@test "legacy static leaves agent selection to the version resolver" {
+  source scripts/dev/contexts/variables/static_ga_agent
+  [[ -z "${MDB_CUSTOM_AGENT_URL:-}" && -z "${AGENT_VERSION:-}" ]]
+}
+
+@test "static-ga sets a matching agent version and archive" {
+  export MDB_STATIC_GA_INTERNAL=true
+  source scripts/dev/contexts/variables/static_ga_agent
+  [[ -n "$AGENT_VERSION" && "$MDB_CUSTOM_AGENT_URL" == *"agent-${AGENT_VERSION}."* ]]
+}
+
+@test "proxy fixtures pin the agent only for their own operator installation" {
+  source scripts/funcs/operator_deployment
+  set +u
+  export AGENT_VERSION=default
+  for TEST_NAME in e2e_replica_set_mongodb_proxy e2e_om_appdb_mongodb_proxy; do
+    get_operator_helm_values >"$BATS_TEST_TMPDIR/values"
+    grep -qF 'agent.customAgentUrl=https://' "$BATS_TEST_TMPDIR/values"
+    ! grep -qF 'agent.version=default ' "$BATS_TEST_TMPDIR/values"
+    [[ "$AGENT_VERSION" == default && -z "${MDB_CUSTOM_AGENT_URL:-}" && -z "${MDB_STATIC_GA_INTERNAL:-}" ]]
+  done
+  TEST_NAME=e2e_operator_proxy
+  values=$(get_operator_helm_values)
+  [[ "$values" == *"agent.version=default "* && "$values" == *"agent.customAgentUrl= "* ]]
+}

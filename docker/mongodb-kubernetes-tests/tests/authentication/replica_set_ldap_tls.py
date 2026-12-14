@@ -17,7 +17,7 @@ def operator_installation_config_quick_recovery(operator_installation_config: Di
     TODO: investigate why and when this mechanism was broken.
     """
     operator_installation_config["customEnvVars"] = (
-        operator_installation_config["customEnvVars"] + "\&MDB_AUTOMATIC_RECOVERY_BACKOFF_TIME_S=10"
+        operator_installation_config["customEnvVars"] + r"\&MDB_AUTOMATIC_RECOVERY_BACKOFF_TIME_S=10"
     )
     return operator_installation_config
 
