@@ -2,6 +2,7 @@ import pytest
 from kubetester.kubetester import (
     get_configured_default_architecture,
     get_default_architecture,
+    released_agent_config,
     with_static_ga_internal,
 )
 
@@ -34,3 +35,20 @@ def test_static_ga_internal_uses_operator_helm_value():
         "customEnvVars": "EXISTING=value",
     }
     assert config["operator.mdbDefaultArchitecture"] == "static-ga"
+
+
+@pytest.mark.parametrize("architecture", ["static", "static-ga"])
+def test_released_agent_config_uses_legacy_static(architecture):
+    config = {
+        "agent.customAgentUrl": "https://example.com/agent.tgz",
+        "operator.mdbDefaultArchitecture": architecture,
+        "operator.mdbStaticGAInternal": "true",
+    }
+
+    resolved = released_agent_config(config)
+
+    assert resolved == {
+        "agent.customAgentUrl": "",
+        "operator.mdbDefaultArchitecture": "static",
+        "operator.mdbStaticGAInternal": "false",
+    }

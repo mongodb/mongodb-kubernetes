@@ -114,6 +114,7 @@ def released_agent_config(config: dict[str, str]) -> dict[str, str]:
     """
     config = config.copy()
     config["agent.customAgentUrl"] = ""
+    config["operator.mdbStaticGAInternal"] = "false"
     if config.get("operator.mdbDefaultArchitecture") == "static-ga":
         config["operator.mdbDefaultArchitecture"] = "static"
     return config
