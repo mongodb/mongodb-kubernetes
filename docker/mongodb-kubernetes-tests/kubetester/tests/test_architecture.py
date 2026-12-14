@@ -24,15 +24,14 @@ def test_default_architecture_resolves_internal_switch(monkeypatch, configured, 
     assert get_default_architecture() == expected
 
 
-def test_static_ga_internal_uses_operator_helm_value():
+def test_static_ga_internal_uses_custom_environment():
     config = {"operator.mdbDefaultArchitecture": "static-ga", "customEnvVars": "EXISTING=value"}
 
     resolved = with_static_ga_internal(config)
 
     assert resolved == {
         "operator.mdbDefaultArchitecture": "static",
-        "operator.mdbStaticGAInternal": "true",
-        "customEnvVars": "EXISTING=value",
+        "customEnvVars": r"EXISTING=value\&MDB_STATIC_GA_INTERNAL=true",
     }
     assert config["operator.mdbDefaultArchitecture"] == "static-ga"
 
@@ -42,7 +41,7 @@ def test_released_agent_config_uses_legacy_static(architecture):
     config = {
         "agent.customAgentUrl": "https://example.com/agent.tgz",
         "operator.mdbDefaultArchitecture": architecture,
-        "operator.mdbStaticGAInternal": "true",
+        "customEnvVars": r"EXISTING=value\&MDB_STATIC_GA_INTERNAL=true",
     }
 
     resolved = released_agent_config(config)
@@ -50,5 +49,5 @@ def test_released_agent_config_uses_legacy_static(architecture):
     assert resolved == {
         "agent.customAgentUrl": "",
         "operator.mdbDefaultArchitecture": "static",
-        "operator.mdbStaticGAInternal": "false",
+        "customEnvVars": r"EXISTING=value\&MDB_STATIC_GA_INTERNAL=false",
     }

@@ -114,7 +114,7 @@ def released_agent_config(config: dict[str, str]) -> dict[str, str]:
     """
     config = config.copy()
     config["agent.customAgentUrl"] = ""
-    config["operator.mdbStaticGAInternal"] = "false"
+    with_custom_env_var(config, "MDB_STATIC_GA_INTERNAL", "false")
     if config.get("operator.mdbDefaultArchitecture") == "static-ga":
         config["operator.mdbDefaultArchitecture"] = "static"
     return config
@@ -131,8 +131,7 @@ def with_static_ga_internal(config: dict[str, str]) -> dict[str, str]:
     if config.get("operator.mdbDefaultArchitecture") != "static-ga":
         return config
     config["operator.mdbDefaultArchitecture"] = "static"
-    config["operator.mdbStaticGAInternal"] = "true"
-    return config
+    return with_custom_env_var(config, "MDB_STATIC_GA_INTERNAL", "true")
 
 
 def get_migration_target_architecture() -> str:
