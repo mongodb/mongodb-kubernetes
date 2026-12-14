@@ -22,7 +22,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	vaiv1 "github.com/mongodb/mongodb-kubernetes/api/voyageai/v1/vai"
@@ -257,10 +256,8 @@ func (r *VoyageAIReconciler) ensureDeployment(ctx context.Context, vai *vaiv1.Vo
 	}
 
 	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      vai.Name,
-			Namespace: vai.Namespace,
-		},
+		Name:      vai.Name,
+		Namespace: vai.Namespace,
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.kubeClient, dep, func() error {
@@ -438,10 +435,8 @@ func (r *VoyageAIReconciler) ensureService(ctx context.Context, vai *vaiv1.Voyag
 	desired := svcBuilder.Build()
 
 	svc := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      desired.Name,
-			Namespace: desired.Namespace,
-		},
+		Name:      desired.Name,
+		Namespace: desired.Namespace,
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.kubeClient, svc, func() error {
@@ -553,7 +548,7 @@ func (r *VoyageAIReconciler) enqueueDependents(ctx context.Context, indexKey, na
 	requests := make([]reconcile.Request, 0, len(list.Items))
 	for _, vai := range list.Items {
 		requests = append(requests, reconcile.Request{
-			NamespacedName: types.NamespacedName{Name: vai.Name, Namespace: vai.Namespace},
+			Name: vai.Name, Namespace: vai.Namespace,
 		})
 	}
 	return requests

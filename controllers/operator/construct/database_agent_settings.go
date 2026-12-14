@@ -199,13 +199,11 @@ func agentSettingsConfigMap(sts appsv1.StatefulSet, settings mdbv1.StartupParame
 		return corev1.ConfigMap{}, err
 	}
 	return corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            AgentSettingsConfigMapName(sts),
-			Namespace:       sts.Namespace,
-			Labels:          maps.Clone(sts.Labels),
-			OwnerReferences: append([]metav1.OwnerReference(nil), sts.OwnerReferences...),
-		},
-		Data: map[string]string{util.AgentSettingsFileName: content},
+		Name:            AgentSettingsConfigMapName(sts),
+		Namespace:       sts.Namespace,
+		Labels:          maps.Clone(sts.Labels),
+		OwnerReferences: append([]metav1.OwnerReference(nil), sts.OwnerReferences...),
+		Data:            map[string]string{util.AgentSettingsFileName: content},
 	}, nil
 }
 

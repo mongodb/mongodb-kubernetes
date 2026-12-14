@@ -20,12 +20,10 @@ type PersistenceConfigBuilder struct {
 // NewPodSpecWrapperBuilder returns the builder with some default values, used in tests mostly
 func NewPodSpecWrapperBuilder() *PodSpecWrapperBuilder {
 	spec := MongoDbPodSpec{
-		ContainerResourceRequirements: ContainerResourceRequirements{
-			CpuLimit:       "1.0",
-			CpuRequests:    "0.5",
-			MemoryLimit:    "500M",
-			MemoryRequests: "400M",
-		},
+		CpuLimit:       "1.0",
+		CpuRequests:    "0.5",
+		MemoryLimit:    "500M",
+		MemoryRequests: "400M",
 		PodTemplateWrapper: v1.PodTemplateSpecWrapper{PodTemplate: &corev1.PodTemplateSpec{
 			Spec: corev1.PodSpec{
 				Affinity: &corev1.Affinity{

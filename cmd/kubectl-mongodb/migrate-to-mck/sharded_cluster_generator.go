@@ -6,11 +6,9 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
-	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
 )
 
@@ -83,7 +81,7 @@ func generateShardedCluster(ac *om.AutomationConfig, opts GenerateOptions) (clie
 	spec.ShardedClusterSpec = shardedClusterSpec
 
 	cr := &mdbv1.MongoDB{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "mongodb.com/v1", Kind: "MongoDB"},
+		APIVersion: "mongodb.com/v1", Kind: "MongoDB",
 		ObjectMeta: buildCRObjectMeta(k8sResourceName, opts.Namespace),
 		Spec:       spec,
 	}
@@ -111,16 +109,14 @@ func buildShardedClusterSpec(ac *om.AutomationConfig, opts GenerateOptions, k8sR
 	return mdbv1.MongoDbSpec{
 		DbCommonSpec:    common,
 		ExternalMembers: externalMembers,
-		MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{
-			// ShardCount is topology and stays as the number of shards in the cluster.
-			// The per-node counts start at 0 so that only Kubernetes members are counted here,
-			// mirroring the replica set Members field. The existing VM nodes stay in ExternalMembers
-			// and Kubernetes members scale up from 0.
-			ShardCount:           len(acShards),
-			MongodsPerShardCount: 0,
-			ConfigServerCount:    0,
-			MongosCount:          0,
-		},
+		// ShardCount is topology and stays as the number of shards in the cluster.
+		// The per-node counts start at 0 so that only Kubernetes members are counted here,
+		// mirroring the replica set Members field. The existing VM nodes stay in ExternalMembers
+		// and Kubernetes members scale up from 0.
+		ShardCount:           len(acShards),
+		MongodsPerShardCount: 0,
+		ConfigServerCount:    0,
+		MongosCount:          0,
 	}, nil
 }
 
@@ -230,10 +226,8 @@ func buildShardOverrides(k8sResourceName string, configs []*mdbv1.AdditionalMong
 		overrides = append(overrides, mdbv1.ShardOverride{
 			// Must be the K8s StatefulSet name; sharded-cluster validation rejects any
 			// other form. Same formula as ShardNameOverrides above.
-			ShardNames: []string{fmt.Sprintf("%s-%d", k8sResourceName, i)},
-			ShardedClusterComponentOverrideSpec: mdbv1.ShardedClusterComponentOverrideSpec{
-				AdditionalMongodConfig: cfg,
-			},
+			ShardNames:             []string{fmt.Sprintf("%s-%d", k8sResourceName, i)},
+			AdditionalMongodConfig: cfg,
 		})
 	}
 	return overrides

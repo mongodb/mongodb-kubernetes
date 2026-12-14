@@ -55,13 +55,11 @@ func TestLdapEnableAgentAuthentication(t *testing.T) {
 
 	conn := om.NewMockedOmConnection(om.NewDeployment())
 	opts := Options{
-		AgentMechanism: "LDAP",
-		UserOptions: UserOptions{
-			AutomationSubject: "mms-automation",
-		},
-		AuthoritativeSet: true,
-		AutoPwd:          "LDAPPassword.",
-		MongoDBResource:  mongoDBResource,
+		AgentMechanism:    "LDAP",
+		AutomationSubject: "mms-automation",
+		AuthoritativeSet:  true,
+		AutoPwd:           "LDAPPassword.",
+		MongoDBResource:   mongoDBResource,
 	}
 
 	err := ldapPlainMechanism.EnableAgentAuthentication(ctx, kubeClient, conn, opts, zap.S())
@@ -83,10 +81,8 @@ func TestLDAP_DisableAgentAuthentication(t *testing.T) {
 	conn := om.NewMockedOmConnection(om.NewDeployment())
 
 	opts := Options{
-		AutoPwd: "LDAPPassword.",
-		UserOptions: UserOptions{
-			AutomationSubject: validSubject("automation"),
-		},
+		AutoPwd:           "LDAPPassword.",
+		AutomationSubject: validSubject("automation"),
 	}
 
 	assertAgentAuthenticationDisabled(t, ldapPlainMechanism, conn, opts)

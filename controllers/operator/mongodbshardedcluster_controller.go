@@ -154,10 +154,10 @@ func (s *ShardedClusterDeploymentState) updateStatusFromResourceStatus(statusFro
 
 func NewShardedClusterDeploymentState() *ShardedClusterDeploymentState {
 	return &ShardedClusterDeploymentState{
-		CommonDeploymentState: CommonDeploymentState{ClusterMapping: map[string]int{}},
-		LastAchievedSpec:      &mdbv1.MongoDbSpec{},
-		LastConfiguredRoles:   []string{},
-		Status:                &mdbv1.MongoDbStatus{},
+		ClusterMapping:      map[string]int{},
+		LastAchievedSpec:    &mdbv1.MongoDbSpec{},
+		LastConfiguredRoles: []string{},
+		Status:              &mdbv1.MongoDbStatus{},
 	}
 }
 
@@ -2320,7 +2320,7 @@ func AddShardedClusterController(
 			if mdb.Spec.ResourceType != mdbv1.ShardedCluster {
 				return []reconcile.Request{}
 			}
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: sourceRef.Namespace, Name: sourceRef.Name}}}
+			return []reconcile.Request{{Namespace: sourceRef.Namespace, Name: sourceRef.Name}}
 		})))
 	if err != nil {
 		return err

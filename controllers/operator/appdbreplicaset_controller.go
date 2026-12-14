@@ -105,7 +105,7 @@ type AppDBDeploymentState struct {
 
 func NewAppDBDeploymentState() *AppDBDeploymentState {
 	return &AppDBDeploymentState{
-		CommonDeploymentState: CommonDeploymentState{ClusterMapping: map[string]int{}},
+		ClusterMapping:        map[string]int{},
 		LastAppliedMemberSpec: map[string]int{},
 	}
 }
@@ -2315,12 +2315,10 @@ func (r *ReconcileAppDbReplicaSet) tryConfigureMonitoringInOpsManager(ctx contex
 	}
 
 	return env.PodEnvVars{
-		User:        conn.PublicKey(),
-		ProjectID:   conn.GroupID(),
-		AgentAPIKey: agentApiKey,
-		SSLProjectConfig: env.SSLProjectConfig{
-			SSLMMSCAConfigMap: opsManager.GetOpsManagerCA(),
-		},
+		User:              conn.PublicKey(),
+		ProjectID:         conn.GroupID(),
+		AgentAPIKey:       agentApiKey,
+		SSLMMSCAConfigMap: opsManager.GetOpsManagerCA(),
 	}, nil
 }
 
@@ -2384,11 +2382,9 @@ func (r *ReconcileAppDbReplicaSet) readExistingPodVars(ctx context.Context, om *
 	}
 
 	podVars := env.PodEnvVars{
-		User:      cred.PublicAPIKey,
-		ProjectID: projectId,
-		SSLProjectConfig: env.SSLProjectConfig{
-			SSLMMSCAConfigMap: om.GetOpsManagerCA(),
-		},
+		User:              cred.PublicAPIKey,
+		ProjectID:         projectId,
+		SSLMMSCAConfigMap: om.GetOpsManagerCA(),
 	}
 
 	var appdbSecretPath string

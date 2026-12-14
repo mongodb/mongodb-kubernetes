@@ -13,7 +13,6 @@ import (
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
@@ -34,9 +33,9 @@ func uxSetCertificateLeaf(t *testing.T, ctx context.Context, c kubernetesClient.
 	if err != nil {
 		require.True(t, apiErrors.IsNotFound(err), "unexpected error: %v", err)
 		require.NoError(t, c.CreateSecret(ctx, corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
-			Type:       corev1.SecretTypeTLS,
-			Data:       map[string][]byte{corev1.TLSCertKey: leaf},
+			Name: secretName, Namespace: namespace,
+			Type: corev1.SecretTypeTLS,
+			Data: map[string][]byte{corev1.TLSCertKey: leaf},
 		}))
 		return
 	}

@@ -13,7 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kubeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -53,10 +52,8 @@ func TestGetOrGenerateOperatorUUID(t *testing.T) {
 
 	t.Run("should return existing UUID from ConfigMap", func(t *testing.T) {
 		existingCM := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      OperatorConfigMapTelemetryConfigMapName,
-				Namespace: testNamespace,
-			},
+			Name:      OperatorConfigMapTelemetryConfigMapName,
+			Namespace: testNamespace,
 			Data: map[string]string{
 				UUIDKey: testUUID,
 			},
@@ -83,10 +80,8 @@ func TestGetOrGenerateOperatorUUID(t *testing.T) {
 
 	t.Run("should update ConfigMap if required fields are missing", func(t *testing.T) {
 		existingCM := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      OperatorConfigMapTelemetryConfigMapName,
-				Namespace: testNamespace,
-			},
+			Name:      OperatorConfigMapTelemetryConfigMapName,
+			Namespace: testNamespace,
 			Data: map[string]string{
 				UUIDKey: testUUID,
 			},
@@ -108,11 +103,9 @@ func TestGetOrGenerateOperatorUUID(t *testing.T) {
 
 	t.Run("should generate and update UUID if missing", func(t *testing.T) {
 		existingCM := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      OperatorConfigMapTelemetryConfigMapName,
-				Namespace: testNamespace,
-			},
-			Data: map[string]string{}, // No UUID key present
+			Name:      OperatorConfigMapTelemetryConfigMapName,
+			Namespace: testNamespace,
+			Data:      map[string]string{}, // No UUID key present
 		}
 
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingCM).Build()
@@ -137,10 +130,8 @@ func TestGetOrGenerateOperatorUUID(t *testing.T) {
 
 	t.Run("should return unknown if updating ConfigMap with missing keys fails", func(t *testing.T) {
 		existingCM := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      OperatorConfigMapTelemetryConfigMapName,
-				Namespace: testNamespace,
-			},
+			Name:      OperatorConfigMapTelemetryConfigMapName,
+			Namespace: testNamespace,
 			Data: map[string]string{
 				UUIDKey: testUUID,
 			},
@@ -176,11 +167,9 @@ func TestUpdateTelemetryConfigMap(t *testing.T) {
 
 	t.Run("should update existing ConfigMap with timestamp", func(t *testing.T) {
 		existingCM := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      OperatorConfigMapTelemetryConfigMapName,
-				Namespace: testNamespace,
-			},
-			Data: map[string]string{},
+			Name:      OperatorConfigMapTelemetryConfigMapName,
+			Namespace: testNamespace,
+			Data:      map[string]string{},
 		}
 
 		client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingCM).Build()
@@ -313,11 +302,9 @@ func TestIsTimestampOlderThanConfiguredFrequency(t *testing.T) {
 
 			fakeClient := fake.NewClientBuilder().
 				WithObjects(&corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      configMapName,
-						Namespace: namespace,
-					},
-					Data: test.configMapData,
+					Name:      configMapName,
+					Namespace: namespace,
+					Data:      test.configMapData,
 				}).
 				Build()
 

@@ -675,13 +675,11 @@ func (r *MongoDBSearchMetricsForwarderReconciler) replicateForwarderDependencies
 		return fmt.Errorf("failed to read OM CA ConfigMap %s: %w", caConfigMapName, err)
 	}
 	destCM := corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            search.MetricsForwarderCACertConfigMapNameForCluster(w.ClusterIndex),
-			Namespace:       ns,
-			Labels:          labels,
-			OwnerReferences: w.OwnerReferences,
-		},
-		Data: caData,
+		Name:            search.MetricsForwarderCACertConfigMapNameForCluster(w.ClusterIndex),
+		Namespace:       ns,
+		Labels:          labels,
+		OwnerReferences: w.OwnerReferences,
+		Data:            caData,
 	}
 	if err := configmap.CreateOrUpdate(ctx, w.Client, destCM); err != nil {
 		return fmt.Errorf("failed to replicate OM CA ConfigMap to cluster %q: %w", w.ClusterName, err)
@@ -1199,10 +1197,8 @@ func mongotHostID(groupID, namespace, podName string) string {
 // ensureMetricsForwarderConfigMap creates or updates the metrics forwarder ConfigMap for one cluster.
 func (r *MongoDBSearchMetricsForwarderReconciler) ensureMetricsForwarderConfigMap(ctx context.Context, search *searchv1.MongoDBSearch, configYAML []byte, w clusterWorkItem, log *zap.SugaredLogger) error {
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      search.MetricsForwarderConfigMapNameForCluster(w.ClusterIndex),
-			Namespace: search.Namespace,
-		},
+		Name:      search.MetricsForwarderConfigMapNameForCluster(w.ClusterIndex),
+		Namespace: search.Namespace,
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, w.Client, cm, func() error {
@@ -1227,10 +1223,8 @@ func (r *MongoDBSearchMetricsForwarderReconciler) ensureMetricsForwarderDeployme
 	managedSecurityContext := env.ReadBoolOrDefault(podtemplatespec.ManagedSecurityContextEnv, false) // nolint:forbidigo
 
 	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex),
-			Namespace: search.Namespace,
-		},
+		Name:      search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex),
+		Namespace: search.Namespace,
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, w.Client, dep, func() error {
@@ -1291,18 +1285,14 @@ func buildMetricsForwarderPodSpec(search *searchv1.MongoDBSearch, agentKeySecret
 	volumes := []corev1.Volume{
 		{
 			Name: "metrics-forwarder-config",
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: search.MetricsForwarderConfigMapNameForCluster(clusterIndex)},
-				},
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				Name: search.MetricsForwarderConfigMapNameForCluster(clusterIndex),
 			},
 		},
 		{
 			Name: construct.AgentAPIKeyVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: agentKeySecretName,
-				},
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: agentKeySecretName,
 			},
 		},
 	}
@@ -1316,10 +1306,8 @@ func buildMetricsForwarderPodSpec(search *searchv1.MongoDBSearch, agentKeySecret
 	if caConfigMapName != "" {
 		volumes = append(volumes, corev1.Volume{
 			Name: metricsForwarderCACertVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: caConfigMapName},
-				},
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				Name: caConfigMapName,
 			},
 		})
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
@@ -1509,9 +1497,9 @@ func (r *MongoDBSearchMetricsForwarderReconciler) deleteMetricsForwarderResource
 			kind string
 			obj  client.Object
 		}{
-			{"ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}},
-			{"agent-key Secret", &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderAgentKeySecretNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}},
-			{"CA ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderCACertConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}},
+			{"ConfigMap", &corev1.ConfigMap{Name: search.MetricsForwarderConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}},
+			{"agent-key Secret", &corev1.Secret{Name: search.MetricsForwarderAgentKeySecretNameForCluster(w.ClusterIndex), Namespace: search.Namespace}},
+			{"CA ConfigMap", &corev1.ConfigMap{Name: search.MetricsForwarderCACertConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}},
 		} {
 			_, err := searchcontroller.DeleteOwnedResource(ctx, w.Client, search, w.ClusterName, singleton.kind, metricsForwarderLabelName, singleton.obj, log)
 			deleteErr = errors.Join(deleteErr, err)
@@ -1525,7 +1513,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) deleteMetricsForwarderResource
 // gone — Ops Manager host deregistration must not run while a collector still
 // pushes.
 func deleteForwarderDeployment(ctx context.Context, search *searchv1.MongoDBSearch, w clusterWorkItem, log *zap.SugaredLogger) (bool, error) {
-	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}
+	dep := &appsv1.Deployment{Name: search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex), Namespace: search.Namespace}
 	return searchcontroller.DeleteOwnedResource(ctx, w.Client, search, w.ClusterName, "Deployment", metricsForwarderLabelName, dep, log,
 		client.PropagationPolicy(metav1.DeletePropagationForeground))
 }

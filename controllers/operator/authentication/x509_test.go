@@ -27,11 +27,9 @@ func TestX509EnableAgentAuthentication(t *testing.T) {
 	options := Options{
 		AgentMechanism:     "X509",
 		ClientCertificates: util.RequireClientCertificates,
-		UserOptions: UserOptions{
-			AutomationSubject: validSubject("automation"),
-		},
-		AuthoritativeSet: true,
-		MongoDBResource:  mongoDBResource,
+		AutomationSubject:  validSubject("automation"),
+		AuthoritativeSet:   true,
+		MongoDBResource:    mongoDBResource,
 	}
 	if err := mongoDBX509Mechanism.EnableAgentAuthentication(ctx, kubeClient, conn, options, zap.S()); err != nil {
 		t.Fatal(err)
@@ -59,9 +57,7 @@ func TestX509_DisableAgentAuthentication(t *testing.T) {
 	conn := om.NewMockedOmConnection(om.NewDeployment())
 
 	opts := Options{
-		UserOptions: UserOptions{
-			AutomationSubject: validSubject("automation"),
-		},
+		AutomationSubject: validSubject("automation"),
 	}
 	assertAgentAuthenticationDisabled(t, mongoDBX509Mechanism, conn, opts)
 }
@@ -99,10 +95,8 @@ func TestX509_IsAgentAuthenticationConfigured_DetectsClientCertificateModeChange
 			opts := Options{
 				AgentMechanism:     "X509",
 				ClientCertificates: util.OptionalClientCertficates,
-				UserOptions: UserOptions{
-					AutomationSubject: validSubject("automation"),
-				},
-				MongoDBResource: types.NamespacedName{Namespace: "test", Name: "test"},
+				AutomationSubject:  validSubject("automation"),
+				MongoDBResource:    types.NamespacedName{Namespace: "test", Name: "test"},
 			}
 			require.NoError(t, mongoDBX509Mechanism.EnableAgentAuthentication(ctx, kubeClient, conn, opts, zap.S()))
 
@@ -149,12 +143,10 @@ func TestX509_IsAgentAuthenticationConfigured_DetectsCAFilePathChange(t *testing
 			conn := om.NewMockedOmConnection(om.NewDeployment())
 
 			opts := Options{
-				AgentMechanism: "X509",
-				CAFilePath:     "/mongodb-automation/tls/ca/hash-1",
-				UserOptions: UserOptions{
-					AutomationSubject: validSubject("automation"),
-				},
-				MongoDBResource: types.NamespacedName{Namespace: "test", Name: "test"},
+				AgentMechanism:    "X509",
+				CAFilePath:        "/mongodb-automation/tls/ca/hash-1",
+				AutomationSubject: validSubject("automation"),
+				MongoDBResource:   types.NamespacedName{Namespace: "test", Name: "test"},
 			}
 			require.NoError(t, mongoDBX509Mechanism.EnableAgentAuthentication(ctx, kubeClient, conn, opts, zap.S()))
 

@@ -481,8 +481,8 @@ func TestReadExistingKubeConfigCAs(t *testing.T) {
 		require.NoError(t, err)
 
 		clientset := fake.NewSimpleClientset(&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: KubeConfigSecretName, Namespace: flags.CentralClusterNamespace},
-			Data:       map[string][]byte{KubeConfigSecretKey: kubeConfigBytes},
+			Name: KubeConfigSecretName, Namespace: flags.CentralClusterNamespace,
+			Data: map[string][]byte{KubeConfigSecretKey: kubeConfigBytes},
 		})
 
 		cas, err := readExistingKubeConfigCAs(ctx, clientset, flags)
@@ -779,10 +779,8 @@ func TestChangingOneServiceAccountToken_ChangesOnlyThatEntry_InKubeConfig(t *tes
 
 	// simulate a service account token changing, re-running the script should leave the other clusters unchanged.
 	newServiceAccountToken := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-token-secret", flags.ServiceAccount),
-			Namespace: flags.CentralClusterNamespace,
-		},
+		Name:      fmt.Sprintf("%s-token-secret", flags.ServiceAccount),
+		Namespace: flags.CentralClusterNamespace,
 		Data: map[string][]byte{
 			"token":  []byte("new-token-data"),
 			"ca.crt": []byte("new-ca-crt"),

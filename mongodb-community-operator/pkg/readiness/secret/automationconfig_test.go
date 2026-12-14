@@ -9,7 +9,6 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestReadAutomationConfigVersionFromSecret(t *testing.T) {
@@ -20,10 +19,8 @@ func TestReadAutomationConfigVersionFromSecret(t *testing.T) {
 
 	secretWithData := func(data []byte) *corev1.Secret {
 		return &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: namespace,
-				Name:      secretName,
-			},
+			Namespace: namespace,
+			Name:      secretName,
 			Data: map[string][]byte{
 				automationConfigKey: data,
 			},

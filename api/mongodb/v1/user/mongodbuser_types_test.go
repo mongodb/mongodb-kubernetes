@@ -56,13 +56,15 @@ func TestMongoDBUser_UpdateStatus_DoesNotSetProjectIdWhenOptionAbsent(t *testing
 }
 
 func clientCertUser() MongoDBUser {
-	u := MongoDBUser{Spec: MongoDBUserSpec{
-		Database:           "$external",
-		MongoDBResourceRef: MongoDBResourceRef{Name: "my-rs"},
-		ClientCertificate:  &ClientCertificate{},
-	}}
-	u.Name = "my-app"
-	u.Namespace = "ns"
+	u := MongoDBUser{
+		Spec: MongoDBUserSpec{
+			Database:           "$external",
+			MongoDBResourceRef: MongoDBResourceRef{Name: "my-rs"},
+			ClientCertificate:  &ClientCertificate{},
+		},
+		Name:      "my-app",
+		Namespace: "ns",
+	}
 	return u
 }
 

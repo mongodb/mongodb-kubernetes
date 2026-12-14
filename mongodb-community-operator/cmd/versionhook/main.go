@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/pkg/agent"
 )
@@ -218,10 +217,8 @@ func getThisPod() (corev1.Pod, error) {
 	}
 
 	return corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      podName,
-			Namespace: ns,
-		},
+		Name:      podName,
+		Namespace: ns,
 	}, nil
 }
 

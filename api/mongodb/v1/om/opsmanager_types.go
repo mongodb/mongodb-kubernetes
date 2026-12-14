@@ -78,13 +78,11 @@ func (om *MongoDBOpsManager) GetAppDBProjectConfig(ctx context.Context, client k
 		}
 		ca := cm.Data["mms-ca.crt"]
 		return mdbv1.ProjectConfig{
-			BaseURL:     om.CentralURL(),
-			ProjectName: om.AppDBName(),
-			SSLProjectConfig: env.SSLProjectConfig{
-				SSLRequireValidMMSServerCertificates: true,
-				SSLMMSCAConfigMap:                    opsManagerCA,
-				SSLMMSCAConfigMapContents:            ca,
-			},
+			BaseURL:                              om.CentralURL(),
+			ProjectName:                          om.AppDBName(),
+			SSLRequireValidMMSServerCertificates: true,
+			SSLMMSCAConfigMap:                    opsManagerCA,
+			SSLMMSCAConfigMapContents:            ca,
 		}, nil
 	}
 

@@ -14,7 +14,6 @@ import (
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -56,12 +55,10 @@ func publishBundle(t *testing.T, c kubernetesClient.Client, name string, publish
 	t.Helper()
 	ctx := context.Background()
 	cm := corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: managedTestNamespace,
-			Annotations: map[string]string{
-				util.CABundlePublishedAtAnnotation: publishedAt.UTC().Format(time.RFC3339),
-			},
+		Name:      name,
+		Namespace: managedTestNamespace,
+		Annotations: map[string]string{
+			util.CABundlePublishedAtAnnotation: publishedAt.UTC().Format(time.RFC3339),
 		},
 		Data: bundleData(cas...),
 	}
@@ -83,15 +80,15 @@ func prepareStaleLeaf(t *testing.T, c kubernetesClient.Client, owner Certificate
 	currentRoot := newTestCA(t, "current-root")
 
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: managedCACertName(owner, cat), Namespace: managedTestNamespace},
-		Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(currentRoot.pem)},
+		Name: managedCACertName(owner, cat), Namespace: managedTestNamespace,
+		Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(currentRoot.pem)},
 	}))
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: leafSecretName, Namespace: managedTestNamespace},
-		Data:       map[string][]byte{corev1.TLSCertKey: oldRoot.issueLeaf(t, leafSecretName)},
+		Name: leafSecretName, Namespace: managedTestNamespace,
+		Data: map[string][]byte{corev1.TLSCertKey: oldRoot.issueLeaf(t, leafSecretName)},
 	}))
 	require.NoError(t, c.Create(ctx, &certmanagerv1.Certificate{
-		ObjectMeta: metav1.ObjectMeta{Name: leafSecretName, Namespace: managedTestNamespace, Generation: 1},
+		Name: leafSecretName, Namespace: managedTestNamespace, Generation: 1,
 	}))
 	return currentRoot
 }
@@ -103,15 +100,15 @@ func prepareCurrentLeaf(t *testing.T, c kubernetesClient.Client, owner Certifica
 	currentRoot := newTestCA(t, "current-root")
 
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: managedCACertName(owner, cat), Namespace: managedTestNamespace},
-		Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(currentRoot.pem)},
+		Name: managedCACertName(owner, cat), Namespace: managedTestNamespace,
+		Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(currentRoot.pem)},
 	}))
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: leafSecretName, Namespace: managedTestNamespace},
-		Data:       map[string][]byte{corev1.TLSCertKey: currentRoot.issueLeaf(t, leafSecretName)},
+		Name: leafSecretName, Namespace: managedTestNamespace,
+		Data: map[string][]byte{corev1.TLSCertKey: currentRoot.issueLeaf(t, leafSecretName)},
 	}))
 	require.NoError(t, c.Create(ctx, &certmanagerv1.Certificate{
-		ObjectMeta: metav1.ObjectMeta{Name: leafSecretName, Namespace: managedTestNamespace, Generation: 1},
+		Name: leafSecretName, Namespace: managedTestNamespace, Generation: 1,
 	}))
 }
 
@@ -172,8 +169,8 @@ func TestReissueAppDBLeavesOnRotatedSelfSignedCA(t *testing.T) {
 		opts := AppDBManagedCertConfig(om)
 		currentRoot := prepareStaleLeaf(t, c, owner, categoryServer, oldRoot, opts.CertSecretName)
 		require.NoError(t, c.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: ManagedServerCABundleConfigMapName(om.AppDBName()), Namespace: managedTestNamespace},
-			Data:       bundleData(oldRoot, currentRoot),
+			Name: ManagedServerCABundleConfigMapName(om.AppDBName()), Namespace: managedTestNamespace,
+			Data: bundleData(oldRoot, currentRoot),
 		}))
 
 		wait, err := ReissueAppDBLeavesOnRotatedSelfSignedCA(ctx, c, om, []Options{opts}, testBundlePropagationDelay, managedTestLogger())
@@ -347,9 +344,9 @@ func TestReissueServerCertificateOnRotatedSelfSignedCA(t *testing.T) {
 	t.Run("a user issuer is never touched", func(t *testing.T) {
 		ctx := context.Background()
 		c, om := newFixture(t)
-		cfg := &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{
+		cfg := &omv1.ManagedCertificate{
 			IssuerRef: &mdbv1.IssuerRef{Name: "user-issuer", Kind: "Issuer"},
-		}}
+		}
 		owner := serverCertificateOwner{ObjectOwner: om, name: opts.NamingBase, security: &mdbv1.Security{
 			ManagedCertificate: &mdbv1.ManagedCertificate{Server: &cfg.CertificateConfig},
 		}}
@@ -416,8 +413,8 @@ func TestCategoryLeafNeedsReissue(t *testing.T) {
 		owner := appDBManagedCertificateOwner{om}
 		currentRoot := newTestCA(t, "current-root")
 		require.NoError(t, c.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: managedCACertName(owner, categoryServer), Namespace: managedTestNamespace},
-			Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(currentRoot.pem)},
+			Name: managedCACertName(owner, categoryServer), Namespace: managedTestNamespace,
+			Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(currentRoot.pem)},
 		}))
 
 		needsReissue, err := categoryLeafNeedsReissue(ctx, c, owner, categoryServer, []Options{AppDBManagedCertConfig(om)}, managedTestLogger())
@@ -443,8 +440,8 @@ func TestCategoryLeafNeedsReissue(t *testing.T) {
 		owner := appDBManagedCertificateOwner{om}
 		opts := AppDBManagedCertConfig(om)
 		require.NoError(t, c.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: opts.CertSecretName, Namespace: managedTestNamespace},
-			Data:       map[string][]byte{corev1.TLSCertKey: newTestCA(t, "old-root").issueLeaf(t, opts.CertSecretName)},
+			Name: opts.CertSecretName, Namespace: managedTestNamespace,
+			Data: map[string][]byte{corev1.TLSCertKey: newTestCA(t, "old-root").issueLeaf(t, opts.CertSecretName)},
 		}))
 
 		needsReissue, err := categoryLeafNeedsReissue(ctx, c, owner, categoryServer, []Options{opts}, managedTestLogger())
@@ -460,8 +457,8 @@ func TestCABundlePropagationWait(t *testing.T) {
 	createBundle := func(t *testing.T, c kubernetesClient.Client, annotations map[string]string) {
 		t.Helper()
 		require.NoError(t, c.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: bundleName, Namespace: managedTestNamespace, Annotations: annotations},
-			Data:       map[string]string{util.LatestHashSecretKey: "some-hash"},
+			Name: bundleName, Namespace: managedTestNamespace, Annotations: annotations,
+			Data: map[string]string{util.LatestHashSecretKey: "some-hash"},
 		}))
 	}
 

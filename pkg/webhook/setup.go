@@ -13,7 +13,6 @@ import (
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/service"
@@ -38,10 +37,8 @@ func getWebhookName() string {
 // createWebhookService creates a Kubernetes service for the webhook.
 func createWebhookService(ctx context.Context, client client.Client, location types.NamespacedName, webhookPort int, svcSelector string) error {
 	svc := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      location.Name,
-			Namespace: location.Namespace,
-		},
+		Name:      location.Name,
+		Namespace: location.Namespace,
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
 				{
@@ -86,9 +83,7 @@ func GetWebhookConfig(serviceLocation types.NamespacedName, caBundle []byte) adm
 	omPath := "/validate-mongodb-com-v1-mongodbopsmanager"
 	webhookName := getWebhookName()
 	return admissionv1.ValidatingWebhookConfiguration{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: webhookName,
-		},
+		Name: webhookName,
 		Webhooks: []admissionv1.ValidatingWebhook{
 			{
 				Name: webhookName,
@@ -109,12 +104,10 @@ func GetWebhookConfig(serviceLocation types.NamespacedName, caBundle []byte) adm
 							admissionv1.Create,
 							admissionv1.Update,
 						},
-						Rule: admissionv1.Rule{
-							APIGroups:   []string{"mongodb.com"},
-							APIVersions: []string{"*"},
-							Resources:   []string{"mongodb"},
-							Scope:       &scope,
-						},
+						APIGroups:   []string{"mongodb.com"},
+						APIVersions: []string{"*"},
+						Resources:   []string{"mongodb"},
+						Scope:       &scope,
 					},
 				},
 				AdmissionReviewVersions: []string{"v1"},
@@ -138,12 +131,10 @@ func GetWebhookConfig(serviceLocation types.NamespacedName, caBundle []byte) adm
 							admissionv1.Create,
 							admissionv1.Update,
 						},
-						Rule: admissionv1.Rule{
-							APIGroups:   []string{"mongodb.com"},
-							APIVersions: []string{"*"},
-							Resources:   []string{"mongodbmulticluster"},
-							Scope:       &scope,
-						},
+						APIGroups:   []string{"mongodb.com"},
+						APIVersions: []string{"*"},
+						Resources:   []string{"mongodbmulticluster"},
+						Scope:       &scope,
 					},
 				},
 				AdmissionReviewVersions: []string{"v1"},
@@ -169,12 +160,10 @@ func GetWebhookConfig(serviceLocation types.NamespacedName, caBundle []byte) adm
 							admissionv1.Create,
 							admissionv1.Update,
 						},
-						Rule: admissionv1.Rule{
-							APIGroups:   []string{"mongodb.com"},
-							APIVersions: []string{"*"},
-							Resources:   []string{"opsmanagers"},
-							Scope:       &scope,
-						},
+						APIGroups:   []string{"mongodb.com"},
+						APIVersions: []string{"*"},
+						Resources:   []string{"opsmanagers"},
+						Scope:       &scope,
 					},
 				},
 				AdmissionReviewVersions: []string{"v1"},
@@ -201,9 +190,7 @@ func Setup(ctx context.Context, client client.Client, serviceLocation types.Name
 		}
 
 		webhookConfig := admissionv1.ValidatingWebhookConfiguration{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: getWebhookName(),
-			},
+			Name: getWebhookName(),
 		}
 		if err := client.Delete(ctx, &webhookConfig); err != nil {
 			if !apiErrors.IsNotFound(err) {

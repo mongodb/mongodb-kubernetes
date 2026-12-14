@@ -63,9 +63,8 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID: "60c005b9-1a87-49de-b7d6-5ef9382d808f",
 					},
+					UID: "60c005b9-1a87-49de-b7d6-5ef9382d808f",
 				},
 			},
 			expectedEventsWithProperties: []map[string]any{
@@ -102,9 +101,8 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID: "d5a53056-157a-4cda-96e9-fe48a9732990",
 					},
+					UID: "d5a53056-157a-4cda-96e9-fe48a9732990",
 				},
 			},
 			expectedEventsWithProperties: []map[string]any{
@@ -130,9 +128,7 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 						AppDB:    &omv1.AppDBSpec{},
 						Topology: "Single",
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "7c338e30-8681-443d-aef4-ae4b17eb3a97",
-					},
+					UID: "7c338e30-8681-443d-aef4-ae4b17eb3a97",
 				},
 			},
 			expectedEventsWithProperties: []map[string]any{
@@ -154,12 +150,11 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ResourceType: mdbv1.ReplicaSet,
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "c20a7cf1-a12d-4cee-a87e-7f61aa2bd878",
-						Name: "test-rs-static",
-						Annotations: map[string]string{
-							architectures.ArchitectureAnnotation: string(architectures.Static),
-						},
+					},
+					UID:  "c20a7cf1-a12d-4cee-a87e-7f61aa2bd878",
+					Name: "test-rs-static",
+					Annotations: map[string]string{
+						architectures.ArchitectureAnnotation: string(architectures.Static),
 					},
 				},
 				&mdbv1.MongoDB{
@@ -167,12 +162,11 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ResourceType: mdbv1.ReplicaSet,
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "97822e48-fb51-4ba5-9993-26841b44a7a3",
-						Name: "test-rs-non-static",
-						Annotations: map[string]string{
-							architectures.ArchitectureAnnotation: string(architectures.NonStatic),
-						},
+					},
+					UID:  "97822e48-fb51-4ba5-9993-26841b44a7a3",
+					Name: "test-rs-non-static",
+					Annotations: map[string]string{
+						architectures.ArchitectureAnnotation: string(architectures.NonStatic),
 					},
 				},
 				&mdbmulti.MongoDBMultiCluster{
@@ -180,12 +174,11 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ResourceType: mdbv1.ReplicaSet,
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "71368077-ea95-4564-acd6-09ec573fdf61",
-						Name: "test-mrs-static",
-						Annotations: map[string]string{
-							architectures.ArchitectureAnnotation: string(architectures.Static),
-						},
+					},
+					UID:  "71368077-ea95-4564-acd6-09ec573fdf61",
+					Name: "test-mrs-static",
+					Annotations: map[string]string{
+						architectures.ArchitectureAnnotation: string(architectures.Static),
 					},
 				},
 				&mdbmulti.MongoDBMultiCluster{
@@ -193,12 +186,11 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ResourceType: mdbv1.ReplicaSet,
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "a8a28c8a-6226-44fc-a8cd-e66a6942ffbd",
-						Name: "test-mrs-non-static",
-						Annotations: map[string]string{
-							architectures.ArchitectureAnnotation: string(architectures.NonStatic),
-						},
+					},
+					UID:  "a8a28c8a-6226-44fc-a8cd-e66a6942ffbd",
+					Name: "test-mrs-non-static",
+					Annotations: map[string]string{
+						architectures.ArchitectureAnnotation: string(architectures.NonStatic),
 					},
 				},
 				&omv1.MongoDBOpsManager{
@@ -206,12 +198,10 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 						AppDB:    &omv1.AppDBSpec{},
 						Topology: "Single",
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:  "0d76d2c9-98cd-4a80-a565-ba038d223ed0",
-						Name: "test-om-static",
-						Annotations: map[string]string{
-							architectures.ArchitectureAnnotation: string(architectures.Static),
-						},
+					UID:  "0d76d2c9-98cd-4a80-a565-ba038d223ed0",
+					Name: "test-om-static",
+					Annotations: map[string]string{
+						architectures.ArchitectureAnnotation: string(architectures.Static),
 					},
 				},
 				&omv1.MongoDBOpsManager{
@@ -219,12 +209,10 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 						AppDB:    &omv1.AppDBSpec{},
 						Topology: "Single",
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:  "399680c7-e929-44f6-8b82-9be96a5e5533",
-						Name: "test-om-non-static",
-						Annotations: map[string]string{
-							architectures.ArchitectureAnnotation: string(architectures.NonStatic),
-						},
+					UID:  "399680c7-e929-44f6-8b82-9be96a5e5533",
+					Name: "test-om-non-static",
+					Annotations: map[string]string{
+						architectures.ArchitectureAnnotation: string(architectures.NonStatic),
 					},
 				},
 			},
@@ -345,10 +333,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "1a58636d-6c10-49c9-a9ee-7c0fe80ac80c",
-						Name: "test-msc",
 					},
+					UID:  "1a58636d-6c10-49c9-a9ee-7c0fe80ac80c",
+					Name: "test-msc",
 				},
 				&mdbmulti.MongoDBMultiCluster{
 					Spec: mdbmulti.MongoDBMultiSpec{
@@ -369,10 +356,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								Members:     3,
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "a31ab7a8-e5bd-480b-afcc-ac2eec9ce348",
-						Name: "test-mrs",
 					},
+					UID:  "a31ab7a8-e5bd-480b-afcc-ac2eec9ce348",
+					Name: "test-mrs",
 				},
 				&omv1.MongoDBOpsManager{
 					Spec: omv1.MongoDBOpsManagerSpec{
@@ -405,10 +391,8 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							},
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:  "2b138678-4e4c-4be4-9877-16e6eaae279b",
-						Name: "test-om-multi",
-					},
+					UID:  "2b138678-4e4c-4be4-9877-16e6eaae279b",
+					Name: "test-om-multi",
 				},
 			},
 			expectedEventsWithProperties: []map[string]any{
@@ -455,10 +439,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							ResourceType: mdbv1.ReplicaSet,
 							Topology:     mdbv1.ClusterTopologySingleCluster,
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "2c60ec7b-b233-4d98-97e6-b7c423c19e24",
-						Name: "test-msc-external-domains-none",
 					},
+					UID:  "2c60ec7b-b233-4d98-97e6-b7c423c19e24",
+					Name: "test-msc-external-domains-none",
 				},
 				&mdbv1.MongoDB{
 					Spec: mdbv1.MongoDbSpec{
@@ -469,10 +452,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								ExternalDomain: new("some.default.domain"),
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "c7ccb57f-abd1-4944-8a99-02e5a79acf75",
-						Name: "test-msc-external-domains-uniform",
 					},
+					UID:  "c7ccb57f-abd1-4944-8a99-02e5a79acf75",
+					Name: "test-msc-external-domains-uniform",
 				},
 				&mdbv1.MongoDB{
 					Spec: mdbv1.MongoDbSpec{
@@ -523,10 +505,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "7eed85ce-7a38-43ea-a338-6d959339c146",
-						Name: "test-msc-external-domains-mixed",
 					},
+					UID:  "7eed85ce-7a38-43ea-a338-6d959339c146",
+					Name: "test-msc-external-domains-mixed",
 				},
 				&mdbv1.MongoDB{
 					Spec: mdbv1.MongoDbSpec{
@@ -574,10 +555,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "584515da-e797-48af-af7f-6561812c15f4",
-						Name: "test-msc-external-domains-cluster-specific",
 					},
+					UID:  "584515da-e797-48af-af7f-6561812c15f4",
+					Name: "test-msc-external-domains-cluster-specific",
 				},
 				&mdbmulti.MongoDBMultiCluster{
 					Spec: mdbmulti.MongoDBMultiSpec{
@@ -598,10 +578,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								Members:     3,
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "27b3d7cf-1f8b-434d-a002-ce85f7313507",
-						Name: "test-mrs-external-domains-none",
 					},
+					UID:  "27b3d7cf-1f8b-434d-a002-ce85f7313507",
+					Name: "test-mrs-external-domains-none",
 				},
 				&mdbmulti.MongoDBMultiCluster{
 					Spec: mdbmulti.MongoDBMultiSpec{
@@ -625,10 +604,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								Members:     3,
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "b050040e-7b53-4991-bae4-69663a523804",
-						Name: "test-mrs-external-domains-uniform",
 					},
+					UID:  "b050040e-7b53-4991-bae4-69663a523804",
+					Name: "test-mrs-external-domains-uniform",
 				},
 				&mdbmulti.MongoDBMultiCluster{
 					Spec: mdbmulti.MongoDBMultiSpec{
@@ -661,10 +639,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "54427a32-1799-4a1b-b03f-a50484c09d2c",
-						Name: "test-mrs-external-domains-mixed",
 					},
+					UID:  "54427a32-1799-4a1b-b03f-a50484c09d2c",
+					Name: "test-mrs-external-domains-mixed",
 				},
 				&mdbmulti.MongoDBMultiCluster{
 					Spec: mdbmulti.MongoDBMultiSpec{
@@ -694,19 +671,16 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "fe6b6fad-51f2-4f98-8ddd-54ae24143ea6",
-						Name: "test-mrs-external-domains-cluster-specific",
 					},
+					UID:  "fe6b6fad-51f2-4f98-8ddd-54ae24143ea6",
+					Name: "test-mrs-external-domains-cluster-specific",
 				},
 				&omv1.MongoDBOpsManager{
 					Spec: omv1.MongoDBOpsManagerSpec{
 						AppDB: &omv1.AppDBSpec{},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:  "5999bccb-d17d-4657-9ea6-ee9fa264d749",
-						Name: "test-om-external-domains-none",
-					},
+					UID:  "5999bccb-d17d-4657-9ea6-ee9fa264d749",
+					Name: "test-om-external-domains-none",
 				},
 				&omv1.MongoDBOpsManager{
 					Spec: omv1.MongoDBOpsManagerSpec{
@@ -716,10 +690,8 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							},
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:  "95808355-09d8-4a50-909a-e96c91c99665",
-						Name: "test-om-external-domains-uniform",
-					},
+					UID:  "95808355-09d8-4a50-909a-e96c91c99665",
+					Name: "test-om-external-domains-uniform",
 				},
 				&omv1.MongoDBOpsManager{
 					Spec: omv1.MongoDBOpsManagerSpec{
@@ -764,10 +736,8 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							},
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:  "34daced5-b4ae-418b-bf38-034667e676ca",
-						Name: "test-om-external-domains-mixed",
-					},
+					UID:  "34daced5-b4ae-418b-bf38-034667e676ca",
+					Name: "test-om-external-domains-mixed",
 				},
 				&omv1.MongoDBOpsManager{
 					Spec: omv1.MongoDBOpsManagerSpec{
@@ -809,10 +779,8 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							},
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:  "cb365427-27d7-46dd-af31-cec0dad21bf0",
-						Name: "test-om-external-domains-cluster-specific",
-					},
+					UID:  "cb365427-27d7-46dd-af31-cec0dad21bf0",
+					Name: "test-om-external-domains-cluster-specific",
 				},
 			},
 			expectedEventsWithProperties: []map[string]any{
@@ -956,11 +924,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							},
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:       "ext-appdb-mdb-backup-none-uid",
-						Name:      "om-ext-appdb-backup-none-db",
-						Namespace: "test-ns",
-					},
+					UID:       "ext-appdb-mdb-backup-none-uid",
+					Name:      "om-ext-appdb-backup-none-db",
+					Namespace: "test-ns",
 				},
 				&omv1.MongoDBOpsManager{
 					Spec: omv1.MongoDBOpsManagerSpec{
@@ -970,11 +936,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							Kind: "MongoDB",
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:       "ext-appdb-om-backup-none-uid",
-						Name:      "om-ext-appdb-backup-none",
-						Namespace: "test-ns",
-					},
+					UID:       "ext-appdb-om-backup-none-uid",
+					Name:      "om-ext-appdb-backup-none",
+					Namespace: "test-ns",
 				},
 				&mdbv1.MongoDB{
 					Spec: mdbv1.MongoDbSpec{
@@ -989,11 +953,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							},
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:       "ext-appdb-mdb-backup-uniform-uid",
-						Name:      "om-ext-appdb-backup-uniform-db",
-						Namespace: "test-ns",
-					},
+					UID:       "ext-appdb-mdb-backup-uniform-uid",
+					Name:      "om-ext-appdb-backup-uniform-db",
+					Namespace: "test-ns",
 				},
 				&omv1.MongoDBOpsManager{
 					Spec: omv1.MongoDBOpsManagerSpec{
@@ -1003,11 +965,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							Kind: "MongoDB",
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:       "ext-appdb-om-backup-uniform-uid",
-						Name:      "om-ext-appdb-backup-uniform",
-						Namespace: "test-ns",
-					},
+					UID:       "ext-appdb-om-backup-uniform-uid",
+					Name:      "om-ext-appdb-backup-uniform",
+					Namespace: "test-ns",
 				},
 				&mdbmulti.MongoDBMultiCluster{
 					Spec: mdbmulti.MongoDBMultiSpec{
@@ -1024,11 +984,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							{ClusterName: "cluster3", Members: 3},
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:       "ext-appdb-mdbm-clusters-uid",
-						Name:      "om-ext-appdb-mdbm-clusters-db",
-						Namespace: "test-ns",
-					},
+					UID:       "ext-appdb-mdbm-clusters-uid",
+					Name:      "om-ext-appdb-mdbm-clusters-db",
+					Namespace: "test-ns",
 				},
 				&omv1.MongoDBOpsManager{
 					Spec: omv1.MongoDBOpsManagerSpec{
@@ -1038,11 +996,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							Kind: "MongoDBMultiCluster",
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:       "ext-appdb-om-mdbm-clusters-uid",
-						Name:      "om-ext-appdb-mdbm-clusters",
-						Namespace: "test-ns",
-					},
+					UID:       "ext-appdb-om-mdbm-clusters-uid",
+					Name:      "om-ext-appdb-mdbm-clusters",
+					Namespace: "test-ns",
 				},
 				&mdbmulti.MongoDBMultiCluster{
 					Spec: mdbmulti.MongoDBMultiSpec{
@@ -1061,11 +1017,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							{ClusterName: "cluster2", Members: 3, ExternalAccessConfiguration: &mdbv1.ExternalAccessConfiguration{ExternalDomain: new("cluster2.domain")}},
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:       "ext-appdb-mdbm-mixed-terminated-uid",
-						Name:      "om-ext-appdb-mdbm-mixed-terminated-db",
-						Namespace: "test-ns",
-					},
+					UID:       "ext-appdb-mdbm-mixed-terminated-uid",
+					Name:      "om-ext-appdb-mdbm-mixed-terminated-db",
+					Namespace: "test-ns",
 				},
 				&omv1.MongoDBOpsManager{
 					Spec: omv1.MongoDBOpsManagerSpec{
@@ -1075,11 +1029,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							Kind: "MongoDBMultiCluster",
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:       "ext-appdb-om-mdbm-mixed-terminated-uid",
-						Name:      "om-ext-appdb-mdbm-mixed-terminated",
-						Namespace: "test-ns",
-					},
+					UID:       "ext-appdb-om-mdbm-mixed-terminated-uid",
+					Name:      "om-ext-appdb-mdbm-mixed-terminated",
+					Namespace: "test-ns",
 				},
 				&omv1.MongoDBOpsManager{
 					Spec: omv1.MongoDBOpsManagerSpec{
@@ -1089,11 +1041,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							Kind: "MongoDB",
 						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID:       "ext-appdb-om-not-found-uid",
-						Name:      "om-ext-appdb-not-found",
-						Namespace: "test-ns",
-					},
+					UID:       "ext-appdb-om-not-found-uid",
+					Name:      "om-ext-appdb-not-found",
+					Namespace: "test-ns",
 				},
 			},
 			expectedEventsWithProperties: []map[string]any{
@@ -1212,10 +1162,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 							ResourceType: mdbv1.ReplicaSet,
 							Security:     &mdbv1.Security{},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "be4bacfc-fb41-4e29-b7d1-712460ed908c",
-						Name: "test-rs-no-roles",
 					},
+					UID:  "be4bacfc-fb41-4e29-b7d1-712460ed908c",
+					Name: "test-rs-no-roles",
 				},
 				&mdbv1.MongoDB{
 					Spec: mdbv1.MongoDbSpec{
@@ -1235,10 +1184,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "c20a7cf1-a12d-4cee-a87e-7f61aa2bd878",
-						Name: "test-rs-embedded-roles",
 					},
+					UID:  "c20a7cf1-a12d-4cee-a87e-7f61aa2bd878",
+					Name: "test-rs-embedded-roles",
 				},
 				&mdbv1.MongoDB{
 					Spec: mdbv1.MongoDbSpec{
@@ -1253,20 +1201,18 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "97822e48-fb51-4ba5-9993-26841b44a7a3",
-						Name: "test-rs-ref-roles",
 					},
+					UID:  "97822e48-fb51-4ba5-9993-26841b44a7a3",
+					Name: "test-rs-ref-roles",
 				},
 				&mdbmulti.MongoDBMultiCluster{
 					Spec: mdbmulti.MongoDBMultiSpec{
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ResourceType: mdbv1.ReplicaSet,
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "17e352f7-dcd1-4bfa-bc12-a2f4e637477b",
-						Name: "test-mrs-no-roles",
 					},
+					UID:  "17e352f7-dcd1-4bfa-bc12-a2f4e637477b",
+					Name: "test-mrs-no-roles",
 				},
 				&mdbmulti.MongoDBMultiCluster{
 					Spec: mdbmulti.MongoDBMultiSpec{
@@ -1286,10 +1232,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "71368077-ea95-4564-acd6-09ec573fdf61",
-						Name: "test-mrs-embedded-roles",
 					},
+					UID:  "71368077-ea95-4564-acd6-09ec573fdf61",
+					Name: "test-mrs-embedded-roles",
 				},
 				&mdbmulti.MongoDBMultiCluster{
 					Spec: mdbmulti.MongoDBMultiSpec{
@@ -1304,10 +1249,9 @@ func TestCollectDeploymentsSnapshot(t *testing.T) {
 								},
 							},
 						},
-					}, ObjectMeta: metav1.ObjectMeta{
-						UID:  "a8a28c8a-6226-44fc-a8cd-e66a6942ffbd",
-						Name: "test-mrs-ref-roles",
 					},
+					UID:  "a8a28c8a-6226-44fc-a8cd-e66a6942ffbd",
+					Name: "test-mrs-ref-roles",
 				},
 			},
 			expectedEventsWithProperties: []map[string]any{
@@ -1434,10 +1378,8 @@ func (m *MockClient) Get(ctx context.Context, key client.ObjectKey, obj client.O
 
 func communityItemWithMongodImage(uid, name, image string) mcov1.MongoDBCommunity {
 	item := mcov1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			UID:  types.UID(uid),
-			Name: name,
-		},
+		UID:  types.UID(uid),
+		Name: name,
 	}
 	if image != "" {
 		item.Spec.StatefulSetConfiguration = v1.StatefulSetConfiguration{
@@ -1556,9 +1498,9 @@ func TestAddSearchEvents(t *testing.T) {
 	operatorUUID := "test-operator-uuid"
 	now := time.Now()
 
-	mdbStatic := &mdbv1.MongoDB{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "mdb-static", Annotations: map[string]string{architectures.ArchitectureAnnotation: string(architectures.Static)}}}
-	mdbNonStatic := &mdbv1.MongoDB{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "mdb-nonstatic", Annotations: map[string]string{architectures.ArchitectureAnnotation: string(architectures.NonStatic)}}}
-	community := &mcov1.MongoDBCommunity{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "community-db"}}
+	mdbStatic := &mdbv1.MongoDB{Namespace: "default", Name: "mdb-static", Annotations: map[string]string{architectures.ArchitectureAnnotation: string(architectures.Static)}}
+	mdbNonStatic := &mdbv1.MongoDB{Namespace: "default", Name: "mdb-nonstatic", Annotations: map[string]string{architectures.ArchitectureAnnotation: string(architectures.NonStatic)}}
+	community := &mcov1.MongoDBCommunity{Namespace: "default", Name: "community-db"}
 
 	testCases := []struct {
 		name        string
@@ -1569,45 +1511,39 @@ func TestAddSearchEvents(t *testing.T) {
 		{
 			name: "External source",
 			searchItems: []searchv1.MongoDBSearch{
-				{ObjectMeta: metav1.ObjectMeta{UID: types.UID("search-external"), Name: "search-external", Namespace: "default"}, Spec: searchv1.MongoDBSearchSpec{Source: &searchv1.MongoDBSource{ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{}}}},
+				{UID: types.UID("search-external"), Name: "search-external", Namespace: "default", Spec: searchv1.MongoDBSearchSpec{Source: &searchv1.MongoDBSource{ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{}}}},
 			},
 			events: []SearchDeploymentUsageSnapshotProperties{{
-				DeploymentUsageSnapshotProperties: DeploymentUsageSnapshotProperties{
-					DeploymentUID:            "search-external",
-					OperatorID:               operatorUUID,
-					Architecture:             "external",
-					IsMultiCluster:           false,
-					Type:                     "Search",
-					IsRunningEnterpriseImage: false,
-				},
+				DeploymentUID:            "search-external",
+				OperatorID:               operatorUUID,
+				Architecture:             "external",
+				IsMultiCluster:           false,
+				Type:                     "Search",
+				IsRunningEnterpriseImage: false,
 			}},
 		},
 		{
 			name: "Enterprise static and non-static",
 			searchItems: []searchv1.MongoDBSearch{
-				{ObjectMeta: metav1.ObjectMeta{UID: types.UID("search-static"), Name: "search-static", Namespace: "default"}, Spec: searchv1.MongoDBSearchSpec{Source: &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "mdb-static"}}}},
-				{ObjectMeta: metav1.ObjectMeta{UID: types.UID("search-nonstatic"), Name: "search-nonstatic", Namespace: "default"}, Spec: searchv1.MongoDBSearchSpec{Source: &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "mdb-nonstatic"}}}},
+				{UID: types.UID("search-static"), Name: "search-static", Namespace: "default", Spec: searchv1.MongoDBSearchSpec{Source: &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "mdb-static"}}}},
+				{UID: types.UID("search-nonstatic"), Name: "search-nonstatic", Namespace: "default", Spec: searchv1.MongoDBSearchSpec{Source: &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "mdb-nonstatic"}}}},
 			},
 			events: []SearchDeploymentUsageSnapshotProperties{
 				{
-					DeploymentUsageSnapshotProperties: DeploymentUsageSnapshotProperties{
-						DeploymentUID:            "search-static",
-						OperatorID:               operatorUUID,
-						Architecture:             string(architectures.Static),
-						IsMultiCluster:           false,
-						Type:                     "Search",
-						IsRunningEnterpriseImage: true,
-					},
+					DeploymentUID:            "search-static",
+					OperatorID:               operatorUUID,
+					Architecture:             string(architectures.Static),
+					IsMultiCluster:           false,
+					Type:                     "Search",
+					IsRunningEnterpriseImage: true,
 				},
 				{
-					DeploymentUsageSnapshotProperties: DeploymentUsageSnapshotProperties{
-						DeploymentUID:            "search-nonstatic",
-						OperatorID:               operatorUUID,
-						Architecture:             string(architectures.NonStatic),
-						IsMultiCluster:           false,
-						Type:                     "Search",
-						IsRunningEnterpriseImage: true,
-					},
+					DeploymentUID:            "search-nonstatic",
+					OperatorID:               operatorUUID,
+					Architecture:             string(architectures.NonStatic),
+					IsMultiCluster:           false,
+					Type:                     "Search",
+					IsRunningEnterpriseImage: true,
 				},
 			},
 			sources: map[reflect.Type][]client.Object{
@@ -1617,17 +1553,15 @@ func TestAddSearchEvents(t *testing.T) {
 		{
 			name: "Community source",
 			searchItems: []searchv1.MongoDBSearch{
-				{ObjectMeta: metav1.ObjectMeta{UID: types.UID("search-community"), Name: "search-community", Namespace: "default"}, Spec: searchv1.MongoDBSearchSpec{Source: &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "community-db"}}}},
+				{UID: types.UID("search-community"), Name: "search-community", Namespace: "default", Spec: searchv1.MongoDBSearchSpec{Source: &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "community-db"}}}},
 			},
 			events: []SearchDeploymentUsageSnapshotProperties{{
-				DeploymentUsageSnapshotProperties: DeploymentUsageSnapshotProperties{
-					DeploymentUID:            "search-community",
-					OperatorID:               operatorUUID,
-					Architecture:             "static",
-					IsMultiCluster:           false,
-					Type:                     "Search",
-					IsRunningEnterpriseImage: false,
-				},
+				DeploymentUID:            "search-community",
+				OperatorID:               operatorUUID,
+				Architecture:             "static",
+				IsMultiCluster:           false,
+				Type:                     "Search",
+				IsRunningEnterpriseImage: false,
 			}},
 			sources: map[reflect.Type][]client.Object{
 				reflect.TypeFor[*mcov1.MongoDBCommunity](): {community},
@@ -1637,14 +1571,14 @@ func TestAddSearchEvents(t *testing.T) {
 			name: "Auto embedding",
 			searchItems: []searchv1.MongoDBSearch{
 				{
-					ObjectMeta: metav1.ObjectMeta{UID: types.UID("search-auto-embedding-enabled"), Name: "search-auto-embedding-enabled", Namespace: "default"},
+					UID: types.UID("search-auto-embedding-enabled"), Name: "search-auto-embedding-enabled", Namespace: "default",
 					Spec: searchv1.MongoDBSearchSpec{
 						Source:        &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "mdb-static"}},
 						AutoEmbedding: &searchv1.EmbeddingConfig{},
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{UID: types.UID("search-auto-embedding-disabled"), Name: "search-auto-embedding-disabled", Namespace: "default"},
+					UID: types.UID("search-auto-embedding-disabled"), Name: "search-auto-embedding-disabled", Namespace: "default",
 					Spec: searchv1.MongoDBSearchSpec{
 						Source: &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "mdb-nonstatic"}},
 					},
@@ -1652,26 +1586,22 @@ func TestAddSearchEvents(t *testing.T) {
 			},
 			events: []SearchDeploymentUsageSnapshotProperties{
 				{
-					DeploymentUsageSnapshotProperties: DeploymentUsageSnapshotProperties{
-						DeploymentUID:            "search-auto-embedding-enabled",
-						OperatorID:               operatorUUID,
-						Architecture:             string(architectures.Static),
-						IsMultiCluster:           false,
-						Type:                     "Search",
-						IsRunningEnterpriseImage: true,
-					},
-					IsAutoEmbeddingEnabled: true,
+					DeploymentUID:            "search-auto-embedding-enabled",
+					OperatorID:               operatorUUID,
+					Architecture:             string(architectures.Static),
+					IsMultiCluster:           false,
+					Type:                     "Search",
+					IsRunningEnterpriseImage: true,
+					IsAutoEmbeddingEnabled:   true,
 				},
 				{
-					DeploymentUsageSnapshotProperties: DeploymentUsageSnapshotProperties{
-						DeploymentUID:            "search-auto-embedding-disabled",
-						OperatorID:               operatorUUID,
-						Architecture:             string(architectures.NonStatic),
-						IsMultiCluster:           false,
-						Type:                     "Search",
-						IsRunningEnterpriseImage: true,
-					},
-					IsAutoEmbeddingEnabled: false,
+					DeploymentUID:            "search-auto-embedding-disabled",
+					OperatorID:               operatorUUID,
+					Architecture:             string(architectures.NonStatic),
+					IsMultiCluster:           false,
+					Type:                     "Search",
+					IsRunningEnterpriseImage: true,
+					IsAutoEmbeddingEnabled:   false,
 				},
 			},
 			sources: map[reflect.Type][]client.Object{
@@ -1681,7 +1611,7 @@ func TestAddSearchEvents(t *testing.T) {
 		{
 			name: "Missing underlying resource (skipped)",
 			searchItems: []searchv1.MongoDBSearch{
-				{ObjectMeta: metav1.ObjectMeta{UID: types.UID("search-missing"), Name: "search-missing", Namespace: "default"}, Spec: searchv1.MongoDBSearchSpec{Source: &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "does-not-exist"}}}},
+				{UID: types.UID("search-missing"), Name: "search-missing", Namespace: "default", Spec: searchv1.MongoDBSearchSpec{Source: &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "does-not-exist"}}}},
 			},
 			events: []SearchDeploymentUsageSnapshotProperties{},
 		},
@@ -1781,10 +1711,8 @@ func TestCollectOperatorSnapshot(t *testing.T) {
 			t.Parallel()
 
 			kubeSystemNamespace := &corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "kube-system",
-					UID:  types.UID("operator-cluster-uuid"),
-				},
+				Name: "kube-system",
+				UID:  types.UID("operator-cluster-uuid"),
 			}
 
 			k8sClient := mock.NewEmptyFakeClientBuilder().WithObjects(kubeSystemNamespace).Build()
@@ -1829,10 +1757,8 @@ func (m *mockConfigClient) GetAPIReader() client.Reader {
 	}
 
 	kubeSystemNamespace := &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "kube-system",
-			UID:  types.UID(uuid),
-		},
+		Name: "kube-system",
+		UID:  types.UID(uuid),
 	}
 
 	k8sClient := mock.NewEmptyFakeClientBuilder().WithObjects(kubeSystemNamespace).Build()
@@ -1853,8 +1779,8 @@ func TestCollectDeploymentsSnapshotMigration(t *testing.T) {
 		"no migration conditions": {
 			objects: []client.Object{
 				&mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{Name: "no-migration", UID: "no-migration-uid"},
-					Spec:       mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
+					Name: "no-migration", UID: "no-migration-uid",
+					Spec: mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
 				},
 			},
 			totalEvents:  1,
@@ -1869,7 +1795,7 @@ func TestCollectDeploymentsSnapshotMigration(t *testing.T) {
 		"active migration InProgress": {
 			objects: []client.Object{
 				&mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{Name: "active-migration", UID: "active-migration-uid"},
+					Name: "active-migration", UID: "active-migration-uid",
 					Spec: mdbv1.MongoDbSpec{
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ResourceType: mdbv1.ReplicaSet,
@@ -1906,7 +1832,7 @@ func TestCollectDeploymentsSnapshotMigration(t *testing.T) {
 		"active migration Extending": {
 			objects: []client.Object{
 				&mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{Name: "extending", UID: "extending-uid"},
+					Name: "extending", UID: "extending-uid",
 					Spec: mdbv1.MongoDbSpec{
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ResourceType: mdbv1.ReplicaSet,
@@ -1938,8 +1864,8 @@ func TestCollectDeploymentsSnapshotMigration(t *testing.T) {
 		"completed migration": {
 			objects: []client.Object{
 				&mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{Name: "completed", UID: "completed-uid"},
-					Spec:       mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
+					Name: "completed", UID: "completed-uid",
+					Spec: mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
 					Status: mdbv1.MongoDbStatus{
 						Conditions: []metav1.Condition{
 							{
@@ -1968,7 +1894,7 @@ func TestCollectDeploymentsSnapshotMigration(t *testing.T) {
 		"dry run Validating carries a start": {
 			objects: []client.Object{
 				&mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{Name: "validating", UID: "validating-uid"},
+					Name: "validating", UID: "validating-uid",
 					Spec: mdbv1.MongoDbSpec{
 						DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet},
 						ExternalMembers: []mdbv1.ExternalMember{
@@ -1999,8 +1925,8 @@ func TestCollectDeploymentsSnapshotMigration(t *testing.T) {
 		"False with a non-Complete reason emits nothing": {
 			objects: []client.Object{
 				&mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{Name: "other-false", UID: "other-false-uid"},
-					Spec:       mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
+					Name: "other-false", UID: "other-false-uid",
+					Spec: mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
 					Status: mdbv1.MongoDbStatus{
 						Conditions: []metav1.Condition{
 							{
@@ -2025,8 +1951,8 @@ func TestCollectDeploymentsSnapshotMigration(t *testing.T) {
 		"mixed resources: one migrating, one not": {
 			objects: []client.Object{
 				&mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{Name: "migrating", UID: "migrating-uid"},
-					Spec:       mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
+					Name: "migrating", UID: "migrating-uid",
+					Spec: mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
 					Status: mdbv1.MongoDbStatus{
 						Conditions: []metav1.Condition{
 							{
@@ -2039,8 +1965,8 @@ func TestCollectDeploymentsSnapshotMigration(t *testing.T) {
 					},
 				},
 				&mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{Name: "not-migrating", UID: "not-migrating-uid"},
-					Spec:       mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
+					Name: "not-migrating", UID: "not-migrating-uid",
+					Spec: mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
 				},
 			},
 			totalEvents:  2,
@@ -2148,7 +2074,7 @@ func TestCollectDeploymentsSnapshotManagedCertificate(t *testing.T) {
 		"managedCertificate on MongoDBMultiCluster": {
 			objects: []client.Object{
 				&mdbmulti.MongoDBMultiCluster{
-					ObjectMeta: metav1.ObjectMeta{Name: "multi-managed-cert", UID: "multi-managed-cert-uid"},
+					Name: "multi-managed-cert", UID: "multi-managed-cert-uid",
 					Spec: mdbmulti.MongoDBMultiSpec{
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ResourceType: mdbv1.ReplicaSet,
@@ -2243,7 +2169,7 @@ func TestCollectDeploymentsSnapshotManagedCertificate(t *testing.T) {
 		"durations on MongoDBMultiCluster": {
 			objects: []client.Object{
 				&mdbmulti.MongoDBMultiCluster{
-					ObjectMeta: metav1.ObjectMeta{Name: "multi-durations", UID: "multi-durations-uid"},
+					Name: "multi-durations", UID: "multi-durations-uid",
 					Spec: mdbmulti.MongoDBMultiSpec{
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ResourceType: mdbv1.ReplicaSet,
@@ -2287,8 +2213,8 @@ func TestCollectDeploymentsSnapshotOmManagedCertificate(t *testing.T) {
 
 	omResource := func(name string, spec omv1.MongoDBOpsManagerSpec) *omv1.MongoDBOpsManager {
 		return &omv1.MongoDBOpsManager{
-			ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name + "-uid")},
-			Spec:       spec,
+			Name: name, UID: types.UID(name + "-uid"),
+			Spec: spec,
 		}
 	}
 
@@ -2337,7 +2263,7 @@ func TestCollectDeploymentsSnapshotOmManagedCertificate(t *testing.T) {
 				omResource("om-user-issuer", omv1.MongoDBOpsManagerSpec{
 					AppDB: &omv1.AppDBSpec{},
 					Security: &omv1.MongoDBOpsManagerSecurity{ManagedCertificate: &omv1.ManagedCertificate{
-						CertificateConfig: mdbv1.CertificateConfig{IssuerRef: issuer},
+						IssuerRef: issuer,
 					}},
 				}),
 			},
@@ -2370,7 +2296,7 @@ func TestCollectDeploymentsSnapshotOmManagedCertificate(t *testing.T) {
 					Backup: &omv1.MongoDBOpsManagerBackup{
 						Enabled: true,
 						ManagedCertificate: &omv1.ManagedCertificate{
-							CertificateConfig: mdbv1.CertificateConfig{IssuerRef: issuer},
+							IssuerRef: issuer,
 						},
 					},
 				}),
@@ -2415,8 +2341,8 @@ func TestCollectDeploymentsSnapshotOmManagedCertificate(t *testing.T) {
 		"external appdb is not reported on the OpsManager event": {
 			objects: []client.Object{
 				&mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{Name: "om-external-db", Namespace: "test-ns", UID: "external-db-uid"},
-					Spec:       mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
+					Name: "om-external-db", Namespace: "test-ns", UID: "external-db-uid",
+					Spec: mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
 				},
 				omResource("om-external", omv1.MongoDBOpsManagerSpec{
 					AppDB: &omv1.AppDBSpec{
@@ -2436,10 +2362,8 @@ func TestCollectDeploymentsSnapshotOmManagedCertificate(t *testing.T) {
 				omResource("om-durations", omv1.MongoDBOpsManagerSpec{
 					AppDB: &omv1.AppDBSpec{},
 					Security: &omv1.MongoDBOpsManagerSecurity{ManagedCertificate: &omv1.ManagedCertificate{
-						CertificateConfig: mdbv1.CertificateConfig{
-							Duration:    &metav1.Duration{Duration: 2160 * time.Hour},
-							RenewBefore: &metav1.Duration{Duration: 720 * time.Hour},
-						},
+						Duration:    &metav1.Duration{Duration: 2160 * time.Hour},
+						RenewBefore: &metav1.Duration{Duration: 720 * time.Hour},
 					}},
 				}),
 			},
@@ -2459,10 +2383,8 @@ func TestCollectDeploymentsSnapshotOmManagedCertificate(t *testing.T) {
 					Backup: &omv1.MongoDBOpsManagerBackup{
 						Enabled: false,
 						ManagedCertificate: &omv1.ManagedCertificate{
-							CertificateConfig: mdbv1.CertificateConfig{
-								Duration:    &metav1.Duration{Duration: 2160 * time.Hour},
-								RenewBefore: &metav1.Duration{Duration: 720 * time.Hour},
-							},
+							Duration:    &metav1.Duration{Duration: 2160 * time.Hour},
+							RenewBefore: &metav1.Duration{Duration: 720 * time.Hour},
 						},
 					},
 				}),
@@ -2504,8 +2426,8 @@ func TestCollectDeploymentsSnapshotOmManagedCertificate(t *testing.T) {
 		"external appdb durations are not reported": {
 			objects: []client.Object{
 				&mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{Name: "om-external-db-2", Namespace: "test-ns", UID: "external-db-2-uid"},
-					Spec:       mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
+					Name: "om-external-db-2", Namespace: "test-ns", UID: "external-db-2-uid",
+					Spec: mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet}},
 				},
 				omResource("om-external-2", omv1.MongoDBOpsManagerSpec{
 					AppDB: &omv1.AppDBSpec{
@@ -2549,7 +2471,7 @@ func mdbWithManagedCertificate(name string, managedCertificate *mdbv1.ManagedCer
 	}
 
 	return &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name + "-uid")},
+		Name: name, UID: types.UID(name + "-uid"),
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{
 				ResourceType: mdbv1.ReplicaSet,

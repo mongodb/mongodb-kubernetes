@@ -56,12 +56,8 @@ type VolumeMountData struct {
 func CreateVolumeFromConfigMap(name, sourceName string, options ...func(v *corev1.Volume)) corev1.Volume {
 	volume := &corev1.Volume{
 		Name: name,
-		VolumeSource: corev1.VolumeSource{
-			ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{
-					Name: sourceName,
-				},
-			},
+		ConfigMap: &corev1.ConfigMapVolumeSource{
+			Name: sourceName,
 		},
 	}
 
@@ -75,11 +71,9 @@ func CreateVolumeFromSecret(name, sourceName string, options ...func(v *corev1.V
 	permission := int32(416)
 	volumeMount := &corev1.Volume{
 		Name: name,
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName:  sourceName,
-				DefaultMode: &permission,
-			},
+		Secret: &corev1.SecretVolumeSource{
+			SecretName:  sourceName,
+			DefaultMode: &permission,
 		},
 	}
 	for _, option := range options {
@@ -91,10 +85,8 @@ func CreateVolumeFromSecret(name, sourceName string, options ...func(v *corev1.V
 func CreateVolumeFromEmptyDir(name string) corev1.Volume {
 	return corev1.Volume{
 		Name: name,
-		VolumeSource: corev1.VolumeSource{
-			// No options EmptyDir means default storage medium and size.
-			EmptyDir: &corev1.EmptyDirVolumeSource{},
-		},
+		// No options EmptyDir means default storage medium and size.
+		EmptyDir: &corev1.EmptyDirVolumeSource{},
 	}
 }
 

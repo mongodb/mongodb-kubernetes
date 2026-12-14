@@ -934,20 +934,16 @@ func TestAgentCertHashAndPath(t *testing.T) {
 	ctx := context.Background()
 	kubeClient, _ := mock.NewDefaultFakeClient(
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "tls-secret",
-				Namespace: mock.TestNamespace,
-			},
+			Name:      "tls-secret",
+			Namespace: mock.TestNamespace,
 			StringData: map[string]string{
 				corev1.TLSCertKey: "fake-contents",
 			},
 			Type: corev1.SecretTypeTLS,
 		},
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "opaque-secret",
-				Namespace: mock.TestNamespace,
-			},
+			Name:      "opaque-secret",
+			Namespace: mock.TestNamespace,
 			StringData: map[string]string{
 				corev1.TLSCertKey: "fake-contents",
 			},
@@ -1029,11 +1025,9 @@ func requestFromObject(object metav1.Object) reconcile.Request {
 
 func testConnectionSpec() mdbv1.ConnectionSpec {
 	return mdbv1.ConnectionSpec{
-		SharedConnectionSpec: mdbv1.SharedConnectionSpec{
-			OpsManagerConfig: &mdbv1.PrivateCloudConfig{
-				ConfigMapRef: mdbv1.ConfigMapRef{
-					Name: mock.TestProjectConfigMapName,
-				},
+		OpsManagerConfig: &mdbv1.PrivateCloudConfig{
+			ConfigMapRef: mdbv1.ConfigMapRef{
+				Name: mock.TestProjectConfigMapName,
 			},
 		},
 		Credentials: mock.TestCredentialsSecretName,
@@ -1295,7 +1289,7 @@ func buildRsByProcessesHelper(rsName string, processes []om.Process) om.ReplicaS
 func createRSProcessesHelper(rsName string, count int) []om.Process {
 	ps := make([]om.Process, count)
 	for i := range count {
-		spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.0"}}
+		spec := &mdbv1.MongoDbSpec{Version: "6.0.0"}
 		ps[i] = om.NewMongodProcess(
 			fmt.Sprintf("%s-%d", rsName, i),
 			fmt.Sprintf("%s-%d.some.host", rsName, i),
@@ -1571,7 +1565,7 @@ func TestValidateACForMigration_NonVotingK8sMembersViaConfig_NotCounted(t *testi
 // ResourceType}, so we leave everything else at zero values.
 func mongoDBForMigrationTest(name, namespace string, members int, externalMembers []mdbv1.ExternalMember) *mdbv1.MongoDB {
 	return &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec:    mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet},
 			Members:         members,
@@ -1631,7 +1625,7 @@ func newMigrationACConnWithK8sVotes(t *testing.T, mdb *mdbv1.MongoDB, externalMe
 func createK8sProcessesForMigrationTest(rsName, namespace string, count int) []om.Process {
 	ps := make([]om.Process, count)
 	for i := range count {
-		spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.0"}}
+		spec := &mdbv1.MongoDbSpec{Version: "6.0.0"}
 		processName := process.PodNameToProcessName(dns.GetPodName(rsName, i), namespace)
 		ps[i] = om.NewMongodProcess(
 			processName,
@@ -1702,7 +1696,7 @@ func TestCheckExternalMembersDrift_ShardedMongosProcess(t *testing.T) {
 		"myCluster-mongos-0", "myCluster-mongos-0.some.host",
 		"fake-image", false,
 		&mdbv1.AdditionalMongodConfig{},
-		&mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.0"}},
+		&mdbv1.MongoDbSpec{Version: "6.0.0"},
 		"", nil, "", architectures.NonStatic,
 	)
 	_, err := d.MergeShardedCluster(om.DeploymentShardedClusterMergeOptions{
@@ -1784,7 +1778,7 @@ func TestValidateACForMigration_ShardedCluster_TLSModeSet(t *testing.T) {
 		"myCluster-mongos-0", "myCluster-mongos-0.some.host",
 		"fake-image", false,
 		&mdbv1.AdditionalMongodConfig{},
-		&mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.0"}},
+		&mdbv1.MongoDbSpec{Version: "6.0.0"},
 		"", nil, "", architectures.NonStatic,
 	)
 	_, err := d.MergeShardedCluster(om.DeploymentShardedClusterMergeOptions{
@@ -1802,7 +1796,7 @@ func TestValidateACForMigration_ShardedCluster_TLSModeSet(t *testing.T) {
 
 	conn := om.NewMockedOmConnection(d)
 	mdb := &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: "myCluster"},
+		Name: "myCluster",
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ShardedCluster},
 			ExternalMembers: []mdbv1.ExternalMember{
@@ -1883,7 +1877,7 @@ func TestValidateVotingLimitSharded_MongosNotCounted(t *testing.T) {
 // config server mongods.
 func newShardedMDBForVotingTest(name string, configServerCount, mongodsPerShard int) *mdbv1.MongoDB {
 	return &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Name: name,
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ShardedCluster},
 			MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{
@@ -2108,7 +2102,7 @@ func TestValidateRSACIdentity(t *testing.T) {
 	d.MergeReplicaSet(rs, nil, nil, nil, zap.S())
 
 	mdb := &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-rs"},
+		Name: "my-rs",
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec:           mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet},
 			ReplicaSetNameOverride: "vm-rs",

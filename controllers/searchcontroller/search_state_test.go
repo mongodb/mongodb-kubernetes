@@ -15,7 +15,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
@@ -88,13 +87,11 @@ func TestRoutingSwitch_StateCMWrites(t *testing.T) {
 		raw, err := json.Marshal(SearchDeploymentState{RoutingReadyMongotGroups: []string{"legacy-shard"}})
 		require.NoError(t, err)
 		legacyCM := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            SearchStateCMName(search),
-				Namespace:       search.Namespace,
-				Labels:          search.GetOwnerLabels(),
-				OwnerReferences: kube.BaseOwnerReference(search),
-			},
-			Data: map[string]string{searchStateKey: string(raw)},
+			Name:            SearchStateCMName(search),
+			Namespace:       search.Namespace,
+			Labels:          search.GetOwnerLabels(),
+			OwnerReferences: kube.BaseOwnerReference(search),
+			Data:            map[string]string{searchStateKey: string(raw)},
 		}
 		c := mock.NewEmptyFakeClientBuilder().WithObjects(legacyCM).Build()
 		helper := newHelper(c)

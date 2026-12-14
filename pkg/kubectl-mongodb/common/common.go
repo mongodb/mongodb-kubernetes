@@ -255,10 +255,8 @@ func cleanupClusterResources(ctx context.Context, clientset KubeClient, clusterN
 // ensureNamespace creates the namespace with the given clientset.
 func ensureNamespace(ctx context.Context, clientSet KubeClient, nsName string) error {
 	ns := corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   nsName,
-			Labels: multiClusterLabels(),
-		},
+		Name:   nsName,
+		Labels: multiClusterLabels(),
 	}
 	_, err := clientSet.CoreV1().Namespaces().Create(ctx, &ns, metav1.CreateOptions{})
 	if !errors.IsAlreadyExists(err) && err != nil {
@@ -404,11 +402,9 @@ func replacedCustomCAWarnings(existingCAs map[string][]byte, serviceAccountToken
 // service account tokens in the member clusters.
 func createKubeConfigSecret(ctx context.Context, centralClusterClient kubernetes.Interface, kubeConfigBytes []byte, flags Flags) error {
 	kubeConfigSecret := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      KubeConfigSecretName,
-			Namespace: flags.CentralClusterNamespace,
-			Labels:    multiClusterLabels(),
-		},
+		Name:      KubeConfigSecretName,
+		Namespace: flags.CentralClusterNamespace,
+		Labels:    multiClusterLabels(),
 		Data: map[string][]byte{
 			KubeConfigSecretKey: kubeConfigBytes,
 		},
@@ -516,12 +512,10 @@ func buildCentralEntityRole(namespace string, managedCertificates bool) rbacv1.R
 	rules := append(getCentralRules(), getMemberRules()...)
 	rules = append(rules, getManagedCertificateRules(managedCertificates)...)
 	return rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultOperatorName + "-multi-role",
-			Namespace: namespace,
-			Labels:    multiClusterLabels(),
-		},
-		Rules: rules,
+		Name:      DefaultOperatorName + "-multi-role",
+		Namespace: namespace,
+		Labels:    multiClusterLabels(),
+		Rules:     rules,
 	}
 }
 
@@ -535,11 +529,9 @@ func buildCentralEntityClusterRole(managedCertificates bool) rbacv1.ClusterRole 
 	})
 
 	return rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   DefaultOperatorName + "-multi-cluster-role",
-			Labels: multiClusterLabels(),
-		},
-		Rules: rules,
+		Name:   DefaultOperatorName + "-multi-cluster-role",
+		Labels: multiClusterLabels(),
+		Rules:  rules,
 	}
 }
 
@@ -594,12 +586,10 @@ func getManagedCertificateRules(managedCertificates bool) []rbacv1.PolicyRule {
 
 func buildMemberEntityRole(namespace string) rbacv1.Role {
 	return rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultOperatorName + "-multi-role",
-			Namespace: namespace,
-			Labels:    multiClusterLabels(),
-		},
-		Rules: getMemberRules(),
+		Name:      DefaultOperatorName + "-multi-role",
+		Namespace: namespace,
+		Labels:    multiClusterLabels(),
+		Rules:     getMemberRules(),
 	}
 }
 
@@ -627,11 +617,9 @@ func buildMemberEntityClusterRole() rbacv1.ClusterRole {
 	})
 
 	return rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   DefaultOperatorName + "-multi-cluster-role",
-			Labels: multiClusterLabels(),
-		},
-		Rules: rules,
+		Name:   DefaultOperatorName + "-multi-cluster-role",
+		Labels: multiClusterLabels(),
+		Rules:  rules,
 	}
 }
 
@@ -654,20 +642,16 @@ func buildClusterRoleTelemetry() rbacv1.ClusterRole {
 	})
 
 	return rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   DefaultOperatorName + "-multi-cluster-role-telemetry",
-			Labels: multiClusterLabels(),
-		},
-		Rules: rules,
+		Name:   DefaultOperatorName + "-multi-cluster-role-telemetry",
+		Labels: multiClusterLabels(),
+		Rules:  rules,
 	}
 }
 
 func buildClusterRoleMongoDBRole(namespace string) rbacv1.ClusterRole {
 	return rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   fmt.Sprintf("%s-%s-multi-cluster-mongodb-role", DefaultOperatorName, namespace),
-			Labels: multiClusterLabels(),
-		},
+		Name:   fmt.Sprintf("%s-%s-multi-cluster-mongodb-role", DefaultOperatorName, namespace),
+		Labels: multiClusterLabels(),
 		Rules: []rbacv1.PolicyRule{
 			{
 				Verbs:     []string{"get", "list", "watch"},
@@ -681,11 +665,9 @@ func buildClusterRoleMongoDBRole(namespace string) rbacv1.ClusterRole {
 // buildRoleBinding creates the RoleBinding which binds the Role to the given ServiceAccount.
 func buildRoleBinding(role rbacv1.Role, serviceAccount string, serviceAccountNamespace string) rbacv1.RoleBinding {
 	return rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultOperatorName + "-multi-role-binding",
-			Labels:    multiClusterLabels(),
-			Namespace: role.Namespace,
-		},
+		Name:      DefaultOperatorName + "-multi-role-binding",
+		Labels:    multiClusterLabels(),
+		Namespace: role.Namespace,
 		Subjects: []rbacv1.Subject{
 			{
 				Kind:      "ServiceAccount",
@@ -704,10 +686,8 @@ func buildRoleBinding(role rbacv1.Role, serviceAccount string, serviceAccountNam
 // buildClusterRoleBinding creates the ClusterRoleBinding which binds the ClusterRole to the given ServiceAccount.
 func buildClusterRoleBinding(clusterRole rbacv1.ClusterRole, serviceAccountName, serviceAccountNamespace, clusterRoleBindingName string) rbacv1.ClusterRoleBinding {
 	return rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   clusterRoleBindingName,
-			Labels: multiClusterLabels(),
-		},
+		Name:   clusterRoleBindingName,
+		Labels: multiClusterLabels(),
 		Subjects: []rbacv1.Subject{
 			{
 				Kind:      "ServiceAccount",
@@ -884,12 +864,10 @@ func createOperatorServiceAccountsAndRoles(ctx context.Context, clientMap map[st
 
 func createServiceAccountTokenSecret(ctx context.Context, c kubernetes.Interface, namespace string, serviceAccountName string) error {
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-token-secret", serviceAccountName),
-			Namespace: namespace,
-			Annotations: map[string]string{
-				"kubernetes.io/service-account.name": serviceAccountName,
-			},
+		Name:      fmt.Sprintf("%s-token-secret", serviceAccountName),
+		Namespace: namespace,
+		Annotations: map[string]string{
+			"kubernetes.io/service-account.name": serviceAccountName,
 		},
 		Type: corev1.SecretTypeServiceAccountToken,
 	}
@@ -1030,12 +1008,10 @@ func copySecret(ctx context.Context, src, dst KubeClient, namespace, name string
 		return xerrors.Errorf("failed retrieving secret: %s from source cluster: %w", name, err)
 	}
 	_, err = dst.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-			Labels:    secret.Labels,
-		},
-		Data: secret.Data,
+		Name:      name,
+		Namespace: namespace,
+		Labels:    secret.Labels,
+		Data:      secret.Data,
 	}, metav1.CreateOptions{})
 	if !errors.IsAlreadyExists(err) && err != nil {
 		return err
@@ -1045,11 +1021,9 @@ func copySecret(ctx context.Context, src, dst KubeClient, namespace, name string
 
 func createServiceAccount(ctx context.Context, c KubeClient, serviceAccountName, namespace string, imagePullSecrets string) (corev1.ServiceAccount, error) {
 	sa := corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      serviceAccountName,
-			Namespace: namespace,
-			Labels:    multiClusterLabels(),
-		},
+		Name:      serviceAccountName,
+		Namespace: namespace,
+		Labels:    multiClusterLabels(),
 	}
 
 	if imagePullSecrets != "" {
@@ -1095,19 +1069,15 @@ func metricsForwarderRoleRules() []rbacv1.PolicyRule {
 
 func createDatabaseRole(ctx context.Context, c KubeClient, roleName, serviceAccountName, namespace string, rules []rbacv1.PolicyRule) error {
 	role := rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      roleName,
-			Namespace: namespace,
-			Labels:    multiClusterLabels(),
-		},
-		Rules: rules,
+		Name:      roleName,
+		Namespace: namespace,
+		Labels:    multiClusterLabels(),
+		Rules:     rules,
 	}
 	roleBinding := rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      roleName,
-			Namespace: namespace,
-			Labels:    multiClusterLabels(),
-		},
+		Name:      roleName,
+		Namespace: namespace,
+		Labels:    multiClusterLabels(),
 		RoleRef: rbacv1.RoleRef{
 			Kind: "Role",
 			Name: roleName,
@@ -1209,40 +1179,32 @@ func copyDatabaseRoles(ctx context.Context, src, dst KubeClient, namespace strin
 		}
 	}
 	_, err = dst.CoreV1().ServiceAccounts(namespace).Create(ctx, &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   appdbSA.Name,
-			Labels: appdbSA.Labels,
-		},
+		Name:             appdbSA.Name,
+		Labels:           appdbSA.Labels,
 		ImagePullSecrets: appdbSA.DeepCopy().ImagePullSecrets,
 	}, metav1.CreateOptions{})
 	if !errors.IsAlreadyExists(err) && err != nil {
 		return xerrors.Errorf("error creating service account: %w", err)
 	}
 	_, err = dst.CoreV1().ServiceAccounts(namespace).Create(ctx, &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   dbpodsSA.Name,
-			Labels: dbpodsSA.Labels,
-		},
+		Name:             dbpodsSA.Name,
+		Labels:           dbpodsSA.Labels,
 		ImagePullSecrets: dbpodsSA.DeepCopy().ImagePullSecrets,
 	}, metav1.CreateOptions{})
 	if !errors.IsAlreadyExists(err) && err != nil {
 		return xerrors.Errorf("error creating service account: %w", err)
 	}
 	_, err = dst.CoreV1().ServiceAccounts(namespace).Create(ctx, &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   opsManagerSA.Name,
-			Labels: opsManagerSA.Labels,
-		},
+		Name:             opsManagerSA.Name,
+		Labels:           opsManagerSA.Labels,
 		ImagePullSecrets: opsManagerSA.DeepCopy().ImagePullSecrets,
 	}, metav1.CreateOptions{})
 	if !errors.IsAlreadyExists(err) && err != nil {
 		return xerrors.Errorf("error creating service account: %w", err)
 	}
 	_, err = dst.CoreV1().ServiceAccounts(namespace).Create(ctx, &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   metricsForwarderSA.Name,
-			Labels: metricsForwarderSA.Labels,
-		},
+		Name:             metricsForwarderSA.Name,
+		Labels:           metricsForwarderSA.Labels,
 		ImagePullSecrets: metricsForwarderSA.DeepCopy().ImagePullSecrets,
 	}, metav1.CreateOptions{})
 	if !errors.IsAlreadyExists(err) && err != nil {
@@ -1250,20 +1212,16 @@ func copyDatabaseRoles(ctx context.Context, src, dst KubeClient, namespace strin
 	}
 
 	_, err = dst.RbacV1().Roles(namespace).Create(ctx, &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   appdbR.Name,
-			Labels: appdbR.Labels,
-		},
-		Rules: appdbR.DeepCopy().Rules,
+		Name:   appdbR.Name,
+		Labels: appdbR.Labels,
+		Rules:  appdbR.DeepCopy().Rules,
 	}, metav1.CreateOptions{})
 	if !errors.IsAlreadyExists(err) && err != nil {
 		return xerrors.Errorf("error creating role: %w", err)
 	}
 	_, err = dst.RbacV1().RoleBindings(namespace).Create(ctx, &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   appdbRB.Name,
-			Labels: appdbRB.Labels,
-		},
+		Name:     appdbRB.Name,
+		Labels:   appdbRB.Labels,
 		Subjects: appdbRB.DeepCopy().Subjects,
 		RoleRef:  appdbRB.DeepCopy().RoleRef,
 	}, metav1.CreateOptions{})
@@ -1272,20 +1230,16 @@ func copyDatabaseRoles(ctx context.Context, src, dst KubeClient, namespace strin
 	}
 
 	_, err = dst.RbacV1().Roles(namespace).Create(ctx, &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   metricsForwarderR.Name,
-			Labels: metricsForwarderR.Labels,
-		},
-		Rules: metricsForwarderR.DeepCopy().Rules,
+		Name:   metricsForwarderR.Name,
+		Labels: metricsForwarderR.Labels,
+		Rules:  metricsForwarderR.DeepCopy().Rules,
 	}, metav1.CreateOptions{})
 	if !errors.IsAlreadyExists(err) && err != nil {
 		return xerrors.Errorf("error creating role: %w", err)
 	}
 	_, err = dst.RbacV1().RoleBindings(namespace).Create(ctx, &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   metricsForwarderRB.Name,
-			Labels: metricsForwarderRB.Labels,
-		},
+		Name:     metricsForwarderRB.Name,
+		Labels:   metricsForwarderRB.Labels,
 		Subjects: metricsForwarderRB.DeepCopy().Subjects,
 		RoleRef:  metricsForwarderRB.DeepCopy().RoleRef,
 	}, metav1.CreateOptions{})
@@ -1327,12 +1281,10 @@ func setupDatabaseRoles(ctx context.Context, clientSet map[string]KubeClient, f 
 func ReplaceClusterMembersConfigMap(ctx context.Context, centralClusterClient KubeClient, flags Flags) error {
 	configMapName := flags.OperatorName + "-member-list"
 	members := corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      configMapName,
-			Namespace: flags.CentralClusterNamespace,
-			Labels:    multiClusterLabels(),
-		},
-		Data: map[string]string{},
+		Name:      configMapName,
+		Namespace: flags.CentralClusterNamespace,
+		Labels:    multiClusterLabels(),
+		Data:      map[string]string{},
 	}
 
 	addToSet(flags.MemberClusters, &members)

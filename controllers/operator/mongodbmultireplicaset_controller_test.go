@@ -120,14 +120,14 @@ func TestMultiReplicaSetManagedCABundleOrderingAndRolloutGate(t *testing.T) {
 	reconciler, central, members, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 
 	require.NoError(t, central.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: certs.ManagedServerCABundleConfigMapName(mrs.Name), Namespace: mrs.Namespace},
-		Data:       map[string]string{util.LatestHashSecretKey: "new-server"},
+		Name: certs.ManagedServerCABundleConfigMapName(mrs.Name), Namespace: mrs.Namespace,
+		Data: map[string]string{util.LatestHashSecretKey: "new-server"},
 	}))
 
 	replicas := int32(1)
 	for _, clusterName := range clusters {
 		sts := &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: mrs.MultiStatefulsetName(mrs.ClusterNum(clusterName)), Namespace: mrs.Namespace},
+			Name: mrs.MultiStatefulsetName(mrs.ClusterNum(clusterName)), Namespace: mrs.Namespace,
 			Spec: appsv1.StatefulSetSpec{
 				Replicas:       &replicas,
 				UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType},
@@ -137,11 +137,11 @@ func TestMultiReplicaSetManagedCABundleOrderingAndRolloutGate(t *testing.T) {
 			},
 		}
 		require.NoError(t, members[clusterName].Create(ctx, sts))
-		require.NoError(t, members[clusterName].Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		require.NoError(t, members[clusterName].Create(ctx, &corev1.Pod{
 			Name:        fmt.Sprintf("%s-0", sts.Name),
 			Namespace:   mrs.Namespace,
-			Annotations: map[string]string{operatorConstruct.ManagedServerCABundleHashAnnotation: "old-server"},
-		}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}))
+			Annotations: map[string]string{operatorConstruct.ManagedServerCABundleHashAnnotation: "old-server"}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		}))
 	}
 
 	changed, err := reconciler.managedCABundleHashChangedInMemberClusters(ctx, mrs, "new-server", "")
@@ -181,15 +181,15 @@ func TestMultiReplicaSetManagedCABundleAdoptionKeepsAutomationConfigAfterStatefu
 	for _, clusterName := range clusters {
 		stsName := mrs.MultiStatefulsetName(mrs.ClusterNum(clusterName))
 		sts := &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: stsName, Namespace: mrs.Namespace},
+			Name: stsName, Namespace: mrs.Namespace,
 			Spec: appsv1.StatefulSetSpec{
 				Replicas: &replicas,
 				Template: corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{
 						Containers: []corev1.Container{{Name: util.DatabaseContainerName}},
 						Volumes: []corev1.Volume{{
-							Name:         util.SecretVolumeName,
-							VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: stsName + "-cert-pem"}},
+							Name:   util.SecretVolumeName,
+							Secret: &corev1.SecretVolumeSource{SecretName: stsName + "-cert-pem"},
 						}},
 					},
 				},
@@ -549,9 +549,7 @@ func TestReconcilePVCResizeMultiCluster(t *testing.T) {
 				Spec: appsv1.StatefulSetSpec{
 					VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "data",
-							},
+							Name: "data",
 							Spec: corev1.PersistentVolumeClaimSpec{
 								StorageClassName: new("test"),
 								Resources: corev1.VolumeResourceRequirements{
@@ -739,7 +737,7 @@ func TestSyncAgentAPIKeySecret(t *testing.T) {
 	central, _ := mock.NewDefaultFakeClient()
 	member, _ := mock.NewDefaultFakeClient()
 	target := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "agent-key-sync-test", Namespace: mock.TestNamespace},
+		Name: "agent-key-sync-test", Namespace: mock.TestNamespace,
 	}
 	centralSecret := target.DeepCopy()
 	centralSecret.Data = map[string][]byte{util.OmAgentApiKey: []byte("central-key")}
@@ -1289,10 +1287,10 @@ func TestMultiReplicaSetRemovedClusterIsDeletedWithoutItsKeySecret(t *testing.T)
 	ctx := context.Background()
 	customerKeyVolume := corev1.Volume{
 		Name: operatorConstruct.AgentAPIKeyVolumeName,
-		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		Secret: &corev1.SecretVolumeSource{
 			SecretName: "customer-credential",
 			Items:      []corev1.KeyToPath{{Key: "custom-key", Path: util.OmAgentApiKey}},
-		}},
+		},
 	}
 	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
 	for i := range mrs.Spec.ClusterSpecList {
@@ -1304,7 +1302,7 @@ func TestMultiReplicaSetRemovedClusterIsDeletedWithoutItsKeySecret(t *testing.T)
 	}}
 	reconciler, kubeClient, memberClusterMap, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
 	removedClient := memberClusterMap[clusters[removed]]
-	customerSecret := corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "customer-credential", Namespace: mrs.Namespace}, Data: map[string][]byte{"custom-key": []byte("customer-key")}}
+	customerSecret := corev1.Secret{Name: "customer-credential", Namespace: mrs.Namespace, Data: map[string][]byte{"custom-key": []byte("customer-key")}}
 	require.NoError(t, removedClient.Create(ctx, &customerSecret))
 	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, kubeClient, false)
 
@@ -2503,12 +2501,12 @@ func TestMDBMultiValidateAppDBForwardMigration(t *testing.T) {
 			volumes := []corev1.Volume{}
 			if tt.certSecret {
 				volumes = append(volumes,
-					corev1.Volume{Name: util.SecretVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: certSecretName}}},
-					corev1.Volume{Name: tls.ConfigMapVolumeCAName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: appDBCAConfigMap}}}},
+					corev1.Volume{Name: util.SecretVolumeName, Secret: &corev1.SecretVolumeSource{SecretName: certSecretName}},
+					corev1.Volume{Name: tls.ConfigMapVolumeCAName, ConfigMap: &corev1.ConfigMapVolumeSource{Name: appDBCAConfigMap}},
 				)
 				require.NoError(t, reconciler.memberClusterSecretClientsMap[clusterName].CreateSecret(ctx, corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: certSecretName, Namespace: mrs.Namespace},
-					Data:       map[string][]byte{"tls.crt": []byte("cert")},
+					Name: certSecretName, Namespace: mrs.Namespace,
+					Data: map[string][]byte{"tls.crt": []byte("cert")},
 				}))
 			}
 
@@ -2703,8 +2701,8 @@ func TestEnsureAppDBRoleUser_Multi(t *testing.T) {
 			role: mdb.RoleAppDB,
 			setup: func(t *testing.T, mrs *mdbmulti.MongoDBMultiCluster, reconciler *ReconcileMongoDbMultiReplicaSet) {
 				require.NoError(t, reconciler.CreateSecret(ctx, corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: secretName(mrs), Namespace: mrs.Namespace},
-					Data:       map[string][]byte{util.OpsManagerPasswordKey: []byte("pre-existing-password")},
+					Name: secretName(mrs), Namespace: mrs.Namespace,
+					Data: map[string][]byte{util.OpsManagerPasswordKey: []byte("pre-existing-password")},
 				}))
 			},
 			expectedSecret:   true,

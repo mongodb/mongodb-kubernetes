@@ -215,7 +215,7 @@ func TestAppDbStatefulSet_MonitoringTrustsOpsManagerCA(t *testing.T) {
 	t.Setenv(util.OpsManagerMonitorAppDB, "true")
 	om := omv1.NewOpsManagerBuilderDefault().Build()
 	scaler := scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil)
-	podVars := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key", SSLProjectConfig: env.SSLProjectConfig{SSLMMSCAConfigMap: "om-ca"}}
+	podVars := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key", SSLMMSCAConfigMap: "om-ca"}
 
 	sts, err := AppDbStatefulSet(*om, podVars, AppDBStatefulSetOptions{}, scaler, appsv1.OnDeleteStatefulSetStrategyType, architectures.NonStatic, zap.S())
 	require.NoError(t, err)
@@ -239,7 +239,7 @@ func TestAppDbStatefulSet_RollsOnOpsManagerCABundleChange(t *testing.T) {
 		require.NoError(t, err)
 		return sts
 	}
-	withCA := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key", SSLProjectConfig: env.SSLProjectConfig{SSLMMSCAConfigMap: "om-ca"}}
+	withCA := &env.PodEnvVars{ProjectID: "proj-123", AgentAPIKey: "key", SSLMMSCAConfigMap: "om-ca"}
 
 	assert.Equal(t, "hash-one", build(withCA, "hash-one").Spec.Template.Annotations[OpsManagerCABundleHashAnnotation])
 	assert.Equal(t, "hash-two", build(withCA, "hash-two").Spec.Template.Annotations[OpsManagerCABundleHashAnnotation])

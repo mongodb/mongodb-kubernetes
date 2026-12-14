@@ -506,8 +506,8 @@ func TestOpsManagerPodTemplate_ProbeSchemeAndPort(t *testing.T) {
 				// An Opaque secret is enough here: updateHTTPSCertSecret only rewrites the
 				// options for kubernetes.io/tls secrets, which is orthogonal to the probes.
 				seeded = append(seeded, &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: tt.tlsSecretName, Namespace: mock.TestNamespace},
-					Type:       corev1.SecretTypeOpaque,
+					Name: tt.tlsSecretName, Namespace: mock.TestNamespace,
+					Type: corev1.SecretTypeOpaque,
 				})
 			}
 
@@ -709,8 +709,8 @@ func httpsMigrationTLSSecret(t *testing.T, name string) *corev1.Secret {
 	keyDER, err := x509.MarshalECPrivateKey(key)
 	require.NoError(t, err)
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: mock.TestNamespace},
-		Type:       corev1.SecretTypeTLS,
+		Name: name, Namespace: mock.TestNamespace,
+		Type: corev1.SecretTypeTLS,
 		Data: map[string][]byte{
 			"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 			"tls.key": pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
@@ -835,8 +835,8 @@ func TestOpsManagerHTTPSManagedCertificateMigration(t *testing.T) {
 		// An Opaque Secret with a concatenated server.pem is the pre-existing form the operator
 		// accepts without deriving a hash-keyed PEM Secret.
 		rawSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "legacy-raw-om-cert", Namespace: mock.TestNamespace},
-			Data:       map[string][]byte{"server.pem": []byte("legacy pem")},
+			Name: "legacy-raw-om-cert", Namespace: mock.TestNamespace,
+			Data: map[string][]byte{"server.pem": []byte("legacy pem")},
 		}
 		kubeClient, _ := mock.NewDefaultFakeClient(rawSecret)
 

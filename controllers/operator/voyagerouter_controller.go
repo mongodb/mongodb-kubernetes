@@ -11,7 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -254,7 +253,7 @@ func (r *VoyageRouterReconciler) buildConfig(router *vaiv1.VoyageRouter, models 
 }
 
 func (r *VoyageRouterReconciler) ensureConfigMap(ctx context.Context, router *vaiv1.VoyageRouter, bootstrapJSON, cdsJSON, ldsJSON string) error {
-	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: router.ConfigMapName(), Namespace: router.Namespace}}
+	configMap := &corev1.ConfigMap{Name: router.ConfigMapName(), Namespace: router.Namespace}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.kubeClient, configMap, func() error {
 		configMap.Labels = voyageRouterLabels(router)
 		configMap.Data = map[string]string{"bootstrap.json": bootstrapJSON, "cds.json": cdsJSON, "lds.json": ldsJSON}
@@ -311,7 +310,7 @@ func (r *VoyageRouterReconciler) ensureDeployment(ctx context.Context, router *v
 		deployment.WithReplicas(router.ReplicasOrDefault()),
 		deployment.WithPodSpecTemplate(podtemplatespec.Apply(podTemplateMods...)),
 	}
-	deploymentResource := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: router.DeploymentName(), Namespace: router.Namespace}}
+	deploymentResource := &appsv1.Deployment{Name: router.DeploymentName(), Namespace: router.Namespace}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.kubeClient, deploymentResource, func() error {
 		deploymentResource.Spec.Template = corev1.PodTemplateSpec{}
 		deployment.Apply(modifications...)(deploymentResource)
@@ -338,7 +337,7 @@ func (r *VoyageRouterReconciler) ensureService(ctx context.Context, router *vaiv
 		SetServiceType(corev1.ServiceTypeClusterIP).
 		AddPort(&corev1.ServicePort{Name: "http", Port: voyageRouterListenerPort, TargetPort: intstr.FromInt32(voyageRouterListenerPort), Protocol: corev1.ProtocolTCP}).
 		Build()
-	serviceResource := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
+	serviceResource := &corev1.Service{Name: desired.Name, Namespace: desired.Namespace}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.kubeClient, serviceResource, func() error {
 		resourceVersion, clusterIP := serviceResource.ResourceVersion, serviceResource.Spec.ClusterIP
 		*serviceResource = desired
@@ -467,7 +466,7 @@ func (r *VoyageRouterReconciler) indexedRouterRequests(ctx context.Context, inde
 func routerRequests(routers []vaiv1.VoyageRouter) []reconcile.Request {
 	requests := make([]reconcile.Request, 0, len(routers))
 	for _, router := range routers {
-		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: router.Name, Namespace: router.Namespace}})
+		requests = append(requests, reconcile.Request{Name: router.Name, Namespace: router.Namespace})
 	}
 	return requests
 }

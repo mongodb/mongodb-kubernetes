@@ -35,7 +35,7 @@ func TestStatefulSetIsCorrectlyConfiguredWithTLS(t *testing.T) {
 	assert.NoError(t, err)
 
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", "fake-agentImage", "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	sts := appsv1.StatefulSet{}
@@ -62,7 +62,7 @@ func TestStatefulSetIsCorrectlyConfiguredWithTLSAndX509(t *testing.T) {
 	assert.NoError(t, err)
 
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", "fake-agentImage", "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	sts := appsv1.StatefulSet{}
@@ -81,7 +81,7 @@ func TestStatefulSetIsCorrectlyConfiguredWithTLSAndX509(t *testing.T) {
 	err = mgr.GetClient().Update(ctx, &mdb)
 	assert.NoError(t, err)
 
-	res, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err = r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	sts = appsv1.StatefulSet{}
@@ -98,51 +98,41 @@ func assertStatefulSetVolumesAndVolumeMounts(t *testing.T, sts appsv1.StatefulSe
 	permission := int32(416)
 	assert.Contains(t, sts.Spec.Template.Spec.Volumes, corev1.Volume{
 		Name: "tls-ca",
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName:  expectedTLSCASecretName,
-				DefaultMode: &permission,
-			},
+		Secret: &corev1.SecretVolumeSource{
+			SecretName:  expectedTLSCASecretName,
+			DefaultMode: &permission,
 		},
 	})
 	assert.Contains(t, sts.Spec.Template.Spec.Volumes, corev1.Volume{
 		Name: "tls-secret",
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName:  expectedTLSOperatorSecretName,
-				DefaultMode: &permission,
-			},
+		Secret: &corev1.SecretVolumeSource{
+			SecretName:  expectedTLSOperatorSecretName,
+			DefaultMode: &permission,
 		},
 	})
 	if prometheusTLSEnabled {
 		assert.Contains(t, sts.Spec.Template.Spec.Volumes, corev1.Volume{
 			Name: "prom-tls-secret",
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName:  expectedPromTLSSecretName,
-					DefaultMode: &permission,
-				},
+			Secret: &corev1.SecretVolumeSource{
+				SecretName:  expectedPromTLSSecretName,
+				DefaultMode: &permission,
 			},
 		})
 	}
 	if agentX509Enabled {
 		assert.Contains(t, sts.Spec.Template.Spec.Volumes, corev1.Volume{
 			Name: "agent-certs-pem",
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName:  expectedAgentCertSecretName,
-					DefaultMode: &permission,
-				},
+			Secret: &corev1.SecretVolumeSource{
+				SecretName:  expectedAgentCertSecretName,
+				DefaultMode: &permission,
 			},
 		})
 	} else {
 		assert.NotContains(t, sts.Spec.Template.Spec.Volumes, corev1.Volume{
 			Name: "agent-certs-pem",
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName:  expectedAgentCertSecretName,
-					DefaultMode: &permission,
-				},
+			Secret: &corev1.SecretVolumeSource{
+				SecretName:  expectedAgentCertSecretName,
+				DefaultMode: &permission,
 			},
 		})
 	}
@@ -231,7 +221,7 @@ func TestStatefulSetIsCorrectlyConfiguredWithPrometheusTLS(t *testing.T) {
 	assert.NoError(t, err)
 
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", "fake-agentImage", "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	sts := appsv1.StatefulSet{}
@@ -260,7 +250,7 @@ func TestStatefulSetIsCorrectlyConfiguredWithTLSAfterChangingExistingVolumes(t *
 	assert.NoError(t, err)
 
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", "fake-agentImage", "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	sts := appsv1.StatefulSet{}
@@ -281,7 +271,7 @@ func TestStatefulSetIsCorrectlyConfiguredWithTLSAfterChangingExistingVolumes(t *
 
 	assertStatefulSetVolumesAndVolumeMounts(t, sts, changedTLSCAVolumeSecretName, mdb.TLSOperatorSecretNamespacedName().Name, "", "")
 
-	res, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err = r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	sts = appsv1.StatefulSet{}

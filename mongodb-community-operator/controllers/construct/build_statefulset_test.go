@@ -8,7 +8,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1"
@@ -22,11 +21,9 @@ import (
 
 func newTestReplicaSet() mdbv1.MongoDBCommunity {
 	return mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "my-rs",
-			Namespace:   "my-ns",
-			Annotations: map[string]string{},
-		},
+		Name:        "my-rs",
+		Namespace:   "my-ns",
+		Annotations: map[string]string{},
 		Spec: mdbv1.MongoDBCommunitySpec{
 			Members: 3,
 			Version: "6.0.5",

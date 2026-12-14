@@ -23,7 +23,7 @@ import (
 )
 
 func newVoyageRouter(name, namespace string) *vaiv1.VoyageRouter {
-	return &vaiv1.VoyageRouter{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	return &vaiv1.VoyageRouter{Name: name, Namespace: namespace}
 }
 
 func TestBuildVoyageRouterVirtualHostModelRoutes(t *testing.T) {
@@ -75,14 +75,14 @@ func newVoyageRouterReconcilerForTest(objects ...client.Object) (*VoyageRouterRe
 
 func newRouterVoyageAI(name, namespace string, model vaiv1.VoyageAIModel, phase status.Phase, labels map[string]string) *vaiv1.VoyageAI {
 	return &vaiv1.VoyageAI{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
-		Spec:       vaiv1.VoyageAISpec{Model: model, Version: "1.0.0", Server: vaiv1.ServerConfig{Port: 8088}},
-		Status:     vaiv1.VoyageAIStatus{Common: status.Common{Phase: phase}},
+		Name: name, Namespace: namespace, Labels: labels,
+		Spec:   vaiv1.VoyageAISpec{Model: model, Version: "1.0.0", Server: vaiv1.ServerConfig{Port: 8088}},
+		Status: vaiv1.VoyageAIStatus{Common: status.Common{Phase: phase}},
 	}
 }
 
 func reconcileVoyageRouter(ctx context.Context, reconciler *VoyageRouterReconciler, router *vaiv1.VoyageRouter) (reconcile.Result, error) {
-	return reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: router.Name, Namespace: router.Namespace}})
+	return reconciler.Reconcile(ctx, reconcile.Request{Name: router.Name, Namespace: router.Namespace})
 }
 
 func TestVoyageRouterSelectedModelsHonorsSelectorsAndAvailability(t *testing.T) {
@@ -220,8 +220,8 @@ func TestVoyageRouterReconcileTLSRotationChangesPodTemplate(t *testing.T) {
 	router := newVoyageRouter("router", mock.TestNamespace)
 	router.Spec.Security.TLS = &vaiv1.TLS{CertificateKeySecretRef: corev1.LocalObjectReference{Name: "router-tls"}}
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "router-tls", Namespace: router.Namespace},
-		Data:       map[string][]byte{corev1.TLSCertKey: []byte("cert-v1"), corev1.TLSPrivateKeyKey: []byte("key-v1")},
+		Name: "router-tls", Namespace: router.Namespace,
+		Data: map[string][]byte{corev1.TLSCertKey: []byte("cert-v1"), corev1.TLSPrivateKeyKey: []byte("key-v1")},
 	}
 	reconciler, fakeClient := newVoyageRouterReconcilerForTest(router, secret)
 	_, err := reconcileVoyageRouter(ctx, reconciler, router)
@@ -247,7 +247,7 @@ func TestVoyageRouterReconcileUpstreamCARotationChangesPodTemplate(t *testing.T)
 	router.Spec.Security.UpstreamTLS = &vaiv1.VoyageRouterUpstreamTLS{CA: corev1.LocalObjectReference{Name: "upstream-ca"}}
 	vai := newRouterVoyageAI("tls", router.Namespace, vaiv1.VoyageAIModelVoyage4, status.PhaseRunning, nil)
 	vai.Spec.Security.TLS = &vaiv1.TLS{CertificateKeySecretRef: corev1.LocalObjectReference{Name: "backend-tls"}}
-	ca := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "upstream-ca", Namespace: router.Namespace}, Data: map[string]string{voyageRouterUpstreamCAFile: "ca-v1"}}
+	ca := &corev1.ConfigMap{Name: "upstream-ca", Namespace: router.Namespace, Data: map[string]string{voyageRouterUpstreamCAFile: "ca-v1"}}
 	reconciler, fakeClient := newVoyageRouterReconcilerForTest(router, vai, ca)
 	_, err := reconcileVoyageRouter(ctx, reconciler, router)
 	require.NoError(t, err)
@@ -276,7 +276,7 @@ func TestVoyageRouterMapVoyageAIToRoutersFansOutWithinNamespace(t *testing.T) {
 
 	requests := reconciler.mapVoyageAIToRouters(ctx, vai)
 	assert.ElementsMatch(t, []reconcile.Request{
-		{NamespacedName: types.NamespacedName{Name: routerA.Name, Namespace: routerA.Namespace}},
-		{NamespacedName: types.NamespacedName{Name: routerB.Name, Namespace: routerB.Namespace}},
+		{Name: routerA.Name, Namespace: routerA.Namespace},
+		{Name: routerB.Name, Namespace: routerB.Namespace},
 	}, requests)
 }
