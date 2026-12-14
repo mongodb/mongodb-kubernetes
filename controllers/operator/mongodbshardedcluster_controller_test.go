@@ -3437,3 +3437,24 @@ func TestApplySearchParametersForShards_AuthGateAllRoutingModes(t *testing.T) {
 		assert.True(t, wired(run(t, sc, newSearch(nil, false))))
 	})
 }
+
+func TestShardedClusterDeletesLegacyHostnameConfigMap(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().Build()
+	reconciler, _, kubeClient, _, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
+	require.NoError(t, err)
+	cmKey := kube.ObjectKey(sc.Namespace, sc.Name+"-hostname-override")
+	createLegacyConfigMap := func() {
+		require.NoError(t, kubeClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cmKey.Name, Namespace: cmKey.Namespace}}))
+	}
+
+	createLegacyConfigMap()
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	_, err = kubeClient.GetConfigMap(ctx, cmKey)
+	assert.True(t, errors.IsNotFound(err), "a successful reconcile removes the legacy ConfigMap")
+
+	createLegacyConfigMap()
+	require.NoError(t, reconciler.OnDelete(ctx, sc, zap.S()))
+	_, err = kubeClient.GetConfigMap(ctx, cmKey)
+	assert.True(t, errors.IsNotFound(err), "deleting a single-cluster resource removes the legacy ConfigMap")
+}

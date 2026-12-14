@@ -1136,6 +1136,8 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 		}
 	}
 
+	r.deleteLegacyHostnameConfigMaps(ctx, log)
+
 	log.Infof("Finished reconciliation for Sharded Cluster! %s", completionMessage(conn.BaseURL(), conn.GroupID()))
 	// It's the second place in the reconcile logic we're updating sizes of all the components
 	// We're also updating the shardCount here - it's the only place we're doing that.
@@ -2113,6 +2115,9 @@ func (r *ShardedClusterReconcileHelper) OnDelete(ctx context.Context, obj runtim
 				errs = stdErrors.Join(errs, err)
 			}
 		}
+	} else {
+		// It has no owner reference, so garbage collection does not remove it.
+		deleteLegacyHostnameConfigMap(ctx, r.commonController.client, sc.Namespace, sc.Name, nil, log)
 	}
 
 	r.commonController.resourceWatcher.RemoveDependentWatchedResources(sc.ObjectKey())
