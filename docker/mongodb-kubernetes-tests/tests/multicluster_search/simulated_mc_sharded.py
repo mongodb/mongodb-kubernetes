@@ -152,7 +152,7 @@ def central_mc_operator(
     member_cluster_clients: List[MultiClusterClient],
     member_cluster_names: List[str],
 ) -> Operator:
-    """Central MC operator managing the source sharded MongoDB (all three members, watch_search=True)."""
+    """Central MC operator managing the source sharded MongoDB (all three members)."""
     return install_central_mc_operator(
         namespace,
         central_cluster_name,
@@ -160,7 +160,6 @@ def central_mc_operator(
         central_cluster_client,
         member_cluster_clients,
         member_cluster_names,
-        watch_search=True,
     )
 
 

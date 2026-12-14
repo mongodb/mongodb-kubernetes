@@ -114,16 +114,14 @@ def _install_simulated_operator(
         helm_args=helm_args,
         api_client=mcc.api_client,
     ).upgrade(multi_cluster=True)
-    # Restrict this operator to mongodbsearch only via OperatorConfig (the watch set is no longer a
-    # Helm value). This triggers a graceful restart so the operator reloads and watches search only.
-    operator.apply_operator_config_and_wait(multi_cluster=True, extra_spec={"watchedResources": ["mongodbsearch"]})
+    operator.apply_operator_config_and_wait(multi_cluster=True)
 
     generate_and_apply_member_resources([mcc.cluster_name], namespace)
     generate_and_apply_member_registration([mcc.cluster_name], namespace, central_cluster=mcc.cluster_name)
     logger.info(
         f"installed simulated-MC operator in {mcc.cluster_name} "
         f"(identity={mcc.cluster_name} via mck-member-cluster ConfigMap, "
-        f"name={SIMULATED_OPERATOR_NAME}, watches=mongodbsearch only)"
+        f"name={SIMULATED_OPERATOR_NAME})"
     )
     return operator
 
@@ -135,21 +133,8 @@ def install_central_mc_operator(
     central_client: kubernetes.client.ApiClient,
     member_clients: List[MultiClusterClient],
     member_names: List[str],
-    *,
-    watch_search: bool,
 ) -> Operator:
-    """Central MC operator for the source MongoDB.
-
-    watch_search=True registers the MongoDBSearch field index the sharded controller's
-    lookupCorrespondingSearchResource needs every reconcile; the central op never
-    reconciles member-cluster search CRs (they live in member etcd, so it bails on
-    NotFound). The RS variant omits mongodbsearch entirely.
-    """
-    watched = ["mongodb", "opsmanagers", "mongodbusers", "mongodbcommunity"]
-    if watch_search:
-        watched.append("mongodbsearch")
-    watched.append("mongodbmulticluster")
-
+    """Central MC operator for the source MongoDB."""
     return get_multi_cluster_operator(
         namespace,
         central_cluster_name,
@@ -157,7 +142,6 @@ def install_central_mc_operator(
         central_client,
         member_clients,
         member_names,
-        operator_config_extra_spec={"watchedResources": watched},
     )
 
 

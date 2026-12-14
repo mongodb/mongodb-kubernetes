@@ -5,8 +5,7 @@ from typing import Dict, List, Optional
 
 import requests
 from kubernetes import client
-from kubernetes.client import V1CustomResourceDefinition, V1Deployment, V1Pod
-from kubernetes.client.rest import ApiException
+from kubernetes.client import V1Deployment, V1Pod
 from kubetester import wait_for_webhook
 from kubetester.create_or_replace_from_yaml import create_or_replace_from_yaml
 from kubetester.helm import (
@@ -19,14 +18,6 @@ from kubetester.helm import (
 )
 from kubetester.kubetester import with_static_ga_internal
 from tests import test_logger
-
-OPERATOR_CRDS = (
-    "memberclusters.operator.mongodb.com",
-    "mongodb.mongodb.com",
-    "mongodbusers.mongodb.com",
-    "operatorconfigs.operator.mongodb.com",
-    "opsmanagers.mongodb.com",
-)
 
 logger = test_logger.get_test_logger(__name__)
 
@@ -165,7 +156,7 @@ class Operator(object):
         during which the webhook is briefly unavailable.
 
         Callers can pass extra_spec to configure OperatorConfig fields explicitly on the CR (e.g.
-        {"watchedResources": [...]} or {"automaticRecovery": {"delay": 10}}). It is merged on top of the
+        {"automaticRecovery": {"delay": 10}}). It is merged on top of the
         spec built from the test environment.
         """
         # the import is done here to prevent circular dependency
@@ -263,26 +254,6 @@ class Operator(object):
         )
 
         return self.wait_for_operator_ready()
-
-
-def delete_operator_crds():
-    for crd_name in OPERATOR_CRDS:
-        try:
-            client.ApiextensionsV1Api().delete_custom_resource_definition(crd_name)
-        except ApiException as e:
-            if e.status != 404:
-                raise e
-
-
-def list_operator_crds() -> List[V1CustomResourceDefinition]:
-    return sorted(
-        [
-            crd
-            for crd in client.ApiextensionsV1Api().list_custom_resource_definition().items
-            if crd.metadata.name in OPERATOR_CRDS
-        ],
-        key=lambda crd: crd.metadata.name,
-    )
 
 
 def add_to_custom_env_vars_value(helm_args: dict, key: str, value: str) -> None:
