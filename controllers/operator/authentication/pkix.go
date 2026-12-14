@@ -53,11 +53,14 @@ var shortNamesByOID = map[string]string{
 	businessCategoryOID:     "businessCategory",
 }
 
+// GetCertificateSubject reads the subject of the first "CERTIFICATE" block in certPEM.
 func GetCertificateSubject(certPEM string) (subject string, unknownOIDs []string, err error) {
-	rem := []byte(certPEM)
-	block, _ := pem.Decode(rem)
+	block, rest := pem.Decode([]byte(certPEM))
+	for block != nil && block.Type != "CERTIFICATE" {
+		block, rest = pem.Decode(rest)
+	}
 	if block == nil {
-		return "", []string{}, xerrors.Errorf("no certificate found")
+		return "", []string{}, pemDecodeError(certPEM)
 	}
 
 	x509Cert, err := x509.ParseCertificate(block.Bytes)
@@ -76,6 +79,15 @@ func GetCertificateSubject(certPEM string) (subject string, unknownOIDs []string
 		return "", []string{}, err
 	}
 	return enc.String(), unknownOIDs, nil
+}
+
+// pemDecodeError tells a missing certificate apart from one that is present but not valid PEM.
+// LF and CRLF line endings both decode, so they are not listed as causes.
+func pemDecodeError(certPEM string) error {
+	if !strings.Contains(certPEM, "-----BEGIN CERTIFICATE-----") {
+		return xerrors.Errorf("no PEM-encoded certificate found")
+	}
+	return xerrors.Errorf("found a PEM certificate header but could not decode the certificate. Common causes are CR-only line endings, a byte order mark, escaped \\n sequences instead of real line breaks, indented BEGIN or END lines, extra characters on the BEGIN or END line, or invalid base64")
 }
 
 func (enc *encodeState) writeDistinguishedName(subject pkix.RDNSequence) (allUnknownOIDs []string, err error) {

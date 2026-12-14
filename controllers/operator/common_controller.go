@@ -3,7 +3,6 @@ package operator
 import (
 	"context"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"path"
@@ -1041,24 +1040,9 @@ func validateScram(mdb *mdbv1.MongoDB, ac *om.AutomationConfig) workflow.Status 
 	return workflow.OK()
 }
 
-// Use the first "CERTIFICATE" block found in the PEM file.
 func getSubjectFromCertificate(cert string) (string, error) {
-	block, rest := pem.Decode([]byte(cert))
-	if block != nil && block.Type == "CERTIFICATE" {
-		subjects, _, err := authentication.GetCertificateSubject(cert)
-		if err != nil {
-			return "", err
-		}
-		return subjects, nil
-	}
-	if len(rest) > 0 {
-		subjects, _, err := authentication.GetCertificateSubject(string(rest))
-		if err != nil {
-			return "", err
-		}
-		return subjects, nil
-	}
-	return "", xerrors.Errorf("unable to extract the subject line from the provided certificate")
+	subject, _, err := authentication.GetCertificateSubject(cert)
+	return subject, err
 }
 
 // updateOmAuthentication examines the state of Ops Manager and the desired state of the MongoDB resource and
@@ -1229,7 +1213,7 @@ func (r *ReconcileCommonController) readAgentSubjectsFromSecret(ctx context.Cont
 
 	automationAgentSubject, err := getSubjectFromCertificate(automationAgentCert)
 	if err != nil {
-		return userOpts, xerrors.Errorf("error extracting automation agent subject is not present %w", err)
+		return userOpts, xerrors.Errorf("could not extract the automation agent subject from key %s of secret %s: %w", secretKeySelector.Key, secretKeySelector.Name, err)
 	}
 
 	log.Debugf("Automation certificate subject is %s", automationAgentSubject)
