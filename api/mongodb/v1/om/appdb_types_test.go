@@ -1,12 +1,19 @@
 package om
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 )
+
+func TestAppDBSpecUnmarshalJSONInitializesPodSpec(t *testing.T) {
+	var appDB AppDBSpec
+	assert.NoError(t, json.Unmarshal([]byte(`{}`), &appDB))
+	assert.NotNil(t, appDB.PodSpec)
+}
 
 func TestAppDBManagedCAConfigMapName(t *testing.T) {
 	tests := []struct {
