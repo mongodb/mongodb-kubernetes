@@ -608,6 +608,40 @@ def wait_for_pods_by_label_replaced(
     )
 
 
+def wait_for_oneshot_search_serving(
+    tool: "SearchConnectivityTool",
+    *,
+    timeout: float = 60.0,
+    context: str = "",
+) -> None:
+    """Wait until ``tool`` gets a successful non-empty ``$search`` result.
+
+    Read-only, so it works for direct-to-secondary testers that can't take the
+    sentinel write of ``wait_for_sentinel_indexed``. Pods being Ready/Running is
+    not enough: Envoy learns about a restored mongot via DNS, so the route can
+    stay "no healthy upstream" for a while afterwards. Keep ``timeout`` tight so a
+    real regression fails loudly instead of being absorbed.
+    """
+    ctx = f"[{context}] " if context else ""
+    started = time.monotonic()
+    last: dict[str, str] = {"value": "no attempt completed"}
+
+    def serving() -> tuple[bool, str]:
+        try:
+            result = tool.oneshot_search(limit=1)
+        except Exception as exc:
+            last["value"] = f"{type(exc).__name__}: {exc}"
+            return False, last["value"]
+        last["value"] = str(result)
+        return result.success and result.returned_count > 0, last["value"]
+
+    try:
+        run_periodically(serving, timeout=timeout, sleep_time=2, msg=f"{ctx}$search serving")
+    except AssertionError as exc:
+        raise AssertionError(f"{ctx}not serving $search within {timeout}s; last result: {last['value']}") from exc
+    logger.info(f"{ctx}serving $search after {time.monotonic() - started:.1f}s")
+
+
 ENVOY_CONFIG_HASH_ANNOTATION = "mongodb.com/envoy-config-hash"
 
 
