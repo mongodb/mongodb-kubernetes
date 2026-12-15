@@ -291,7 +291,8 @@ type keyPairCacheEntry struct {
 }
 
 // keyPairCache keeps CheckKeyPair results across reconciles; an entry is reused only while the
-// Secret and its password Secret are unchanged.
+// Secret and its password Secret are unchanged. The lock is held only to read or write entries:
+// decrypting a key can be slow and must not block reconciles of other resources.
 var keyPairCache = struct {
 	sync.Mutex
 	entries map[keyPairCacheKey]keyPairCacheEntry
@@ -304,11 +305,14 @@ func cachedCheckKeyPair(clusterIndex int, s corev1.Secret, passwordVersion strin
 	}
 	key := keyPairCacheKey{clusterIndex: clusterIndex, secret: types.NamespacedName{Namespace: s.Namespace, Name: s.Name}, allowEncryptedKey: opts.AllowEncryptedKey}
 	keyPairCache.Lock()
-	defer keyPairCache.Unlock()
-	if e, ok := keyPairCache.entries[key]; ok && e.uid == s.UID && e.resourceVersion == s.ResourceVersion && e.passwordVersion == passwordVersion {
+	e, ok := keyPairCache.entries[key]
+	keyPairCache.Unlock()
+	if ok && e.uid == s.UID && e.resourceVersion == s.ResourceVersion && e.passwordVersion == passwordVersion {
 		return e.keyPair, e.problems
 	}
 	kp, problems := tls.CheckKeyPair(certPEM, keyPEM, opts)
+	keyPairCache.Lock()
 	keyPairCache.entries[key] = keyPairCacheEntry{uid: s.UID, resourceVersion: s.ResourceVersion, passwordVersion: passwordVersion, keyPair: kp, problems: problems}
+	keyPairCache.Unlock()
 	return kp, problems
 }
