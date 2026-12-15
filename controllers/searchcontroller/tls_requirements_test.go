@@ -107,12 +107,20 @@ func TestTLSRequirements_ManagedLBMongotNamesUncertain(t *testing.T) {
 
 		certs, _ := tlsRequirementsFor(t, helper)
 
+		clusterA := clusterRef{Name: "cluster-a", Index: 0, Client: a}
+		clusterB := clusterRef{Name: "cluster-b", Index: 1, Client: b}
 		assert.Equal(t, []certRequirement{
-			mongotServerReq("mdb-search-search-cert", clusterRef{Name: "cluster-a", Index: 0, Client: a}, "", false, true,
+			envoyClientReq("mdb-search-search-lb-0-client-cert", clusterA),
+			envoyClientReq("mdb-search-search-lb-1-client-cert", clusterB),
+			envoyServerReq("mdb-search-search-lb-0-cert", clusterA, false,
+				requiredName{Host: "mdb-search-search-0-proxy-svc.ns.svc.cluster.local", Certain: true}),
+			envoyServerReq("mdb-search-search-lb-1-cert", clusterB, false,
+				requiredName{Host: "mdb-search-search-1-proxy-svc.ns.svc.cluster.local", Certain: true}),
+			mongotServerReq("mdb-search-search-cert", clusterA, "", false, true,
 				requiredName{Host: "mdb-search-search-0-proxy-svc.ns.svc.cluster.local"}),
-			mongotServerReq("mdb-search-search-cert", clusterRef{Name: "cluster-b", Index: 1, Client: b}, "", false, true,
+			mongotServerReq("mdb-search-search-cert", clusterB, "", false, true,
 				requiredName{Host: "mdb-search-search-1-proxy-svc.ns.svc.cluster.local"}),
-		}, requirementsWithRoles(certs, roleMongotServer))
+		}, certs)
 	})
 
 	t.Run("sharded", func(t *testing.T) {
@@ -120,17 +128,22 @@ func TestTLSRequirements_ManagedLBMongotNamesUncertain(t *testing.T) {
 
 		certs, cas := tlsRequirementsFor(t, f.newHelper())
 
-		var want []certRequirement
+		var clients, servers, mongots []certRequirement
 		for _, cl := range []clusterRef{
 			{Name: "cluster-a", Index: 0, Client: f.members["cluster-a"]},
 			{Name: "cluster-b", Index: 1, Client: f.members["cluster-b"]},
 		} {
+			clients = append(clients, envoyClientReq(fmt.Sprintf("certs-mdb-search-search-lb-%d-client-cert", cl.Index), cl))
+			var envoyNames []requiredName
 			for _, shard := range []string{"sh-0", "sh-1", "sh-2"} {
-				want = append(want, mongotServerReq(fmt.Sprintf("certs-mdb-search-search-%d-%s-cert", cl.Index, shard), cl, shard, false, true,
+				envoyNames = append(envoyNames, requiredName{Host: fmt.Sprintf("%s.mdb-search-search-%d-proxy-svc.ns.svc.cluster.local", shard, cl.Index), Certain: true})
+				mongots = append(mongots, mongotServerReq(fmt.Sprintf("certs-mdb-search-search-%d-%s-cert", cl.Index, shard), cl, shard, false, true,
 					requiredName{Host: fmt.Sprintf("mdb-search-search-%d-%s-proxy-svc.ns.svc.cluster.local", cl.Index, shard)}))
 			}
+			envoyNames = append(envoyNames, requiredName{Host: fmt.Sprintf("mdb-search-search-%d-proxy-svc.ns.svc.cluster.local", cl.Index)})
+			servers = append(servers, envoyServerReq(fmt.Sprintf("certs-mdb-search-search-lb-%d-cert", cl.Index), cl, false, envoyNames...))
 		}
-		assert.Equal(t, want, requirementsWithRoles(certs, roleMongotServer))
+		assert.Equal(t, slices.Concat(clients, servers, mongots), certs)
 		assert.Empty(t, cas)
 	})
 }
