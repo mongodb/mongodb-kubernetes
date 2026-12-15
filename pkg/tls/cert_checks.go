@@ -373,17 +373,23 @@ func formatTime(t time.Time) string {
 
 // CheckValidity reports whether cert is expired or not yet valid at now.
 func CheckValidity(cert *x509.Certificate, now time.Time) []Problem {
+	return checkValidity("certificate", cert, now)
+}
+
+func checkValidity(what string, cert *x509.Certificate, now time.Time) []Problem {
 	switch {
 	case now.After(cert.NotAfter):
-		return []Problem{{ProblemExpired, "certificate expired at " + formatTime(cert.NotAfter)}}
+		return []Problem{{ProblemExpired, what + " expired at " + formatTime(cert.NotAfter)}}
 	case now.Before(cert.NotBefore):
-		return []Problem{{ProblemNotYetValid, "certificate is not valid until " + formatTime(cert.NotBefore)}}
+		return []Problem{{ProblemNotYetValid, what + " is not valid until " + formatTime(cert.NotBefore)}}
 	}
 	return nil
 }
 
 // CheckChain verifies that the leaf of kp chains to one of roots, using the
-// intermediates carried in kp. Expiry is not reported here; see CheckValidity.
+// intermediates carried in kp. The leaf's own expiry is not reported here; see
+// CheckValidity. An intermediate outside its validity window is reported when no
+// valid chain exists without it.
 func CheckChain(kp *KeyPair, roots *x509.CertPool, now time.Time) []Problem {
 	intermediates := x509.NewCertPool()
 	for _, c := range kp.Intermediates {
@@ -404,7 +410,12 @@ func CheckChain(kp *KeyPair, roots *x509.CertPool, now time.Time) []Problem {
 	}
 	var invalid x509.CertificateInvalidError
 	if errors.As(err, &invalid) && invalid.Reason == x509.Expired {
-		return nil
+		if invalid.Cert.Equal(kp.Leaf) {
+			return nil
+		}
+		if slices.ContainsFunc(kp.Intermediates, invalid.Cert.Equal) {
+			return checkValidity(fmt.Sprintf("intermediate certificate %q", invalid.Cert.Subject.String()), invalid.Cert, now)
+		}
 	}
 	return []Problem{{ProblemChainOther, fmt.Sprintf("certificate chain could not be verified: %v", err)}}
 }

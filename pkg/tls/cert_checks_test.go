@@ -322,6 +322,18 @@ func TestCheckChain(t *testing.T) {
 	expired := ca.Issue(t, certtest.WithValidity(testNow.Add(-48*time.Hour), testNow.Add(-24*time.Hour)))
 	assert.Nil(t, CheckChain(&KeyPair{Leaf: expired.Cert}, pool(ca), testNow))
 
+	rootCA := certtest.NewCA(t, certtest.WithValidity(testNow.Add(-1000*time.Hour), testNow.Add(1000*time.Hour)))
+	expiredInter := rootCA.NewIntermediate(t, certtest.WithCommonName("expired-intermediate"),
+		certtest.WithValidity(testNow.Add(-100*time.Hour), testNow.Add(-time.Hour)))
+	futureInter := rootCA.NewIntermediate(t, certtest.WithCommonName("future-intermediate"),
+		certtest.WithValidity(testNow.Add(time.Hour), testNow.Add(100*time.Hour)))
+	validAtNow := certtest.WithValidity(testNow.Add(-50*time.Hour), testNow.Add(100*time.Hour))
+	viaExpired := expiredInter.Issue(t, validAtNow)
+	viaFuture := futureInter.Issue(t, validAtNow)
+	assert.Equal(t, []Problem{{ProblemExpired, fmt.Sprintf(`intermediate certificate "CN=expired-intermediate" expired at %s`, formatTime(expiredInter.Cert.NotAfter))}},
+		CheckChain(&KeyPair{Leaf: viaExpired.Cert, Intermediates: []*x509.Certificate{expiredInter.Cert}}, pool(rootCA), testNow))
+	assert.Equal(t, []Problem{{ProblemNotYetValid, fmt.Sprintf(`intermediate certificate "CN=future-intermediate" is not valid until %s`, formatTime(futureInter.Cert.NotBefore))}},
+		CheckChain(&KeyPair{Leaf: viaFuture.Cert, Intermediates: []*x509.Certificate{futureInter.Cert}}, pool(rootCA), testNow))
 }
 
 func TestCheckExtKeyUsage(t *testing.T) {
