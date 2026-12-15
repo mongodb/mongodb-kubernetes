@@ -128,6 +128,29 @@ class ClusterIssuer(ClusterIssuerType, WaitForConditions):  # type: ignore[valid
     Reason = "KeyPairVerified"
 
 
+def create_self_signed_ca_issuer(namespace: str, name: str, ca_name: str) -> str:
+    """Creates or updates the CA Issuer ``name``, backed by a new self-signed root CA ``ca_name``."""
+    selfsigned = Issuer(name=f"{ca_name}-selfsigned", namespace=namespace)
+    selfsigned["spec"] = {"selfSigned": {}}
+    # A self-signed Issuer never gets the KeyPairVerified condition block_until_ready waits for.
+    selfsigned.update()
+
+    ca_secret = f"{ca_name}-secret"
+    ca = Certificate(namespace=namespace, name=ca_name)
+    ca["spec"] = {
+        "isCA": True,
+        "commonName": ca_name,
+        "secretName": ca_secret,
+        "issuerRef": {"name": selfsigned.name},
+    }
+    ca.update().block_until_ready()
+
+    issuer = Issuer(name=name, namespace=namespace)
+    issuer["spec"] = {"ca": {"secretName": ca_secret}}
+    issuer.update().block_until_ready()
+    return name
+
+
 def generate_cert(
     namespace: str,
     pod: str | list[str],

@@ -66,7 +66,7 @@ class MongoDBSearch(MongoDB, CustomObject):
         )
 
         if phase == Phase.Running and not allow_tls_warnings:
-            tls = [w for w in self.get_status_warnings() if w.startswith("TLS:")]
+            tls = self.get_tls_warnings()
             assert not tls, f"unexpected TLS warnings: {tls}"
 
     def get_status_warnings(self) -> list[str]:
@@ -75,6 +75,10 @@ class MongoDBSearch(MongoDB, CustomObject):
             return [w.rstrip(";") for w in self["status"].get("warnings", [])]
         except KeyError:
             return []
+
+    def get_tls_warnings(self) -> list[str]:
+        """Returns the status warnings reported by the TLS certificate checks."""
+        return [w for w in self.get_status_warnings() if w.startswith("TLS:")]
 
     def get_lb_status(self) -> Optional[dict]:
         """Returns the status.loadBalancer substatus dict, or None if absent."""

@@ -6,7 +6,7 @@ server certificate lacks the route SNI. The operator reports both in status.warn
 certificates are reissued correctly the warnings clear and $search works.
 """
 
-from kubetester.certs import Certificate, Issuer
+from kubetester.certs import create_self_signed_ca_issuer
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_search import MongoDBSearch
 from kubetester.mongodb_user import MongoDBUser
@@ -52,10 +52,6 @@ CA_CONFIGMAP_NAME = f"{MDB_RESOURCE_NAME}-ca"
 OTHER_CA_ISSUER = "other-ca-issuer"
 
 
-def tls_warnings(mdbs: MongoDBSearch) -> list[str]:
-    return [w for w in mdbs.get_status_warnings() if w.startswith("TLS:")]
-
-
 @fixture(scope="module")
 def ca_configmap(issuer_ca_filepath: str, namespace: str) -> str:
     return create_issuer_ca(issuer_ca_filepath, namespace, CA_CONFIGMAP_NAME)
@@ -64,25 +60,7 @@ def ca_configmap(issuer_ca_filepath: str, namespace: str) -> str:
 @fixture(scope="module")
 def other_ca_issuer(cert_manager: str, namespace: str) -> str:
     """A CA issuer whose self-signed root is not in the source CA bundle."""
-    selfsigned = Issuer(name="other-ca-selfsigned", namespace=namespace)
-    selfsigned["spec"] = {"selfSigned": {}}
-    # A self-signed Issuer never gets the KeyPairVerified condition block_until_ready waits for.
-    selfsigned.create()
-
-    ca = Certificate(namespace=namespace, name="other-ca")
-    ca["spec"] = {
-        "isCA": True,
-        "commonName": "other-ca",
-        "secretName": "other-ca-secret",
-        "issuerRef": {"name": "other-ca-selfsigned"},
-        "dnsNames": ["other-ca.example.com"],
-    }
-    ca.create().block_until_ready()
-
-    issuer = Issuer(name=OTHER_CA_ISSUER, namespace=namespace)
-    issuer["spec"] = {"ca": {"secretName": "other-ca-secret"}}
-    issuer.create().block_until_ready()
-    return OTHER_CA_ISSUER
+    return create_self_signed_ca_issuer(namespace, OTHER_CA_ISSUER, "other-ca")
 
 
 @fixture(scope="module")
@@ -178,7 +156,7 @@ def test_create_bad_certificates(namespace: str, issuer: str, other_ca_issuer: s
         issuer,
         MDBS_RESOURCE_NAME,
         MDBS_TLS_CERT_PREFIX,
-        server_hostnames=["wrong.example.com"],
+        server_sans=["wrong.example.com"],
     )
 
 
@@ -194,7 +172,7 @@ def test_tls_warnings_reported(namespace: str, mdbs: MongoDBSearch):
     envoy_sni = search_resource_names.mc_proxy_svc_fqdn(MDBS_RESOURCE_NAME, namespace, 0)
 
     def has_expected_warnings(s: MongoDBSearch) -> bool:
-        warnings = tls_warnings(s)
+        warnings = s.get_tls_warnings()
         logger.info(f"MongoDBSearch TLS warnings: {warnings}")
         mongot = any(
             f"mongot server certificate in Secret {namespace}/{mongot_secret}" in w
@@ -219,7 +197,7 @@ def test_reissue_certificates(namespace: str, issuer: str):
 @mark.e2e_search_tls_cert_warnings
 def test_tls_warnings_cleared(mdbs: MongoDBSearch):
     # Phase does not track warnings, so wait for them to clear before the Running assert checks them once.
-    mdbs.wait_for(lambda s: not tls_warnings(s), timeout=600, should_raise=True, name="tls_warnings_cleared")
+    mdbs.wait_for(lambda s: not s.get_tls_warnings(), timeout=600, should_raise=True, name="tls_warnings_cleared")
     mdbs.assert_reaches_phase(Phase.Running, timeout=600)
 
 
