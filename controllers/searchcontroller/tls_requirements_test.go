@@ -161,7 +161,7 @@ func TestTLSRequirements_UnmanagedEndpointWithPort(t *testing.T) {
 	certs, _ := tlsRequirementsFor(t, helper)
 
 	assert.Equal(t, []certRequirement{
-		mongotServerReq("mdb-search-search-cert", clusterRef{Index: 0, Client: c}, "", true, true,
+		mongotServerReq("mdb-search-search-cert", clusterRef{Index: 0, Client: c}, "", false, false,
 			requiredName{Host: "lb.example.com"}),
 	}, certs)
 }

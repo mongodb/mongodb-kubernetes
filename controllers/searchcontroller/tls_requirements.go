@@ -94,6 +94,11 @@ func (r *MongoDBSearchReconcileHelper) tlsRequirements(plan reconcilePlan) ([]ce
 		firstShard = s.GetShardNames()[0]
 	}
 
+	// Without an LB mongod verifies mongot directly. A managed LB (Envoy) verifies it with the
+	// source CA. An unmanaged LB may terminate TLS with a CA and EKU policy the operator can't see.
+	noLB := !search.IsLBModeManaged() && !search.IsLBModeUnmanaged()
+	chainCertain := search.IsLBModeManaged() || (internal && noLB)
+
 	var certs []certRequirement
 	var cas []caRequirement
 	seenClusters := map[int]bool{}
@@ -111,8 +116,8 @@ func (r *MongoDBSearchReconcileHelper) tlsRequirements(plan reconcilePlan) ([]ce
 				PasswordSecret:    search.GrpcKeyFilePasswordSecret(),
 				AllowEncryptedKey: true,
 				Usage:             x509.ExtKeyUsageServerAuth,
-				UsageCertain:      !search.IsLBModeManaged(),
-				ChainCertain:      internal || search.IsLBModeManaged(),
+				UsageCertain:      noLB,
+				ChainCertain:      chainCertain,
 				Names:             mongotServerNames(search, u, clusterDomain, firstShard, internal),
 			})
 		}
