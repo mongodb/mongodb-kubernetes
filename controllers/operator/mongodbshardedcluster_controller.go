@@ -1350,11 +1350,6 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 		return workflow.Failed(xerrors.Errorf("Could not generate certificates for Prometheus: %w", err))
 	}
 
-	opts := deploymentOptions{
-		podEnvVars:           podEnvVars,
-		currentAgentAuthMode: currentAgentAuthMode,
-	}
-
 	if workflowStatus := validateMongoDBResource(ctx, sc, conn); !workflowStatus.IsOK() {
 		return workflowStatus
 	}
@@ -1384,7 +1379,7 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 	agentCertHash, defaultAgentCertPath := r.commonController.agentCertHashAndPath(ctx, log, sc.Namespace, agentCertSecretName, databaseSecretPath)
 	agentCertPath := EffectiveAgentCertPEMPath(defaultAgentCertPath, sc.Spec.GetSecurity())
 
-	opts = deploymentOptions{
+	opts := deploymentOptions{
 		podEnvVars:                podEnvVars,
 		currentAgentAuthMode:      currentAgentAuthMode,
 		caFilePath:                caFilePath,
@@ -3447,20 +3442,20 @@ func (r *ShardedClusterReconcileHelper) replicateAgentKeySecret(ctx context.Cont
 func (r *ShardedClusterReconcileHelper) reconcileServices(ctx context.Context, log *zap.SugaredLogger) error {
 	var allServices []*corev1.Service
 	for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
-		if err := r.reconcileMongosServices(ctx, log, memberCluster, allServices); err != nil {
+		if err := r.reconcileMongosServices(ctx, log, memberCluster, &allServices); err != nil {
 			return err
 		}
 	}
 
 	for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
-		if err := r.reconcileConfigServerServices(ctx, log, memberCluster, allServices); err != nil {
+		if err := r.reconcileConfigServerServices(ctx, log, memberCluster, &allServices); err != nil {
 			return err
 		}
 	}
 
 	for shardIdx := 0; shardIdx < r.sc.Spec.ShardCount; shardIdx++ {
 		for _, memberCluster := range getHealthyMemberClusters(r.shardsMemberClustersMap[shardIdx]) {
-			if err := r.reconcileShardServices(ctx, log, shardIdx, memberCluster, allServices); err != nil {
+			if err := r.reconcileShardServices(ctx, log, shardIdx, memberCluster, &allServices); err != nil {
 				return err
 			}
 		}
@@ -3469,7 +3464,7 @@ func (r *ShardedClusterReconcileHelper) reconcileServices(ctx context.Context, l
 	if r.sc.Spec.DuplicateServiceObjects != nil && *r.sc.Spec.DuplicateServiceObjects {
 		for _, memberCluster := range getHealthyMemberClusters(r.allMemberClusters) {
 			// the pod services created in their respective clusters will be updated twice here, but this way the code is cleaner
-			for _, svc := range allServices {
+			for _, svc := range allServices { // #nosec G602 -- ranging over helper-generated services does not index the slice.
 				log.Debugf("creating duplicated services for %s in cluster: %s", svc.Name, memberCluster.Name)
 				err := service.CreateOrUpdateService(ctx, memberCluster.Client, *svc)
 				if err != nil {
@@ -3482,7 +3477,7 @@ func (r *ShardedClusterReconcileHelper) reconcileServices(ctx context.Context, l
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster, allServices []*corev1.Service) error {
+func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster, allServices *[]*corev1.Service) error {
 	portOrDefault := r.desiredConfigServerConfiguration.AdditionalMongodConfig.GetPortOrDefault()
 	scaler := r.GetConfigSrvScaler(memberCluster)
 
@@ -3512,7 +3507,7 @@ func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx contex
 			if err := service.CreateOrUpdateService(ctx, memberCluster.Client, svc); err != nil && !errors.IsAlreadyExists(err) {
 				return xerrors.Errorf("failed to create pod service %s in cluster: %s, err: %w", svc.Name, memberCluster.Name, err)
 			}
-			_ = append(allServices, &svc)
+			*allServices = append(*allServices, &svc)
 		}
 	}
 	if err := r.createHeadlessServiceForStatefulSet(ctx, r.sc.ConfigRsName(), portOrDefault, memberCluster); err != nil {
@@ -3521,7 +3516,7 @@ func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx contex
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Context, log *zap.SugaredLogger, shardIdx int, memberCluster multicluster.MemberCluster, allServices []*corev1.Service) error {
+func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Context, log *zap.SugaredLogger, shardIdx int, memberCluster multicluster.MemberCluster, allServices *[]*corev1.Service) error {
 	// Same resolution as getShardHostnames, so the services created here and the hostnames published to
 	// the automation config can never disagree.
 	shardsExternalAccess := r.sc.Spec.EffectiveExternalAccessConfiguration(r.desiredShardsConfiguration[shardIdx], mdbv1.TierShard, memberCluster.Name)
@@ -3553,7 +3548,7 @@ func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Conte
 				return xerrors.Errorf("failed to create pod service %s in cluster: %s, err: %w", svc.Name, memberCluster.Name, err)
 			}
 
-			_ = append(allServices, &svc)
+			*allServices = append(*allServices, &svc)
 		}
 	}
 
@@ -3563,7 +3558,7 @@ func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Conte
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) reconcileMongosServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster, allServices []*corev1.Service) error {
+func (r *ShardedClusterReconcileHelper) reconcileMongosServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster, allServices *[]*corev1.Service) error {
 	scaler := r.GetMongosScaler(memberCluster)
 	portOrDefault := r.desiredMongosConfiguration.AdditionalMongodConfig.GetPortOrDefault()
 	for podNum := 0; podNum < scaler.DesiredReplicas(); podNum++ {
@@ -3591,7 +3586,7 @@ func (r *ShardedClusterReconcileHelper) reconcileMongosServices(ctx context.Cont
 				return xerrors.Errorf("failed to create pod service %s in cluster: %s, err: %w", svc.Name, memberCluster.Name, err)
 			}
 
-			_ = append(allServices, &svc)
+			*allServices = append(*allServices, &svc)
 		}
 
 		if err := r.createHeadlessServiceForStatefulSet(ctx, r.sc.MongosRsName(), portOrDefault, memberCluster); err != nil {

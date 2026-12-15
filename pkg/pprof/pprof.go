@@ -55,7 +55,9 @@ func (p *Runnable) Start(ctx context.Context) error {
 	go func() {
 		<-ctx.Done()
 		p.log.Info("Stopping pprof server")
-		if err := server.Shutdown(context.Background()); err != nil {
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
 			p.log.Errorf("unable to shutdown pprof server: %s", err.Error())
 		}
 	}()

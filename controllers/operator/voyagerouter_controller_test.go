@@ -10,6 +10,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	matcherv3 "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,6 +24,29 @@ import (
 
 func newVoyageRouter(name, namespace string) *vaiv1.VoyageRouter {
 	return &vaiv1.VoyageRouter{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+}
+
+func TestBuildVoyageRouterVirtualHostModelRoutes(t *testing.T) {
+	models := vaiv1.SupportedVoyageAIModels()
+	vhost := buildVoyageRouterVirtualHost()
+	require.NotNil(t, vhost)
+	require.Len(t, vhost.Routes, len(models))
+
+	for i, model := range models {
+		route := vhost.Routes[i]
+		require.NotNil(t, route)
+		require.NotNil(t, route.Match)
+		require.Len(t, route.Match.Headers, 1)
+		header := route.Match.Headers[0]
+		require.NotNil(t, header)
+		assert.Equal(t, voyageRouterInternalHeader, header.Name)
+		stringMatch, ok := header.HeaderMatchSpecifier.(*routev3.HeaderMatcher_StringMatch)
+		require.True(t, ok)
+		require.NotNil(t, stringMatch.StringMatch)
+		exact, ok := stringMatch.StringMatch.MatchPattern.(*matcherv3.StringMatcher_Exact)
+		require.True(t, ok)
+		assert.Equal(t, voyageRouterClusterName(model), exact.Exact)
+	}
 }
 
 func newVoyageRouterReconcilerForTest(objects ...client.Object) (*VoyageRouterReconciler, client.Client) {
