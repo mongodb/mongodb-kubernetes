@@ -71,6 +71,19 @@ class TestSampleData(SearchSampleDataAndIndexTests):
     def user_tester(self, namespace: str):
         return mc_rs_search_tester(MDBS_NAME, namespace, MDB.user_name, MDB.user_password)
 
+    def wait_for_search_serving(self, namespace: str) -> None:
+        # Each cluster has its own mongot, so index readiness on the source doesn't
+        # prove every cluster finished its initial sync.
+        member_cluster_clients = get_member_cluster_clients()
+        helper = _mc_helper(namespace, member_cluster_clients)
+        for mcc in member_cluster_clients:
+            idx = helper.cluster_index(mcc.cluster_name)
+            wait_for_oneshot_search_serving(
+                _direct_user_connectivity_tool(namespace, idx),
+                timeout=300,
+                context=f"cluster {mcc.cluster_name}/idx={idx}: serving after index ready",
+            )
+
 
 # ---------------------------------------------------------------------------
 # Connectivity-tool tests.
