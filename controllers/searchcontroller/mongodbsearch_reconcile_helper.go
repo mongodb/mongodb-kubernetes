@@ -36,6 +36,7 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/workflow"
 	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
@@ -861,7 +862,7 @@ func (r *MongoDBSearchReconcileHelper) applyReconcileUnit(
 		oidcStsModification,
 		mods.embeddingConfigSts,
 		stsOverride,
-		statefulset.WithPodSpecTemplate(WithOperatorImagePullSecrets()),
+		statefulset.WithPodSpecTemplate(construct.WithOperatorImagePullSecrets()),
 		withSearchOwnerLabels(r.mdbSearch),
 	)
 	if err != nil {

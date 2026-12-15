@@ -398,10 +398,6 @@ func opsManagerStatefulSetFunc(opts OpsManagerStatefulSetOptions) statefulset.Mo
 func backupAndOpsManagerSharedConfiguration(opts OpsManagerStatefulSetOptions) statefulset.Modification {
 	configurePodSpecSecurityContext, configureContainerSecurityContext := podtemplatespec.WithDefaultSecurityContextsModifications()
 
-	pullSecretsConfigurationFunc := podtemplatespec.NOOP()
-	if pullSecrets, ok := env.Read(util.ImagePullSecrets); ok { // nolint:forbidigo
-		pullSecretsConfigurationFunc = podtemplatespec.WithImagePullSecrets(pullSecrets)
-	}
 	var omVolumeMounts []corev1.VolumeMount
 
 	var omVolumes []corev1.Volume
@@ -536,7 +532,7 @@ func backupAndOpsManagerSharedConfiguration(opts OpsManagerStatefulSetOptions) s
 				podtemplatespec.WithVolumes(omVolumes),
 				configurePodSpecSecurityContext,
 				podtemplatespec.WithPodLabels(labels),
-				pullSecretsConfigurationFunc,
+				WithOperatorImagePullSecrets(),
 				podtemplatespec.WithServiceAccount(util.OpsManagerServiceAccount),
 				podtemplatespec.WithAffinity(opts.Name, podAntiAffinityLabelKey, 100),
 				podtemplatespec.WithTopologyKey(util.DefaultAntiAffinityTopologyKey, 0),
