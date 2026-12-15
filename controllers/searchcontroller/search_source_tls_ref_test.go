@@ -17,7 +17,7 @@ import (
 )
 
 func tlsEnterpriseMDB(resourceType mdbv1.ResourceType) *mdbv1.MongoDB {
-	mdb := &mdbv1.MongoDB{
+	return &mdbv1.MongoDB{
 		ObjectMeta: metav1.ObjectMeta{Name: "mdb", Namespace: "ns"},
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{
@@ -26,7 +26,6 @@ func tlsEnterpriseMDB(resourceType mdbv1.ResourceType) *mdbv1.MongoDB {
 			},
 		},
 	}
-	return mdb
 }
 
 func tlsCommunityMDBC(secret bool) *mdbcv1.MongoDBCommunity {

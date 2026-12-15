@@ -72,9 +72,6 @@ func TestCheckKeyPair(t *testing.T) {
 	require.Error(t, garbageCertErr)
 	unparseableLeafThenIntermediate := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: garbageCert}), inter.CertPEM...)
 
-	encryptedOpts := func(password string) KeyPairOptions {
-		return KeyPairOptions{Password: []byte(password), HasPassword: true, AllowEncryptedKey: true}
-	}
 	unknownEncryption := func(reason string) []Problem {
 		return []Problem{{ProblemUnknownKeyEncryption, "private key uses an encryption format the operator cannot read (" + reason + ")"}}
 	}
@@ -102,21 +99,21 @@ func TestCheckKeyPair(t *testing.T) {
 		},
 		{
 			name: "legacy right password", cert: rsaLeaf.CertPEM, key: legacy, leafCN: "leaf",
-			opts: KeyPairOptions{Password: []byte("secret"), HasPassword: true, AllowEncryptedKey: true},
+			opts: encryptedOpts("secret"),
 		},
 		{
 			name: "legacy wrong password", cert: rsaLeaf.CertPEM, key: legacy,
-			opts:     KeyPairOptions{Password: []byte("nope"), HasPassword: true, AllowEncryptedKey: true},
-			problems: []Problem{{ProblemWrongPassword, "private key could not be decrypted with the configured key password"}},
+			opts:     encryptedOpts("nope"),
+			problems: []Problem{wrongPassword()},
 		},
 		{
 			name: "pkcs8 right password", cert: ecLeaf.CertPEM, key: pk8, leafCN: "leaf",
-			opts: KeyPairOptions{Password: []byte("secret"), HasPassword: true, AllowEncryptedKey: true},
+			opts: encryptedOpts("secret"),
 		},
 		{
 			name: "pkcs8 wrong password", cert: ecLeaf.CertPEM, key: pk8,
-			opts:     KeyPairOptions{Password: []byte("nope"), HasPassword: true, AllowEncryptedKey: true},
-			problems: []Problem{{ProblemWrongPassword, "private key could not be decrypted with the configured key password"}},
+			opts:     encryptedOpts("nope"),
+			problems: []Problem{wrongPassword()},
 		},
 		{name: "pkcs8 OpenSSL defaults", cert: ecLeaf.CertPEM, key: pk8OpenSSLDefaults, opts: encryptedOpts("secret"), leafCN: "leaf"},
 		{name: "pkcs8 scrypt OpenSSL defaults", cert: ecLeaf.CertPEM, key: pk8Scrypt, opts: encryptedOpts("secret"), leafCN: "leaf"},
@@ -171,7 +168,7 @@ func TestCheckKeyPair(t *testing.T) {
 		},
 		{
 			name: "wrong password with trailing newline", cert: ecLeaf.CertPEM, key: pk8, opts: encryptedOpts("nope\n"),
-			problems: []Problem{{ProblemWrongPassword, "private key could not be decrypted with the configured key password"}},
+			problems: []Problem{wrongPassword()},
 		},
 		{
 			name: "encrypted no password", cert: ecLeaf.CertPEM, key: pk8,
@@ -219,6 +216,10 @@ func TestCheckKeyPair(t *testing.T) {
 	}
 }
 
+func encryptedOpts(password string) KeyPairOptions {
+	return KeyPairOptions{Password: []byte(password), HasPassword: true, AllowEncryptedKey: true}
+}
+
 func algorithm(t *testing.T, oid asn1.ObjectIdentifier, params any) pkix.AlgorithmIdentifier {
 	t.Helper()
 	der, err := asn1.Marshal(params)
@@ -261,7 +262,7 @@ func TestCheckKeyPair_ScryptLimitsCheckedBeforeDecrypting(t *testing.T) {
 	for _, key := range [][]byte{scryptKey(t, 2, 1, 1<<21), scryptKey(t, 2, 1<<18, 8)} {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		_, problems := CheckKeyPair(leaf.CertPEM, key, KeyPairOptions{Password: []byte("secret\n"), HasPassword: true, AllowEncryptedKey: true})
+		_, problems := CheckKeyPair(leaf.CertPEM, key, encryptedOpts("secret\n"))
 		runtime.ReadMemStats(&after)
 		require.Len(t, problems, 1)
 		assert.Equal(t, ProblemUnknownKeyEncryption, problems[0].Code)
@@ -317,7 +318,7 @@ func TestCheckKeyPair_LegacyUndecodablePlaintextReportsWrongPassword(t *testing.
 	require.NoError(t, err)
 	keyPEM := pem.EncodeToMemory(block)
 
-	opts := KeyPairOptions{Password: []byte("secret"), HasPassword: true, AllowEncryptedKey: true}
+	opts := encryptedOpts("secret")
 	kp, problems := CheckKeyPair(leaf.CertPEM, keyPEM, opts)
 	require.Nil(t, kp)
 	require.Equal(t, []Problem{wrongPassword()}, problems)

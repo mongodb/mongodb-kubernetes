@@ -22,7 +22,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
-	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
@@ -54,16 +53,12 @@ func caConfigMap(name, key string, ca ...*certtest.CA) *corev1.ConfigMap {
 }
 
 func internalRSHelper(objs ...client.Object) *MongoDBSearchReconcileHelper {
-	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS)
-	return NewMongoDBSearchReconcileHelper(newTestFakeClient(objs...), search, NewEnterpriseResourceSearchSource(tlsEnterpriseMDB(mdbv1.ReplicaSet)), newTestOperatorSearchConfig(), nil, "", nil)
+	return newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS), NewEnterpriseResourceSearchSource(tlsEnterpriseMDB(mdbv1.ReplicaSet)), objs...)
 }
 
 func externalRSHelper(objs ...client.Object) *MongoDBSearchReconcileHelper {
 	spec := externalRSSourceSpec()
-	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, func(s *searchv1.MongoDBSearch) {
-		s.Spec.Source = &searchv1.MongoDBSource{ExternalMongoDBSource: spec}
-	})
-	return NewMongoDBSearchReconcileHelper(newTestFakeClient(objs...), search, NewExternalSearchSource("ns", spec), newTestOperatorSearchConfig(), nil, "", nil)
+	return newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, withExternalSource(spec)), NewExternalSearchSource("ns", spec), objs...)
 }
 
 func computeWarningsWith(t *testing.T, helper *MongoDBSearchReconcileHelper, log *zap.SugaredLogger) tlsCheckResult {
@@ -80,15 +75,12 @@ func computeWarnings(t *testing.T, helper *MongoDBSearchReconcileHelper) tlsChec
 
 func TestComputeTLSWarnings_ExpiredMongotCert(t *testing.T) {
 	ca := newTLSNowCA(t)
-	leaf := ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost),
-		certtest.WithValidity(time.Date(2025, 11, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)))
+	leaf := ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), expiredLeaf())
 	helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("my-ca", "ca-pem", ca))
 
 	res := computeWarnings(t, helper)
 
-	assert.Equal(t, []status.Warning{
-		"TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster 0): certificate expired at 2026-11-01T00:00:00Z. Renew the certificate.",
-	}, res.Warnings)
+	assert.Equal(t, []status.Warning{expiredMongotCertWarning}, res.Warnings)
 }
 
 func TestComputeTLSWarnings_GoodCertsNoWarnings(t *testing.T) {
@@ -155,7 +147,7 @@ func TestComputeTLSWarnings_UnparseableIntermediateChainIsLogOnly(t *testing.T) 
 
 func TestComputeTLSWarnings_PerClusterCopies(t *testing.T) {
 	ca := newTLSNowCA(t)
-	leaf := ca.Issue(t, certtest.WithValidity(time.Date(2025, 11, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)))
+	leaf := ca.Issue(t, expiredLeaf())
 	member := func(index int) kubernetesClient.Client {
 		envoyServer := ca.Issue(t, certtest.WithDNSNames(fmt.Sprintf("mdb-search-search-%d-proxy-svc.ns.svc.cluster.local", index)), validAtTLSNow())
 		return newTestFakeClient(
@@ -167,9 +159,7 @@ func TestComputeTLSWarnings_PerClusterCopies(t *testing.T) {
 	}
 	helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-a": member(0), "cluster-b": member(1)}, newTestFakeClient())
 	withSearchTLS(helper.mdbSearch)
-	spec := externalRSSourceSpec()
-	helper.mdbSearch.Spec.Source.ExternalMongoDBSource = spec
-	helper.db = NewExternalSearchSource("ns", spec)
+	useExternalTLSSource(helper)
 
 	res := computeWarnings(t, helper)
 
@@ -217,7 +207,7 @@ func TestComputeTLSWarnings_Cap(t *testing.T) {
 	for i := range 25 {
 		objs = append(objs, tlsSecret(fmt.Sprintf("mdb-search-search-0-mdb-%d-cert", i), map[string][]byte{"tls.crt": nil, "tls.key": key}))
 	}
-	helper := NewMongoDBSearchReconcileHelper(newTestFakeClient(objs...), search, NewShardedInternalSearchSource(mdb, search), newTestOperatorSearchConfig(), nil, "", nil)
+	helper := newTLSHelper(search, NewShardedInternalSearchSource(mdb, search), objs...)
 
 	res := computeWarnings(t, helper)
 

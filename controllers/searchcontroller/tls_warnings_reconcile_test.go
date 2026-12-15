@@ -28,9 +28,7 @@ type tlsReconcileFixture struct {
 func newTLSReconcileFixture(t *testing.T, leafOpts ...certtest.CertOption) *tlsReconcileFixture {
 	t.Helper()
 	spec := externalRSSourceSpec()
-	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, func(s *searchv1.MongoDBSearch) {
-		s.Spec.Source = &searchv1.MongoDBSource{ExternalMongoDBSource: spec}
-	})
+	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, withExternalSource(spec))
 	ca := newTLSNowCA(t)
 	leaf := ca.Issue(t, append([]certtest.CertOption{certtest.WithDNSNames(internalRSMongotHost)}, leafOpts...)...)
 	central := newTestFakeClient(search, tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("ext-ca", "ca.crt", ca))

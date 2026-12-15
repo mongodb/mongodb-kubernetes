@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -25,6 +26,23 @@ func nsName(name string) types.NamespacedName {
 
 func withSearchTLS(s *searchv1.MongoDBSearch) {
 	s.Spec.Security.TLS = &searchv1.TLS{}
+}
+
+func withExternalSource(spec *searchv1.ExternalMongoDBSource) func(*searchv1.MongoDBSearch) {
+	return func(s *searchv1.MongoDBSearch) {
+		s.Spec.Source = &searchv1.MongoDBSource{ExternalMongoDBSource: spec}
+	}
+}
+
+// useExternalTLSSource points the helper at an external replica set source with TLS on.
+func useExternalTLSSource(helper *MongoDBSearchReconcileHelper) {
+	spec := externalRSSourceSpec()
+	withExternalSource(spec)(helper.mdbSearch)
+	helper.db = NewExternalSearchSource("ns", spec)
+}
+
+func newTLSHelper(search *searchv1.MongoDBSearch, source SearchSourceDBResource, objs ...client.Object) *MongoDBSearchReconcileHelper {
+	return NewMongoDBSearchReconcileHelper(newTestFakeClient(objs...), search, source, newTestOperatorSearchConfig(), nil, "", nil)
 }
 
 func tlsRequirementsFor(t *testing.T, helper *MongoDBSearchReconcileHelper) ([]certRequirement, []caRequirement) {
@@ -59,16 +77,38 @@ func mongotServerReq(secret string, cluster clusterRef, shard string, usageCerta
 	}
 }
 
+func envoyServerReq(secret string, cluster clusterRef, chainCertain bool, names ...requiredName) certRequirement {
+	return certRequirement{
+		Role:          roleEnvoyServer,
+		Secret:        nsName(secret),
+		Cluster:       cluster,
+		ReportMissing: true,
+		Usage:         x509.ExtKeyUsageServerAuth,
+		UsageCertain:  true,
+		ChainCertain:  chainCertain,
+		Names:         names,
+	}
+}
+
+func envoyClientReq(secret string, cluster clusterRef) certRequirement {
+	return certRequirement{
+		Role:          roleEnvoyClient,
+		Secret:        nsName(secret),
+		Cluster:       cluster,
+		ReportMissing: true,
+		Usage:         x509.ExtKeyUsageClientAuth,
+		ChainCertain:  true,
+	}
+}
+
 func TestTLSRequirements_InternalRSNoLB(t *testing.T) {
 	mdb := tlsEnterpriseMDB(mdbv1.ReplicaSet)
 	mdb.Spec.ClusterDomain = "corp.local"
-	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS)
-	c := newTestFakeClient()
-	helper := NewMongoDBSearchReconcileHelper(c, search, NewEnterpriseResourceSearchSource(mdb), newTestOperatorSearchConfig(), nil, "", nil)
+	helper := newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS), NewEnterpriseResourceSearchSource(mdb))
 
 	certs, cas := tlsRequirementsFor(t, helper)
 
-	cluster := clusterRef{Index: 0, Client: c}
+	cluster := clusterRef{Index: 0, Client: helper.client}
 	assert.Equal(t, []certRequirement{
 		mongotServerReq("mdb-search-search-cert", cluster, "", true, true,
 			requiredName{Host: "mdb-search-search-0-0.mdb-search-search-0-svc.ns.svc.corp.local", Certain: true}),
@@ -83,12 +123,11 @@ func TestTLSRequirements_InternalShardedNoLB(t *testing.T) {
 	mdb.Spec.ShardCount = 2
 	mdb.Spec.ClusterDomain = "corp.local"
 	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS)
-	c := newTestFakeClient()
-	helper := NewMongoDBSearchReconcileHelper(c, search, NewShardedInternalSearchSource(mdb, search), newTestOperatorSearchConfig(), nil, "", nil)
+	helper := newTLSHelper(search, NewShardedInternalSearchSource(mdb, search))
 
 	certs, _ := tlsRequirementsFor(t, helper)
 
-	cluster := clusterRef{Index: 0, Client: c}
+	cluster := clusterRef{Index: 0, Client: helper.client}
 	assert.Equal(t, []certRequirement{
 		mongotServerReq("mdb-search-search-0-mdb-0-cert", cluster, "mdb-0", true, true,
 			requiredName{Host: "mdb-search-search-0-mdb-0-0.mdb-search-search-0-mdb-0-svc.ns.svc.corp.local", Certain: true},
@@ -149,16 +188,11 @@ func TestTLSRequirements_ManagedLBMongotNamesUncertain(t *testing.T) {
 }
 
 func TestTLSRequirements_ExternalNoLBNoNames(t *testing.T) {
-	spec := externalRSSourceSpec()
-	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, func(s *searchv1.MongoDBSearch) {
-		s.Spec.Source = &searchv1.MongoDBSource{ExternalMongoDBSource: spec}
-	})
-	c := newTestFakeClient()
-	helper := NewMongoDBSearchReconcileHelper(c, search, NewExternalSearchSource("ns", spec), newTestOperatorSearchConfig(), nil, "", nil)
+	helper := externalRSHelper()
 
 	certs, cas := tlsRequirementsFor(t, helper)
 
-	cluster := clusterRef{Index: 0, Client: c}
+	cluster := clusterRef{Index: 0, Client: helper.client}
 	assert.Equal(t, []certRequirement{mongotServerReq("mdb-search-search-cert", cluster, "", true, false)}, certs)
 	assert.Equal(t, []caRequirement{{Role: caRoleSource, Ref: extCARef(), Cluster: cluster, ReportMissing: true}}, cas)
 }
@@ -168,13 +202,12 @@ func TestTLSRequirements_UnmanagedEndpointWithPort(t *testing.T) {
 	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, func(s *searchv1.MongoDBSearch) {
 		s.Spec.Clusters[0].LoadBalancer = &searchv1.LoadBalancerConfig{Unmanaged: &searchv1.UnmanagedLBConfig{Endpoint: "lb.example.com:27028"}}
 	})
-	c := newTestFakeClient()
-	helper := NewMongoDBSearchReconcileHelper(c, search, NewEnterpriseResourceSearchSource(mdb), newTestOperatorSearchConfig(), nil, "", nil)
+	helper := newTLSHelper(search, NewEnterpriseResourceSearchSource(mdb))
 
 	certs, _ := tlsRequirementsFor(t, helper)
 
 	assert.Equal(t, []certRequirement{
-		mongotServerReq("mdb-search-search-cert", clusterRef{Index: 0, Client: c}, "", false, false,
+		mongotServerReq("mdb-search-search-cert", clusterRef{Index: 0, Client: helper.client}, "", false, false,
 			requiredName{Host: "lb.example.com"}),
 	}, certs)
 }
@@ -224,15 +257,12 @@ func TestTLSRequirements_ClientCerts(t *testing.T) {
 			if !tc.sourceTLS {
 				spec.TLS = nil
 			}
-			search := newTestMongoDBSearch("mdb-search", "ns", func(s *searchv1.MongoDBSearch) {
-				s.Spec.Source = &searchv1.MongoDBSource{ExternalMongoDBSource: spec}
-			}, tc.mod)
-			c := newTestFakeClient()
-			helper := NewMongoDBSearchReconcileHelper(c, search, NewExternalSearchSource("ns", spec), newTestOperatorSearchConfig(), nil, "", nil)
+			search := newTestMongoDBSearch("mdb-search", "ns", withExternalSource(spec), tc.mod)
+			helper := newTLSHelper(search, NewExternalSearchSource("ns", spec))
 
 			certs, _ := tlsRequirementsFor(t, helper)
 
-			assert.Equal(t, tc.want(clusterRef{Index: 0, Client: c}), certs)
+			assert.Equal(t, tc.want(clusterRef{Index: 0, Client: helper.client}), certs)
 		})
 	}
 }
@@ -270,9 +300,8 @@ func TestTLSRequirements_CAs(t *testing.T) {
 			a := newTestFakeClient()
 			b := newTestFakeClient()
 			helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-a": a, "cluster-b": b}, newTestFakeClient())
-			spec := externalRSSourceSpec()
-			helper.mdbSearch.Spec.Source = &searchv1.MongoDBSource{ExternalMongoDBSource: spec, OIDC: tc.oidc}
-			helper.db = NewExternalSearchSource("ns", spec)
+			useExternalTLSSource(helper)
+			helper.mdbSearch.Spec.Source.OIDC = tc.oidc
 
 			_, cas := tlsRequirementsFor(t, helper)
 
@@ -288,9 +317,7 @@ func TestTLSRequirements_SkipsNilClient(t *testing.T) {
 	b := newTestFakeClient()
 	helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-b": b}, newTestFakeClient())
 	withSearchTLS(helper.mdbSearch)
-	spec := externalRSSourceSpec()
-	helper.mdbSearch.Spec.Source.ExternalMongoDBSource = spec
-	helper.db = NewExternalSearchSource("ns", spec)
+	useExternalTLSSource(helper)
 
 	certs, cas := tlsRequirementsFor(t, helper)
 
@@ -329,30 +356,6 @@ func requirementsWithRoles(certs []certRequirement, roles ...certRole) []certReq
 	return out
 }
 
-func envoyServerReq(secret string, cluster clusterRef, chainCertain bool, names ...requiredName) certRequirement {
-	return certRequirement{
-		Role:          roleEnvoyServer,
-		Secret:        nsName(secret),
-		Cluster:       cluster,
-		ReportMissing: true,
-		Usage:         x509.ExtKeyUsageServerAuth,
-		UsageCertain:  true,
-		ChainCertain:  chainCertain,
-		Names:         names,
-	}
-}
-
-func envoyClientReq(secret string, cluster clusterRef) certRequirement {
-	return certRequirement{
-		Role:          roleEnvoyClient,
-		Secret:        nsName(secret),
-		Cluster:       cluster,
-		ReportMissing: true,
-		Usage:         x509.ExtKeyUsageClientAuth,
-		ChainCertain:  true,
-	}
-}
-
 func TestTLSRequirements_EnvoyRows(t *testing.T) {
 	managedLB := func(s *searchv1.MongoDBSearch) {
 		s.Spec.Clusters[0].LoadBalancer = &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}
@@ -361,13 +364,11 @@ func TestTLSRequirements_EnvoyRows(t *testing.T) {
 	t.Run("internal replica set", func(t *testing.T) {
 		mdb := tlsEnterpriseMDB(mdbv1.ReplicaSet)
 		mdb.Spec.ClusterDomain = "corp.local"
-		search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, managedLB)
-		c := newTestFakeClient()
-		helper := NewMongoDBSearchReconcileHelper(c, search, NewEnterpriseResourceSearchSource(mdb), newTestOperatorSearchConfig(), nil, "", nil)
+		helper := newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, managedLB), NewEnterpriseResourceSearchSource(mdb))
 
 		certs, _ := tlsRequirementsFor(t, helper)
 
-		cluster := clusterRef{Index: 0, Client: c}
+		cluster := clusterRef{Index: 0, Client: helper.client}
 		assert.Equal(t, []certRequirement{
 			envoyClientReq("mdb-search-search-lb-0-client-cert", cluster),
 			envoyServerReq("mdb-search-search-lb-0-cert", cluster, true,
@@ -380,12 +381,11 @@ func TestTLSRequirements_EnvoyRows(t *testing.T) {
 		mdb.Spec.ShardCount = 2
 		mdb.Spec.ClusterDomain = "corp.local"
 		search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, managedLB)
-		c := newTestFakeClient()
-		helper := NewMongoDBSearchReconcileHelper(c, search, NewShardedInternalSearchSource(mdb, search), newTestOperatorSearchConfig(), nil, "", nil)
+		helper := newTLSHelper(search, NewShardedInternalSearchSource(mdb, search))
 
 		certs, _ := tlsRequirementsFor(t, helper)
 
-		cluster := clusterRef{Index: 0, Client: c}
+		cluster := clusterRef{Index: 0, Client: helper.client}
 		assert.Equal(t, []certRequirement{
 			envoyClientReq("mdb-search-search-lb-0-client-cert", cluster),
 			envoyServerReq("mdb-search-search-lb-0-cert", cluster, true,
