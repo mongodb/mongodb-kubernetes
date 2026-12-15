@@ -63,3 +63,7 @@ func (r *externalSearchResource) HostSeeds(shardName string) ([]string, error) {
 
 	return r.spec.HostAndPorts, nil
 }
+
+func (r *externalSearchResource) ClusterDomain() string {
+	return defaultClusterDomain
+}

@@ -89,9 +89,7 @@ func TestSourceTLSConfig_CARef(t *testing.T) {
 func TestSourceClusterDomain(t *testing.T) {
 	mdb := tlsEnterpriseMDB(mdbv1.ReplicaSet)
 	mdb.Spec.ClusterDomain = "corp.local"
-	cd, ok := NewEnterpriseResourceSearchSource(mdb).(ClusterDomainSource)
-	require.True(t, ok)
-	assert.Equal(t, "corp.local", cd.ClusterDomain())
+	assert.Equal(t, "corp.local", NewEnterpriseResourceSearchSource(mdb).ClusterDomain())
 
 	sharded := tlsEnterpriseMDB(mdbv1.ShardedCluster)
 	sharded.Spec.ClusterDomain = "corp.local"
@@ -99,10 +97,8 @@ func TestSourceClusterDomain(t *testing.T) {
 
 	comm := tlsCommunityMDBC(true)
 	comm.Spec.ClusterDomain = "corp.local"
-	cd, ok = NewCommunityResourceSearchSource(comm).(ClusterDomainSource)
-	require.True(t, ok)
-	assert.Equal(t, "corp.local", cd.ClusterDomain())
+	assert.Equal(t, "corp.local", NewCommunityResourceSearchSource(comm).ClusterDomain())
 
-	_, ok = NewExternalSearchSource("ns", &searchv1.ExternalMongoDBSource{}).(ClusterDomainSource)
-	assert.False(t, ok)
+	assert.Equal(t, "cluster.local", NewExternalSearchSource("ns", &searchv1.ExternalMongoDBSource{}).ClusterDomain())
+	assert.Equal(t, "cluster.local", NewShardedExternalSearchSource("ns", &searchv1.ExternalMongoDBSource{}).ClusterDomain())
 }

@@ -91,6 +91,7 @@ type SearchSourceDBResource interface {
 	HostSeeds(shardName string) ([]string, error)
 	Validate() error
 	ResourceType() mdb.ResourceType
+	ClusterDomain() string
 }
 
 // SearchSourceShardedDeployment extends SearchSourceDBResource for sharded MongoDB clusters.
@@ -120,10 +121,8 @@ type SourceCARef struct {
 	Key  string
 }
 
-// ClusterDomainSource is implemented by sources that know their Kubernetes cluster domain.
-type ClusterDomainSource interface {
-	ClusterDomain() string
-}
+// defaultClusterDomain is the cluster domain of sources that do not declare one.
+const defaultClusterDomain = "cluster.local"
 
 type TLSSourceConfig struct {
 	CAFileName       string

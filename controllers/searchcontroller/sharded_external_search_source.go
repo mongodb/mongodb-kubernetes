@@ -130,3 +130,7 @@ func (r *ShardedExternalSearchSource) MongosHostsAndPorts() []string {
 func (r *ShardedExternalSearchSource) GetUnmanagedLBEndpointForShard(shardName string) string {
 	return ""
 }
+
+func (r *ShardedExternalSearchSource) ClusterDomain() string {
+	return defaultClusterDomain
+}

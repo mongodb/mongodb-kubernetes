@@ -84,10 +84,7 @@ func (r *MongoDBSearchReconcileHelper) tlsRequirements(plan reconcilePlan) ([]ce
 	internal := !search.IsExternalMongoDBSource()
 	sourceTLS := r.db.TLSConfig()
 
-	clusterDomain := "cluster.local"
-	if s, ok := r.db.(ClusterDomainSource); ok {
-		clusterDomain = s.ClusterDomain()
-	}
+	clusterDomain := r.db.ClusterDomain()
 	// mongos dials the first shard's proxy Service when there is no LB; see GetMongosConfigParametersForSharded.
 	firstShard := ""
 	if s, ok := r.db.(SearchSourceShardedDeployment); ok && len(s.GetShardNames()) > 0 {
