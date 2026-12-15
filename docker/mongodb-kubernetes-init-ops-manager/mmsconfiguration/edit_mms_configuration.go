@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"golang.org/x/xerrors"
@@ -22,14 +21,13 @@ const (
 	// keep in sync with AppDBConnectionStringPath constant from "github.com/mongodb/mongodb-kubernetes/controllers/operator/construct" package.
 	// currently we cannot reference code from outside of docker/mongodb-kubernetes-init-ops-manager
 	// because this folder is set as the docker build context (configured in inventories/init_om.yaml)
-	appDbConnectionStringFilePath = ".mongodb-mms-connection-string/connectionString"
-	confFileName                  = "conf/mms.conf"
-	propertiesFileName            = "conf/conf-mms.properties"
+	appDbConnectionStringPath     = "/mongodb-ops-manager/.mongodb-mms-connection-string"
+	appDbConnectionStringFilePath = appDbConnectionStringPath + "/connectionString"
 	// keep in sync with MmsMongoUri constant from github.com/mongodb/mongodb-kubernetes/pkg/util
 	appDbUriKey = "mongo.mongoUri"
 )
 
-func updateConfFile(root *os.Root, confFile string) error {
+func updateConfFile(confFile string) error {
 	confFilePropertyName := mmsJvmParamsVar
 	var isBackupDaemon bool
 	if _, isBackupDaemon = os.LookupEnv(backupDaemon); isBackupDaemon { // nolint:forbidigo
@@ -57,7 +55,7 @@ func updateConfFile(root *os.Root, confFile string) error {
 	newMmsJvmParams := fmt.Sprintf(propOverwriteFmt, confFilePropertyName, confFilePropertyName, jvmParams)
 	fmt.Printf("Writing %s to %s\n", newMmsJvmParams, confFile)
 
-	return writeJvmParamsToFile(root, confFile, getJvmParamDocString()+newMmsJvmParams+lineBreak)
+	return writeJvmParamsToFile(confFile, getJvmParamDocString()+newMmsJvmParams+lineBreak)
 }
 
 // getHostnameFQDN returns the FQDN name for this Pod, which is the Pod's hostname
@@ -110,10 +108,10 @@ func getHostnameFQDN() (string, error) {
 	return strings.TrimRight(longestFQDN, "."), nil
 }
 
-func getMmsProperties(root *os.Root) (map[string]string, error) {
+func getMmsProperties() (map[string]string, error) {
 	newProperties := getOmPropertiesFromEnvVars()
 
-	appDbConnectionString, err := root.ReadFile(appDbConnectionStringFilePath)
+	appDbConnectionString, err := os.ReadFile(appDbConnectionStringFilePath)
 	if err != nil {
 		return nil, err
 	}
@@ -124,36 +122,30 @@ func getMmsProperties(root *os.Root) (map[string]string, error) {
 	return newProperties, nil
 }
 
-func updatePropertiesFile(root *os.Root, propertiesFile string, newProperties map[string]string) error {
-	lines, err := readLinesFromFile(root, propertiesFile)
+func updatePropertiesFile(propertiesFile string, newProperties map[string]string) error {
+	lines, err := readLinesFromFile(propertiesFile)
 	if err != nil {
 		return err
 	}
 
 	lines = updateMmsProperties(lines, newProperties)
 	fmt.Printf("Updating configuration properties file %s\n", propertiesFile)
-	err = writeLinesToFile(root, propertiesFile, lines)
+	err = writeLinesToFile(propertiesFile, lines)
 	return err
 }
 
-func readLinesFromFile(root *os.Root, name string) ([]string, error) {
-	if err := validateConfigFileName(name); err != nil {
-		return nil, err
-	}
-	input, err := root.ReadFile(name)
+func readLinesFromFile(name string) ([]string, error) {
+	input, err := os.ReadFile(name)
 	if err != nil {
 		return nil, xerrors.Errorf("error reading file %s: %w", name, err)
 	}
 	return strings.Split(string(input), lineBreak), nil
 }
 
-func writeLinesToFile(root *os.Root, name string, lines []string) error {
-	if err := validateConfigFileName(name); err != nil {
-		return err
-	}
+func writeLinesToFile(name string, lines []string) error {
 	output := strings.Join(lines, lineBreak)
 
-	err := root.WriteFile(name, []byte(output), 0o644)
+	err := os.WriteFile(name, []byte(output), 0o644) // nolint:gosec
 	if err != nil {
 		return xerrors.Errorf("error writing to file %s: %w", name, err)
 	}
@@ -163,39 +155,19 @@ func writeLinesToFile(root *os.Root, name string, lines []string) error {
 // writeJvmParamsToFile strips any previously written operator JVM blocks from
 // the conf file, then writes the cleaned content back together with the new
 // block. This ensures the file stays idempotent across multiple pod cycles.
-func writeJvmParamsToFile(root *os.Root, name string, block string) error {
-	if err := validateConfigFileName(name); err != nil {
-		return err
-	}
-	existing, err := root.ReadFile(name)
+func writeJvmParamsToFile(name string, block string) error {
+	existing, err := os.ReadFile(name)
 	if err != nil {
 		return xerrors.Errorf("error reading file %s: %w", name, err)
 	}
 
 	cleaned := removeOperatorJvmBlocks(string(existing))
 
-	err = root.WriteFile(name, []byte(cleaned+block), 0o644)
+	err = os.WriteFile(name, []byte(cleaned+block), 0o644) // nolint:gosec
 	if err != nil {
 		return xerrors.Errorf("error writing to file %s: %w", name, err)
 	}
 	return nil
-}
-
-func validateConfigFileName(name string) error {
-	if name != confFileName && name != propertiesFileName {
-		return fmt.Errorf("unsupported configuration file %q", name)
-	}
-	return nil
-}
-
-func resolveConfigArguments(mmsHome, confArgument, propertiesArgument string) (string, string, error) {
-	cleanMMSHome := filepath.Clean(mmsHome)
-	expectedConfPath := filepath.Join(cleanMMSHome, confFileName)
-	expectedPropertiesPath := filepath.Join(cleanMMSHome, propertiesFileName)
-	if filepath.Clean(confArgument) != expectedConfPath || filepath.Clean(propertiesArgument) != expectedPropertiesPath {
-		return "", "", fmt.Errorf("configuration arguments must be %q and %q", expectedConfPath, expectedPropertiesPath)
-	}
-	return confFileName, propertiesFileName, nil
 }
 
 // removeOperatorJvmBlocks removes every JVM parameter block that a previous
@@ -267,39 +239,20 @@ func main() {
 		fmt.Printf("Incorrect arguments %s, must specify path to conf file and path to properties file"+lineBreak, os.Args[1:])
 		os.Exit(1)
 	}
-	if err := editMmsConfiguration(os.Args[1], os.Args[2]); err != nil {
+	confFile := os.Args[1]
+	propertiesFile := os.Args[2]
+	if err := updateConfFile(confFile); err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
-}
 
-func editMmsConfiguration(confArgument, propertiesArgument string) (err error) {
-	mmsHome := os.Getenv("MMS_HOME") //nolint:forbidigo // MMS_HOME selects the trusted installation root.
-	if mmsHome == "" {
-		mmsHome = "/mongodb-ops-manager"
-	}
-	mmsHome = filepath.Clean(mmsHome)
-	root, err := os.OpenRoot(mmsHome)
+	newProperties, err := getMmsProperties()
 	if err != nil {
-		return err
+		fmt.Println(err)
+		os.Exit(1)
 	}
-	defer func() {
-		err = errors.Join(err, root.Close())
-	}()
-	confFile, propertiesFile, err := resolveConfigArguments(mmsHome, confArgument, propertiesArgument)
-	if err != nil {
-		return err
+	if err := updatePropertiesFile(propertiesFile, newProperties); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
 	}
-	if err := updateConfFile(root, confFile); err != nil {
-		return err
-	}
-
-	newProperties, err := getMmsProperties(root)
-	if err != nil {
-		return err
-	}
-	if err := updatePropertiesFile(root, propertiesFile, newProperties); err != nil {
-		return err
-	}
-	return nil
 }

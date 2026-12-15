@@ -348,7 +348,7 @@ func buildVoyageRouterVirtualHost() *routev3.VirtualHost {
 				PathSpecifier: &routev3.RouteMatch_Prefix{Prefix: "/"},
 				Headers: []*routev3.HeaderMatcher{{
 					Name:                 voyageRouterInternalHeader,
-					HeaderMatchSpecifier: &routev3.HeaderMatcher_StringMatch{StringMatch: &matcherv3.StringMatcher{MatchPattern: &matcherv3.StringMatcher_Exact{Exact: cluster}}},
+					HeaderMatchSpecifier: &routev3.HeaderMatcher_ExactMatch{ExactMatch: cluster},
 				}},
 			},
 			Action: &routev3.Route_Route{Route: &routev3.RouteAction{

@@ -1708,7 +1708,7 @@ func (m *MongoDbSpec) GetTLSConfig() *TLSConfig {
 // these are replaced with an empty instance to prevent nil references by calling InitDefaults
 func (m *MongoDB) UnmarshalJSON(data []byte) error {
 	type MongoDBJSON *MongoDB
-	if err := json.Unmarshal(data, MongoDBJSON(m)); err != nil {
+	if err := json.Unmarshal(data, (MongoDBJSON)(m)); err != nil {
 		return err
 	}
 

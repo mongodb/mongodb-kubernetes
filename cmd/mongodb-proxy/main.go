@@ -93,7 +93,6 @@ func run(log *zap.SugaredLogger, listen string) error {
 // log has only stdout and stderr. tail -F reopens the file by name when mongod renames it at start and on rotation,
 // and waits while the file does not exist. -n0 skips the lines of an earlier run.
 func followLog(log *zap.SugaredLogger, path string) (stop func()) {
-	// #nosec G702 -- Uses the fixed tail executable and direct arguments, without a shell.
 	tail := exec.Command("tail", "-F", "-n0", path)
 	tail.Stdout, tail.Stderr = os.Stdout, os.Stderr
 	if err := tail.Start(); err != nil {

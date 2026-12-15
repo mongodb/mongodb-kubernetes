@@ -80,7 +80,7 @@ type AppDBSpec struct {
 	// automation agent. Configure agent options, including log level and rotation, via
 	// spec.appDB.agent. Remove this field from your configuration.
 	// +optional
-	MonitoringAgent mdbv1.MonitoringAgentConfig `json:"monitoringAgent,omitempty,omitzero"`
+	MonitoringAgent mdbv1.MonitoringAgentConfig `json:"monitoringAgent,omitempty"`
 	ConnectionSpec  `json:",inline"`
 
 	// PasswordSecretKeyRef contains a reference to the secret which contains the password
@@ -344,7 +344,7 @@ func (b *AppDbBuilder) Build() *AppDBSpec {
 
 func (m *AppDBSpec) UnmarshalJSON(data []byte) error {
 	type MongoDBJSON *AppDBSpec
-	if err := json.Unmarshal(data, MongoDBJSON(m)); err != nil {
+	if err := json.Unmarshal(data, (MongoDBJSON)(m)); err != nil {
 		return err
 	}
 

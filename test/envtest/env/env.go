@@ -15,7 +15,6 @@
 package env
 
 import (
-	"flag"
 	"fmt"
 	"net"
 	"os"
@@ -96,11 +95,6 @@ var shared *TestEnv
 //
 // Tests access the environment through Shared.
 func RunShared(m *testing.M, opts ...Option) int {
-	flag.Parse()
-	if testing.Short() {
-		return m.Run()
-	}
-
 	testEnv, err := start(opts...)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "failed to start the envtest control plane; run `make envtest-assets` to download the required binaries: %v\n", err)
@@ -121,9 +115,6 @@ func RunShared(m *testing.M, opts ...Option) int {
 // package's TestMain. It fails the test immediately if RunShared was not used.
 func Shared(t *testing.T) *TestEnv {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("envtest shared environment is unavailable in short mode")
-	}
 	require.NotNil(t, shared, "no shared envtest environment; call env.RunShared from the package's TestMain")
 	return shared
 }
