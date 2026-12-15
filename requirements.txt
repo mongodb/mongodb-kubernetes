@@ -23,6 +23,8 @@ GitPython==3.2.1
 setuptools>=84.2.1 # not directly required, pinned by Snyk to avoid a vulnerability
 opentelemetry-api==1.45.2
 opentelemetry-sdk==1.45.2
+# Decodes the OTLP exports recorded in the search metrics forwarder e2e tests
+opentelemetry-proto==1.45.2
 # grpcio segfaults at process exit on s390x + Python 3.13 and is pulled by pytest-opentelemetry
 pytest-opentelemetry==2.0.0 ; platform_machine != "s390x"
 grpcio==1.85.3 ; platform_machine != "s390x"
