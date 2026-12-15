@@ -466,8 +466,21 @@ type CABundle struct {
 	Usable []*x509.Certificate
 }
 
-// CheckCABundle parses a PEM CA bundle and keeps the certificates that are CAs
-// and valid at now. Ignored individual certificates are reported as
+// selfSigned reports whether cert is signed by its own key. Verifiers accept such a
+// certificate as a trust anchor for itself even when it is not CA:TRUE. A signature
+// algorithm Go no longer accepts, such as SHA-1, does not disqualify it.
+func selfSigned(cert *x509.Certificate) bool {
+	if !bytes.Equal(cert.RawIssuer, cert.RawSubject) {
+		return false
+	}
+	err := cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature)
+	var insecure x509.InsecureAlgorithmError
+	return err == nil || errors.As(err, &insecure)
+}
+
+// CheckCABundle parses a PEM CA bundle and keeps the certificates that are valid
+// at now and can be trust anchors: CAs, version 1 certificates and self-signed
+// certificates. Ignored individual certificates are reported as
 // ProblemCAIgnoredCert, which callers are expected to only log.
 func CheckCABundle(pemData []byte, now time.Time) (*CABundle, []Problem) {
 	bundle := &CABundle{Pool: x509.NewCertPool()}
@@ -498,7 +511,7 @@ func CheckCABundle(pemData []byte, now time.Time) (*CABundle, []Problem) {
 			reason = "expired at " + formatTime(cert.NotAfter)
 		case now.Before(cert.NotBefore):
 			reason = "not valid until " + formatTime(cert.NotBefore)
-		case !cert.IsCA:
+		case !cert.IsCA && cert.Version != 1 && !selfSigned(cert):
 			reason = "not a CA"
 		}
 		if reason != "" {

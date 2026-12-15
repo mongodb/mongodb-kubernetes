@@ -397,6 +397,26 @@ func TestCheckCABundle(t *testing.T) {
 		assert.Contains(t, problems[0].Detail+problems[1].Detail, "not a CA")
 	})
 
+	t.Run("self-signed non-CA certificate is its own trust anchor", func(t *testing.T) {
+		self := certtest.SelfSigned(t)
+		require.False(t, self.Cert.IsCA)
+		b, problems := CheckCABundle(self.CertPEM, now)
+		assert.Nil(t, problems)
+		require.NotNil(t, b)
+		assert.Len(t, b.Usable, 1)
+		assert.Nil(t, CheckChain(&KeyPair{Leaf: self.Cert}, b.Pool, now))
+	})
+
+	t.Run("version 1 self-signed SHA-1 certificate", func(t *testing.T) {
+		data, err := os.ReadFile("testdata/v1-self-signed.crt")
+		require.NoError(t, err)
+		b, problems := CheckCABundle(data, now)
+		assert.Nil(t, problems)
+		require.NotNil(t, b)
+		require.Len(t, b.Usable, 1)
+		assert.Equal(t, 1, b.Usable[0].Version)
+	})
+
 	t.Run("only expired", func(t *testing.T) {
 		_, problems := CheckCABundle(expiredCA.CertPEM, now)
 		require.Len(t, problems, 2)

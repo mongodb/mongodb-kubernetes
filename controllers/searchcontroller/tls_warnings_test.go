@@ -90,12 +90,24 @@ func TestComputeTLSWarnings_ExpiredMongotCert(t *testing.T) {
 
 func TestComputeTLSWarnings_GoodCertsNoWarnings(t *testing.T) {
 	ca := newTLSNowCA(t)
-	leaf := ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
-	helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("my-ca", "ca-pem", ca))
+	selfSigned := certtest.SelfSigned(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
+	tests := []struct {
+		name     string
+		leaf     certtest.Leaf
+		sourceCA *certtest.CA
+	}{
+		{"issued by the source CA", ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow()), ca},
+		{"self-signed non-CA certificate as its own CA", selfSigned, &certtest.CA{CertPEM: selfSigned.CertPEM}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(tc.leaf)), caConfigMap("my-ca", "ca-pem", tc.sourceCA))
 
-	res := computeWarnings(t, helper)
+			res := computeWarnings(t, helper)
 
-	assert.Empty(t, res.Warnings)
+			assert.Empty(t, res.Warnings)
+		})
+	}
 }
 
 func TestComputeTLSWarnings_WrongCAInternalWarnsExternalLogs(t *testing.T) {
