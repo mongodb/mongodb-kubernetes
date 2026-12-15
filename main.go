@@ -780,7 +780,7 @@ func getOperatorEnv() util.OperatorEnvironment {
 	operatorEnv := util.OperatorEnvironment(operatorFromEnv)
 	if !validateOperatorEnv(operatorEnv) {
 		operatorEnvOnce.Do(func() {
-			golog.Printf("Configured OPERATOR_ENV is unrecognized. Must be one of %v", operatorEnvironments)
+			golog.Printf("Configured environment %s, not recognized. Must be one of %v", operatorEnv, operatorEnvironments)
 			golog.Printf("Using default environment, %s, instead", util.OperatorEnvironmentDev)
 		})
 		operatorEnv = util.OperatorEnvironmentDev
@@ -810,7 +810,7 @@ func getBuildSettingsString() string {
 		if quoteValue(value) {
 			value = strconv.Quote(value)
 		}
-		fmt.Fprintf(&buf, "build\t%s=%s\n", key, value)
+		buf.WriteString(fmt.Sprintf("build\t%s=%s\n", key, value))
 	}
 	return buf.String()
 }

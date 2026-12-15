@@ -213,7 +213,6 @@ func (c *Client) Do(req *Request) (*http.Response, error) {
 		return nil, fmt.Errorf("retry: nil request")
 	}
 	hc := c.httpClient()
-	// #nosec G704 -- The caller's configuration owns and approves the retry destination; private and loopback endpoints are intentionally supported.
 	return c.do(req, func(r *http.Request) (*http.Response, error) { return hc.Do(r) })
 }
 

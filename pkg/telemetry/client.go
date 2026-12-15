@@ -92,7 +92,7 @@ func NewClient(retryClient *retry.Client) (*Client, error) {
 	c.OnResponseProcessed(func(resp *atlas.Response) {
 		var respHeaders strings.Builder
 		for key, value := range resp.Header {
-			fmt.Fprintf(&respHeaders, "%v: %v\n", key, strings.Join(value, " "))
+			respHeaders.WriteString(fmt.Sprintf("%v: %v\n", key, strings.Join(value, " ")))
 		}
 
 		Logger.Debugf(`request:

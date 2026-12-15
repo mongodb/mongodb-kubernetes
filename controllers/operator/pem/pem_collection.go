@@ -21,7 +21,6 @@ func (p Collection) GetHash() (string, error) {
 	// this relies on the implementation detail that json.Marshal sorts the keys
 	// in a map when performing the serialisation, thus resulting in a
 	// deterministic representation of the struct
-	// #nosec G117 -- Marshaled PEM (including private-key bytes) is only in-memory hash input; it is not logged or persisted.
 	jsonBytes, err := json.Marshal(p.PemFiles)
 	if err != nil {
 		// this should never happen

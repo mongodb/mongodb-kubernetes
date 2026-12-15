@@ -317,7 +317,7 @@ func SetupCertificates(t *testing.T, config TestConfig, resourceName string, use
 	helmArgs := map[string]string{
 		"resourceName":   resourceName,
 		"useX509":        strconv.FormatBool(useX509),
-		"sampleX509User": strconv.FormatBool(userX509Cert),
+		"sampleX509User": strconv.FormatBool((userX509Cert)),
 		"namespace":      config.Namespace,
 	}
 	helmFlags := map[string]string{

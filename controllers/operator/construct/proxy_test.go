@@ -79,11 +79,10 @@ func TestReadProxyVarsFromEnv(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lookupEnv := func(key string) (string, bool) {
-				value, ok := tt.operatorEnv[key]
-				return value, ok
+			for key, val := range tt.operatorEnv {
+				t.Setenv(key, val)
 			}
-			assert.Equal(t, tt.expectedVars, readDatabaseProxyVarsFromEnv(lookupEnv))
+			assert.Equal(t, ReadDatabaseProxyVarsFromEnv(), tt.expectedVars)
 		})
 	}
 }

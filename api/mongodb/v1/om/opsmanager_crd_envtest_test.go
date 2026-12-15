@@ -455,6 +455,9 @@ func TestOpsManagerCELValidation_AppDBOrExternalRefRequired(t *testing.T) {
 			mutate: func(om *omv1.MongoDBOpsManager) {
 				om.Spec.AppDB = &omv1.AppDBSpec{
 					Version: "6.0.0",
+					MonitoringAgent: mdbv1.MonitoringAgentConfig{
+						StartupParameters: mdbv1.StartupParameters{},
+					},
 				}
 			},
 		},
@@ -521,7 +524,8 @@ func TestOpsManagerCELValidation_ExternalAppDBTopologyTransition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			name := fmt.Sprintf("cel-topology-%d", i)
 			appDB := &omv1.AppDBSpec{
-				Version: "6.0.0",
+				Version:         "6.0.0",
+				MonitoringAgent: mdbv1.MonitoringAgentConfig{StartupParameters: mdbv1.StartupParameters{}},
 			}
 			if tc.initialAppDBMC {
 				appDB.Topology = omv1.ClusterTopologyMultiCluster

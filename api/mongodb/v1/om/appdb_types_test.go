@@ -1,22 +1,12 @@
 package om
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 )
-
-func TestAppDBSpecMarshalOmitsZeroMonitoringAgent(t *testing.T) {
-	data, err := json.Marshal(AppDBSpec{})
-	assert.NoError(t, err)
-
-	var fields map[string]json.RawMessage
-	assert.NoError(t, json.Unmarshal(data, &fields))
-	assert.NotContains(t, fields, "monitoringAgent")
-}
 
 func TestAppDBManagedCAConfigMapName(t *testing.T) {
 	tests := []struct {

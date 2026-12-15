@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
@@ -81,10 +82,11 @@ func (h *licenseEnvHarness) createOM(mutate func(*omv1.MongoDBOpsManager)) *omv1
 	if mutate != nil {
 		mutate(om)
 	}
-	// Keep only the AppDB fields needed by these tests.
+	// The CRD requires startupOptions whenever monitoringAgent is sent, and the typed client always sends it.
 	om.Spec.AppDB = &omv1.AppDBSpec{
-		Version: om.Spec.AppDB.Version,
-		Members: om.Spec.AppDB.Members,
+		Version:         om.Spec.AppDB.Version,
+		Members:         om.Spec.AppDB.Members,
+		MonitoringAgent: mdbv1.MonitoringAgentConfig{StartupParameters: mdbv1.StartupParameters{}},
 	}
 	require.NoError(h.t, h.client.Create(h.ctx, om))
 	h.t.Cleanup(func() { _ = h.client.Delete(h.ctx, om) })

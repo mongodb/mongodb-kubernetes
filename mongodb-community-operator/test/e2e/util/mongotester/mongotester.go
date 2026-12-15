@@ -279,22 +279,19 @@ func (m *Tester) connectivityCheck(shouldSucceed bool, opts ...OptionApplier) fu
 
 func (m *Tester) WaitForRotatedCertificate(mdb mdbv1.MongoDBCommunity, initialCertSerialNumber *big.Int) func(*testing.T) {
 	return func(t *testing.T) {
-		tlsConfig, err := getClientTLSConfig(m.ctx, mdb)
+		tls, err := getClientTLSConfig(m.ctx, mdb)
 		assert.NoError(t, err)
 
 		// Reject all server certificates that don't have the expected serial number
-		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return fmt.Errorf("no peer certificates presented")
-			}
-			cert := state.PeerCertificates[0]
+		tls.VerifyPeerCertificate = func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
+			cert := verifiedChains[0][0]
 			if initialCertSerialNumber.Cmp(cert.SerialNumber) == 0 {
 				return fmt.Errorf("certificate serial number has not changed: %s", cert.SerialNumber)
 			}
 			return nil
 		}
 
-		if err := m.ensureClient(m.ctx, &options.ClientOptions{TLSConfig: tlsConfig}); err != nil {
+		if err := m.ensureClient(m.ctx, &options.ClientOptions{TLSConfig: tls}); err != nil {
 			t.Fatal(err)
 		}
 

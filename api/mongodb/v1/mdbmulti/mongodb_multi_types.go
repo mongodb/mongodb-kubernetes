@@ -500,7 +500,7 @@ func (m *MongoDBMultiCluster) GetLastAdditionalMongodConfig() map[string]any {
 // these are replaced with an empty instance to prevent nil references
 func (m *MongoDBMultiCluster) UnmarshalJSON(data []byte) error {
 	type MongoDBJSON *MongoDBMultiCluster
-	if err := json.Unmarshal(data, MongoDBJSON(m)); err != nil {
+	if err := json.Unmarshal(data, (MongoDBJSON)(m)); err != nil {
 		return err
 	}
 
