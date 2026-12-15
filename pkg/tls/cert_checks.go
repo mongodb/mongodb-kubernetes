@@ -242,7 +242,7 @@ func unknownKeyEncryption(reason string) Problem {
 // PBKDF2 with 2048 iterations and scrypt with N=16384, r=8, p=1.
 const (
 	maxPBKDF2Iterations = 10_000_000
-	maxScryptMemory     = 64 << 20 // scrypt uses 128*N*r bytes
+	maxScryptMemory     = 64 << 20 // scrypt allocates 128*N*r + 128*r*p + 256*r bytes
 	maxScryptWork       = 1 << 22  // N*r*p
 )
 
@@ -326,13 +326,32 @@ func checkPKCS8Encryption(der []byte) []Problem {
 			kdf.N < 2 || kdf.N&(kdf.N-1) != 0 || kdf.R < 1 || kdf.P < 1 || (kdf.KeyLength != 0 && kdf.KeyLength != cipher.keySize) {
 			return unknown("malformed scrypt parameters")
 		}
-		if kdf.N > maxScryptMemory/128/kdf.R || kdf.N*kdf.R > maxScryptWork/kdf.P {
+		if !scryptWithinLimits(kdf.N, kdf.R, kdf.P) {
 			return unknown(fmt.Sprintf("scrypt parameters N=%d, r=%d, p=%d are above the operator's limits", kdf.N, kdf.R, kdf.P))
 		}
 	default:
 		return unknown("key derivation " + params.KDF.Algorithm.String())
 	}
 	return nil
+}
+
+// scryptWithinLimits reports whether scrypt's buffers (V: 128*N*r, B: 128*r*p, XY: 256*r bytes)
+// fit in maxScryptMemory and N*r*p fits in maxScryptWork. Every bound divides before it
+// multiplies, so no product overflows.
+func scryptWithinLimits(n, r, p int) bool {
+	left := maxScryptMemory
+	if r > left/256 {
+		return false
+	}
+	left -= 256 * r
+	if n > left/128/r {
+		return false
+	}
+	left -= 128 * n * r
+	if p > left/128/r {
+		return false
+	}
+	return n*r <= maxScryptWork/p
 }
 
 func wrongPassword() Problem {

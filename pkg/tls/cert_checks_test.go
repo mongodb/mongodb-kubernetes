@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -60,6 +61,8 @@ func TestCheckKeyPair(t *testing.T) {
 	}{make([]byte, 8), 2048}), make([]byte, 64))
 	bigIterations := encryptedPKCS8(t, pbes2(t, pbkdf2(1<<40, oidHMACWithSHA256), aes256CBC, make([]byte, 16)), make([]byte, 64))
 	bigScrypt := encryptedPKCS8(t, pbes2(t, scrypt(1<<20, 8, 1), aes256CBC, make([]byte, 16)), make([]byte, 64))
+	bigScryptP := scryptKey(t, 2, 1, 1<<21)
+	bigScryptR := scryptKey(t, 2, 1<<18, 8)
 	sha512PRF := encryptedPKCS8(t, pbes2(t, pbkdf2(2048, asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 11}), aes256CBC, make([]byte, 16)), make([]byte, 64))
 	shortIV := encryptedPKCS8(t, pbes2(t, pbkdf2(2048, oidHMACWithSHA256), aes256CBC, make([]byte, 8)), make([]byte, 64))
 	aes256GCM := encryptedPKCS8(t, pbes2(t, pbkdf2(2048, oidHMACWithSHA256), asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 46}, make([]byte, 16)), make([]byte, 64))
@@ -143,6 +146,14 @@ func TestCheckKeyPair(t *testing.T) {
 			problems: unknownEncryption("scrypt parameters N=1048576, r=8, p=1 are above the operator's limits"),
 		},
 		{
+			name: "pkcs8 scrypt parallelism buffer above the limit", cert: ecLeaf.CertPEM, key: bigScryptP, opts: encryptedOpts("secret"),
+			problems: unknownEncryption("scrypt parameters N=2, r=1, p=2097152 are above the operator's limits"),
+		},
+		{
+			name: "pkcs8 scrypt block size above the limit", cert: ecLeaf.CertPEM, key: bigScryptR, opts: encryptedOpts("secret"),
+			problems: unknownEncryption("scrypt parameters N=2, r=262144, p=8 are above the operator's limits"),
+		},
+		{
 			name: "legacy password with trailing newline", cert: rsaLeaf.CertPEM, key: legacy, leafCN: "leaf",
 			opts: encryptedOpts("secret\n"), problems: trailingNewline,
 		},
@@ -224,6 +235,30 @@ func encryptedPKCS8(t *testing.T, alg pkix.AlgorithmIdentifier, data []byte) []b
 	}{alg, data})
 	require.NoError(t, err)
 	return pem.EncodeToMemory(&pem.Block{Type: encryptedPKCS8BlockType, Bytes: der})
+}
+
+func scryptKey(t *testing.T, n, r, p int) []byte {
+	t.Helper()
+	kdf := algorithm(t, oidScrypt, struct {
+		Salt    []byte
+		N, R, P int
+	}{make([]byte, 16), n, r, p})
+	return encryptedPKCS8(t, pbes2(t, kdf, asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 42}, make([]byte, 16)), make([]byte, 64))
+}
+
+// Keys over the cost limits are rejected before scrypt allocates its buffers, including on the
+// trailing-newline retry.
+func TestCheckKeyPair_ScryptLimitsCheckedBeforeDecrypting(t *testing.T) {
+	leaf := certtest.NewCA(t).Issue(t)
+	for _, key := range [][]byte{scryptKey(t, 2, 1, 1<<21), scryptKey(t, 2, 1<<18, 8)} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, problems := CheckKeyPair(leaf.CertPEM, key, KeyPairOptions{Password: []byte("secret\n"), HasPassword: true, AllowEncryptedKey: true})
+		runtime.ReadMemStats(&after)
+		require.Len(t, problems, 1)
+		assert.Equal(t, ProblemUnknownKeyEncryption, problems[0].Code)
+		assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(8<<20))
+	}
 }
 
 func TestCheckKeyPair_CRLF(t *testing.T) {
