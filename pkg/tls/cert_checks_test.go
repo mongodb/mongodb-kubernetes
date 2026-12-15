@@ -154,6 +154,14 @@ func TestCheckKeyPair(t *testing.T) {
 			problems: unknownEncryption("scrypt parameters N=2, r=262144, p=8 are above the operator's limits"),
 		},
 		{
+			name: "pkcs8 empty password", cert: ecLeaf.CertPEM, key: pk8, opts: encryptedOpts(""),
+			problems: []Problem{{ProblemEmptyKeyPassword, "key password is empty, so the operator cannot decrypt the private key to check it"}},
+		},
+		{
+			name: "pkcs8 password that is only a newline", cert: ecLeaf.CertPEM, key: pk8, opts: encryptedOpts("\n"),
+			problems: []Problem{{ProblemEmptyKeyPassword, "key password is empty, so the operator cannot decrypt the private key to check it"}},
+		},
+		{
 			name: "legacy password with trailing newline", cert: rsaLeaf.CertPEM, key: legacy, leafCN: "leaf",
 			opts: encryptedOpts("secret\n"), problems: trailingNewline,
 		},

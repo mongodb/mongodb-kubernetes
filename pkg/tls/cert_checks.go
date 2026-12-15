@@ -29,6 +29,7 @@ const (
 	ProblemEncryptedKeyUnsupported ProblemCode = "EncryptedKeyUnsupported"
 	ProblemWrongPassword           ProblemCode = "WrongPassword"
 	ProblemPasswordTrailingNewline ProblemCode = "PasswordTrailingNewline"
+	ProblemEmptyKeyPassword        ProblemCode = "EmptyKeyPassword"
 	ProblemUnknownKeyEncryption    ProblemCode = "UnknownKeyEncryption"
 	ProblemKeyUnparseable          ProblemCode = "KeyUnparseable"
 	ProblemKeyMismatch             ProblemCode = "KeyMismatch"
@@ -184,9 +185,13 @@ func parsePrivateKey(data []byte, opts KeyPairOptions) (crypto.Signer, []Problem
 		// Whether mongot strips a trailing newline from the password file is unknown, so a key
 		// that decrypts only without it is not a certain failure.
 		if trimmed := bytes.TrimRight(opts.Password, "\r\n"); len(trimmed) < len(opts.Password) {
-			if trimmedKey, trimmedProblems := decryptKey(block, legacyEncrypted, trimmed); trimmedProblems == nil {
+			trimmedKey, trimmedProblems := decryptKey(block, legacyEncrypted, trimmed)
+			switch {
+			case trimmedProblems == nil:
 				signer, signerProblems := asSigner(trimmedKey)
 				return signer, append(signerProblems, Problem{ProblemPasswordTrailingNewline, "private key decrypts only after removing the trailing newline from the key password"})
+			case trimmedProblems[0].Code == ProblemEmptyKeyPassword:
+				return nil, trimmedProblems
 			}
 		}
 	}
@@ -200,6 +205,11 @@ func parsePrivateKey(data []byte, opts KeyPairOptions) (crypto.Signer, []Problem
 // the password is wrong are reported as ProblemWrongPassword.
 func decryptKey(block *pem.Block, legacy bool, password []byte) (any, []Problem) {
 	if !legacy {
+		// youmark/pkcs8 treats an empty password as "not encrypted", so whether an empty password
+		// is right cannot be checked.
+		if len(password) == 0 {
+			return nil, []Problem{{ProblemEmptyKeyPassword, "key password is empty, so the operator cannot decrypt the private key to check it"}}
+		}
 		key, err := pkcs8.ParsePKCS8PrivateKey(block.Bytes, password)
 		switch {
 		case err == nil:

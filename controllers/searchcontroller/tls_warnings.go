@@ -79,7 +79,7 @@ type tlsFindings struct {
 // logOnlyProblem reports codes that never certainly break the deployment.
 func logOnlyProblem(code tls.ProblemCode) bool {
 	switch code {
-	case tls.ProblemCertUnparseable, tls.ProblemKeyUnparseable, tls.ProblemUnknownKeyEncryption, tls.ProblemPasswordTrailingNewline,
+	case tls.ProblemCertUnparseable, tls.ProblemKeyUnparseable, tls.ProblemUnknownKeyEncryption, tls.ProblemPasswordTrailingNewline, tls.ProblemEmptyKeyPassword,
 		tls.ProblemChainOther, tls.ProblemNoDNSNames, tls.ProblemCAIgnoredCert:
 		return true
 	}
