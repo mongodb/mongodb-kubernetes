@@ -22,13 +22,6 @@ import (
 const maxTLSWarnings = 20
 
 const (
-	problemNotFound     tls.ProblemCode = "NotFound"
-	problemMissingKeys  tls.ProblemCode = "MissingKeys"
-	problemCANotFound   tls.ProblemCode = "CANotFound"
-	problemCAMissingKey tls.ProblemCode = "CAMissingKey"
-)
-
-const (
 	tlsFindingLogMessage = "TLS check finding not reported in status"
 	c10ManagedLBWarning  = "TLS: spec.security.tls is enabled but the source MongoDB does not use TLS; the managed load balancer cannot start. Enable TLS on the source or remove spec.security.tls."
 )
@@ -40,25 +33,36 @@ const (
 	fixCABundle   = "Provide a PEM bundle containing the CA certificate"
 )
 
-var tlsProblemFixes = map[tls.ProblemCode]string{
-	tls.ProblemExpired:                 fixRenew,
-	tls.ProblemNotYetValid:             fixRenew,
-	tls.ProblemUnknownAuthority:        "Issue the certificate from the CA in the source CA bundle, or add its CA to that bundle",
-	tls.ProblemMissingName:             "Add this name to the certificate's subject alternative names",
-	tls.ProblemMissingEKU:              "Reissue the certificate with the required extended key usage",
-	tls.ProblemKeyMismatch:             "Put the private key that belongs to this certificate in the Secret",
-	tls.ProblemWrongPassword:           fixPassword,
-	tls.ProblemEncryptedKeyNoPassword:  fixPassword,
-	tls.ProblemEncryptedKeyUnsupported: "Use an unencrypted private key",
-	tls.ProblemNoCertificate:           fixSecretKeys,
-	tls.ProblemNoPrivateKey:            fixSecretKeys,
-	problemMissingKeys:                 fixSecretKeys,
-	problemNotFound:                    fixSecretKeys,
-	tls.ProblemCANoCertificate:         fixCABundle,
-	tls.ProblemCANoUsable:              fixCABundle,
-	problemCANotFound:                  fixCABundle,
-	problemCAMissingKey:                fixCABundle,
-	tls.ProblemCAContainsPrivateKey:    "Remove the private key from the CA bundle",
+// problemPolicy is how a problem is rendered: the fix appended to its text, and whether it is
+// only logged because it never certainly breaks the deployment.
+type problemPolicy struct {
+	fix     string
+	logOnly bool
+}
+
+var tlsProblemPolicies = map[tls.ProblemCode]problemPolicy{
+	tls.ProblemExpired:                 {fix: fixRenew},
+	tls.ProblemNotYetValid:             {fix: fixRenew},
+	tls.ProblemUnknownAuthority:        {fix: "Issue the certificate from the CA in the source CA bundle, or add its CA to that bundle"},
+	tls.ProblemMissingName:             {fix: "Add this name to the certificate's subject alternative names"},
+	tls.ProblemMissingEKU:              {fix: "Reissue the certificate with the required extended key usage"},
+	tls.ProblemKeyMismatch:             {fix: "Put the private key that belongs to this certificate in the Secret"},
+	tls.ProblemWrongPassword:           {fix: fixPassword},
+	tls.ProblemEncryptedKeyNoPassword:  {fix: fixPassword},
+	tls.ProblemEncryptedKeyUnsupported: {fix: "Use an unencrypted private key"},
+	tls.ProblemNoCertificate:           {fix: fixSecretKeys},
+	tls.ProblemNoPrivateKey:            {fix: fixSecretKeys},
+	tls.ProblemCANoCertificate:         {fix: fixCABundle},
+	tls.ProblemCANoUsable:              {fix: fixCABundle},
+	tls.ProblemCAContainsPrivateKey:    {fix: "Remove the private key from the CA bundle"},
+	tls.ProblemCertUnparseable:         {logOnly: true},
+	tls.ProblemKeyUnparseable:          {logOnly: true},
+	tls.ProblemUnknownKeyEncryption:    {logOnly: true},
+	tls.ProblemPasswordTrailingNewline: {logOnly: true},
+	tls.ProblemEmptyKeyPassword:        {logOnly: true},
+	tls.ProblemChainOther:              {logOnly: true},
+	tls.ProblemNoDNSNames:              {logOnly: true},
+	tls.ProblemCAIgnoredCert:           {logOnly: true},
 }
 
 // tlsCheckResult holds the rendered status warnings. EarliestNotAfter is the earliest future
@@ -76,26 +80,17 @@ type tlsFindings struct {
 	earliestNotAfter time.Time
 }
 
-// logOnlyProblem reports codes that never certainly break the deployment.
-func logOnlyProblem(code tls.ProblemCode) bool {
-	switch code {
-	case tls.ProblemCertUnparseable, tls.ProblemKeyUnparseable, tls.ProblemUnknownKeyEncryption, tls.ProblemPasswordTrailingNewline, tls.ProblemEmptyKeyPassword,
-		tls.ProblemChainOther, tls.ProblemNoDNSNames, tls.ProblemCAIgnoredCert:
-		return true
-	}
-	return false
-}
-
 // add renders each problem after prefix. certain is false when the verifier may not enforce the
 // checked property, which makes every problem log-only. It returns whether any became a warning.
 func (f *tlsFindings) add(prefix string, problems []tls.Problem, certain bool) bool {
 	warned := false
 	for _, p := range problems {
+		policy := tlsProblemPolicies[p.Code]
 		text := prefix + p.Detail + "."
-		if fix := tlsProblemFixes[p.Code]; fix != "" {
-			text += " " + fix + "."
+		if policy.fix != "" {
+			text += " " + policy.fix + "."
 		}
-		if certain && !logOnlyProblem(p.Code) {
+		if certain && !policy.logOnly {
 			f.warnings = append(f.warnings, text)
 			warned = true
 		} else {
@@ -103,6 +98,11 @@ func (f *tlsFindings) add(prefix string, problems []tls.Problem, certain bool) b
 		}
 	}
 	return warned
+}
+
+// missing reports a missing object or key, which always breaks the deployment.
+func (f *tlsFindings) missing(prefix, detail, fix string) {
+	f.warnings = append(f.warnings, prefix+detail+". "+fix+".")
 }
 
 func (f *tlsFindings) observeNotAfter(t time.Time) {
@@ -152,7 +152,7 @@ func (f *tlsFindings) checkCA(ctx context.Context, log *zap.SugaredLogger, req c
 	switch {
 	case apierrors.IsNotFound(err):
 		if req.ReportMissing {
-			f.add(prefix, []tls.Problem{{Code: problemCANotFound, Detail: "was not found"}}, true)
+			f.missing(prefix, "was not found", fixCABundle)
 		}
 		return nil
 	case err != nil:
@@ -160,7 +160,7 @@ func (f *tlsFindings) checkCA(ctx context.Context, log *zap.SugaredLogger, req c
 		return nil
 	case !found:
 		if req.ReportMissing {
-			f.add(prefix, []tls.Problem{{Code: problemCAMissingKey, Detail: fmt.Sprintf("has no key %q", req.Ref.Key)}}, true)
+			f.missing(prefix, fmt.Sprintf("has no key %q", req.Ref.Key), fixCABundle)
 		}
 		return nil
 	}
@@ -204,7 +204,7 @@ func (f *tlsFindings) checkCert(ctx context.Context, log *zap.SugaredLogger, req
 	s, err := req.Cluster.Client.GetSecret(ctx, req.Secret)
 	if apierrors.IsNotFound(err) {
 		if req.ReportMissing {
-			f.add(prefix, []tls.Problem{{Code: problemNotFound, Detail: "was not found"}}, true)
+			f.missing(prefix, "was not found", fixSecretKeys)
 		}
 		return
 	}
@@ -219,7 +219,7 @@ func (f *tlsFindings) checkCert(ctx context.Context, log *zap.SugaredLogger, req
 		pem, ok := s.Data["tls.pem"]
 		if !ok {
 			if req.ReportMissing {
-				f.add(prefix, []tls.Problem{{Code: problemMissingKeys, Detail: `has neither "tls.crt"/"tls.key" nor "tls.pem"`}}, true)
+				f.missing(prefix, `has neither "tls.crt"/"tls.key" nor "tls.pem"`, fixSecretKeys)
 			}
 			return
 		}
