@@ -1259,6 +1259,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) ensureMetricsForwarderDeployme
 			dep.Labels = merge.StringToStringMap(dep.Labels, deploymentOverride.MetadataWrapper.Labels)
 			dep.Annotations = merge.StringToStringMap(dep.Annotations, deploymentOverride.MetadataWrapper.Annotations)
 		}
+		searchcontroller.WithOperatorImagePullSecrets()(&dep.Spec.Template)
 		// Identity labels are merged after user label overrides so users cannot
 		// detach the Deployment from its owning MongoDBSearch.
 		dep.Labels = merge.StringToStringMap(dep.Labels, labels)

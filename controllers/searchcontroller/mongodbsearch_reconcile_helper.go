@@ -861,6 +861,7 @@ func (r *MongoDBSearchReconcileHelper) applyReconcileUnit(
 		oidcStsModification,
 		mods.embeddingConfigSts,
 		stsOverride,
+		statefulset.WithPodSpecTemplate(WithOperatorImagePullSecrets()),
 		withSearchOwnerLabels(r.mdbSearch),
 	)
 	if err != nil {
