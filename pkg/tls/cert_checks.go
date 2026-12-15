@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -26,6 +27,7 @@ const (
 	ProblemEncryptedKeyNoPassword  ProblemCode = "EncryptedKeyNoPassword"
 	ProblemEncryptedKeyUnsupported ProblemCode = "EncryptedKeyUnsupported"
 	ProblemWrongPassword           ProblemCode = "WrongPassword"
+	ProblemPasswordTrailingNewline ProblemCode = "PasswordTrailingNewline"
 	ProblemUnknownKeyEncryption    ProblemCode = "UnknownKeyEncryption"
 	ProblemKeyUnparseable          ProblemCode = "KeyUnparseable"
 	ProblemKeyMismatch             ProblemCode = "KeyMismatch"
@@ -173,6 +175,16 @@ func parsePrivateKey(data []byte, opts KeyPairOptions) (crypto.Signer, []Problem
 	}
 
 	key, problems := decryptKey(block, legacyEncrypted, opts.Password)
+	if len(problems) == 1 && problems[0].Code == ProblemWrongPassword {
+		// Whether mongot strips a trailing newline from the password file is unknown, so a key
+		// that decrypts only without it is not a certain failure.
+		if trimmed := bytes.TrimRight(opts.Password, "\r\n"); len(trimmed) < len(opts.Password) {
+			if trimmedKey, trimmedProblems := decryptKey(block, legacyEncrypted, trimmed); trimmedProblems == nil {
+				signer, signerProblems := asSigner(trimmedKey)
+				return signer, append(signerProblems, Problem{ProblemPasswordTrailingNewline, "private key decrypts only after removing the trailing newline from the key password"})
+			}
+		}
+	}
 	if problems != nil {
 		return nil, problems
 	}

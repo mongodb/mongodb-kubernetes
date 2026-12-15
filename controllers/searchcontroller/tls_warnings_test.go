@@ -206,16 +206,31 @@ func TestComputeTLSWarnings_LegacyEncryptedKeyFromCI(t *testing.T) {
 	ca := newTLSNowCA(t)
 	leaf := ca.IssueRSA(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
 	leaf.KeyPEM = certtest.EncryptKeyLegacy(t, leaf.KeyPEM, "s3cret")
-	helper := internalRSHelper(
-		tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)),
-		tlsSecret("mongot-pw", map[string][]byte{KeyFilePasswordSecretKey: []byte("s3cret")}),
-		caConfigMap("my-ca", "ca-pem", ca),
-	)
-	helper.mdbSearch.Spec.Security.TLS.KeyFilePasswordSecret = corev1.LocalObjectReference{Name: "mongot-pw"}
+	tests := []struct {
+		name     string
+		password string
+		want     []status.Warning
+	}{
+		{"right password", "s3cret", nil},
+		{"password with a trailing newline", "s3cret\n", nil},
+		{"wrong password", "nope", []status.Warning{
+			"TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster 0): private key could not be decrypted with the configured key password. Check the key password Secret.",
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			helper := internalRSHelper(
+				tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)),
+				tlsSecret("mongot-pw", map[string][]byte{KeyFilePasswordSecretKey: []byte(tc.password)}),
+				caConfigMap("my-ca", "ca-pem", ca),
+			)
+			helper.mdbSearch.Spec.Security.TLS.KeyFilePasswordSecret = corev1.LocalObjectReference{Name: "mongot-pw"}
 
-	res := computeWarnings(t, helper)
+			res := computeWarnings(t, helper)
 
-	assert.Empty(t, res.Warnings)
+			assert.Equal(t, tc.want, res.Warnings)
+		})
+	}
 }
 
 func TestComputeTLSWarnings_EarliestNotAfter(t *testing.T) {

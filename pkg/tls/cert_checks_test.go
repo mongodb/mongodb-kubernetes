@@ -70,6 +70,7 @@ func TestCheckKeyPair(t *testing.T) {
 	unknownEncryption := func(reason string) []Problem {
 		return []Problem{{ProblemUnknownKeyEncryption, "private key uses an encryption format the operator cannot read (" + reason + ")"}}
 	}
+	trailingNewline := []Problem{{ProblemPasswordTrailingNewline, "private key decrypts only after removing the trailing newline from the key password"}}
 
 	tests := []struct {
 		name     string
@@ -137,6 +138,18 @@ func TestCheckKeyPair(t *testing.T) {
 			problems: unknownEncryption("scrypt parameters N=1048576, r=8, p=1 are above the operator's limits"),
 		},
 		{
+			name: "legacy password with trailing newline", cert: rsaLeaf.CertPEM, key: legacy, leafCN: "leaf",
+			opts: encryptedOpts("secret\n"), problems: trailingNewline,
+		},
+		{
+			name: "pkcs8 password with trailing CRLF", cert: ecLeaf.CertPEM, key: pk8, leafCN: "leaf",
+			opts: encryptedOpts("secret\r\n"), problems: trailingNewline,
+		},
+		{
+			name: "wrong password with trailing newline", cert: ecLeaf.CertPEM, key: pk8, opts: encryptedOpts("nope\n"),
+			problems: []Problem{{ProblemWrongPassword, "private key could not be decrypted with the configured key password"}},
+		},
+		{
 			name: "encrypted no password", cert: ecLeaf.CertPEM, key: pk8,
 			opts:     KeyPairOptions{AllowEncryptedKey: true},
 			problems: []Problem{{ProblemEncryptedKeyNoPassword, "private key is encrypted but no key password is configured"}},
@@ -167,7 +180,7 @@ func TestCheckKeyPair(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			kp, problems := CheckKeyPair(tc.cert, tc.key, tc.opts)
 			require.Equal(t, tc.problems, problems)
-			if tc.problems != nil {
+			if tc.leafCN == "" {
 				assert.Nil(t, kp)
 				return
 			}
