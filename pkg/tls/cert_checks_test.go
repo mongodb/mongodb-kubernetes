@@ -472,6 +472,17 @@ func TestCheckCABundle(t *testing.T) {
 		assert.Equal(t, 1, b.Usable[0].Version)
 	})
 
+	t.Run("version 1 certificate issued by another CA", func(t *testing.T) {
+		data, err := os.ReadFile("testdata/v1-issued.crt")
+		require.NoError(t, err)
+		b, problems := CheckCABundle(data, now)
+		assert.Nil(t, problems)
+		require.NotNil(t, b)
+		require.Len(t, b.Usable, 1)
+		assert.Equal(t, 1, b.Usable[0].Version)
+		assert.False(t, selfSigned(b.Usable[0]))
+	})
+
 	t.Run("only expired", func(t *testing.T) {
 		_, problems := CheckCABundle(expiredCA.CertPEM, now)
 		require.Len(t, problems, 2)

@@ -507,8 +507,8 @@ type CABundle struct {
 }
 
 // selfSigned reports whether cert is signed by its own key. Verifiers accept such a
-// certificate as a trust anchor for itself even when it is not CA:TRUE. A signature
-// algorithm Go no longer accepts, such as SHA-1, does not disqualify it.
+// certificate as a trust anchor for itself even when it is not CA:TRUE. An MD5 signature,
+// which CheckSignature rejects as insecure, does not disqualify it.
 func selfSigned(cert *x509.Certificate) bool {
 	if !bytes.Equal(cert.RawIssuer, cert.RawSubject) {
 		return false
