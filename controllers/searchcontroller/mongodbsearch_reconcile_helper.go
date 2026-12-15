@@ -111,8 +111,10 @@ type MongoDBSearchReconcileHelper struct {
 	// routing-ready switch. Refreshed after every successful switch write.
 	state *SearchDeploymentState
 
+	// now overrides the clock in tests; nil means time.Now.
 	now func() time.Time
-	// tlsResult is set once reconcile has checked the TLS certificates; nil means status warnings are left as stored.
+	// tlsResult is set once reconcile has checked the TLS certificates. It stays nil when reconcile
+	// exits before the check, and Reconcile then leaves the stored status warnings unchanged.
 	tlsResult *tlsCheckResult
 }
 
@@ -138,7 +140,6 @@ func NewMongoDBSearchReconcileHelper(
 		memberClients:        memberClients,
 		operatorClusterName:  operatorClusterName,
 		state:                state,
-		now:                  time.Now,
 	}
 }
 
@@ -494,6 +495,13 @@ func (r *MongoDBSearchReconcileHelper) Reconcile(ctx context.Context, log *zap.S
 	return workflowStatus
 }
 
+func (r *MongoDBSearchReconcileHelper) clock() time.Time {
+	if r.now == nil {
+		return time.Now()
+	}
+	return r.now()
+}
+
 // okRequeueSeconds is the requeue after an OK reconcile: 24h, or a minute after the earliest
 // certificate expiry when that is sooner, so the expiry shows up in status.warnings.
 func (r *MongoDBSearchReconcileHelper) okRequeueSeconds() int {
@@ -501,7 +509,7 @@ func (r *MongoDBSearchReconcileHelper) okRequeueSeconds() int {
 	if r.tlsResult == nil || r.tlsResult.EarliestNotAfter.IsZero() {
 		return seconds
 	}
-	untilExpiry := int(r.tlsResult.EarliestNotAfter.Sub(r.now()).Seconds()) + 60
+	untilExpiry := int(r.tlsResult.EarliestNotAfter.Sub(r.clock()).Seconds()) + 60
 	return min(seconds, max(60, untilExpiry))
 }
 
@@ -563,7 +571,7 @@ func (r *MongoDBSearchReconcileHelper) reconcile(ctx context.Context, log *zap.S
 	if err != nil {
 		return workflow.Failed(err)
 	}
-	tlsResult := r.computeTLSWarnings(ctx, log, plan, r.now())
+	tlsResult := r.computeTLSWarnings(ctx, log, plan, r.clock())
 	r.tlsResult = &tlsResult
 
 	// Clusters named in spec.clusters with no registered client are skipped
