@@ -154,8 +154,8 @@ def test_interrupted_resize_restarts_pods_after_operator_restart(
     resize = MongotPVCResize(namespace, sts_name)
     baseline = example_search_titles(sample_movies_helper)
 
-    operator.scale(0)
     try:
+        operator.scale(0)
         set_storage(mdbs, INTERRUPTED_RESIZE_STORAGE)
         for name in resize.pvc_uids:
             core.patch_namespaced_persistent_volume_claim(
