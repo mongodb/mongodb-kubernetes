@@ -1878,8 +1878,9 @@ func TestResizePVCsStorage(t *testing.T) {
 	}
 
 	// We are resizing only initialSts PVCs here and otherSts PVCs should remain unchanged
-	err = resizePVCsStorage(context.TODO(), fakeClient, createStatefulSet(testStsName, testStsNamespace, "30Gi", "30Gi", "20Gi"), zap.S())
+	resized, err := resizePVCsStorage(context.TODO(), fakeClient, createStatefulSet(testStsName, testStsNamespace, "30Gi", "30Gi", "20Gi"), zap.S())
 	assert.NoError(t, err)
+	assert.True(t, resized)
 
 	pvcList := corev1.PersistentVolumeClaimList{}
 	err = fakeClient.List(context.TODO(), &pvcList)
@@ -1922,8 +1923,9 @@ func TestResizePVCsStorage(t *testing.T) {
 	for _, pvc := range pvcList.Items {
 		resourceVersions[pvc.Namespace+"/"+pvc.Name] = pvc.ResourceVersion
 	}
-	err = resizePVCsStorage(context.TODO(), fakeClient, createStatefulSet(testStsName, testStsNamespace, "30Gi", "30Gi", "20Gi"), zap.S())
+	resized, err = resizePVCsStorage(context.TODO(), fakeClient, createStatefulSet(testStsName, testStsNamespace, "30Gi", "30Gi", "20Gi"), zap.S())
 	assert.NoError(t, err)
+	assert.False(t, resized)
 	pvcList = corev1.PersistentVolumeClaimList{}
 	assert.NoError(t, fakeClient.List(context.TODO(), &pvcList))
 	for _, pvc := range pvcList.Items {
@@ -2185,15 +2187,20 @@ func TestHasFinishedResizing(t *testing.T) {
 	// restarted yet; it only counts once the resize controller has expanded the volume for this request.
 	stsCreated := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name      string
-		allocated string
-		changed   time.Time
-		finished  bool
+		name         string
+		allocated    string
+		resizeStatus corev1.ClaimResourceStatus
+		changed      time.Time
+		finished     bool
 	}{
 		{name: "allocated below the request", allocated: "20Gi", changed: stsCreated.Add(time.Hour)},
 		{name: "allocated covers the request", allocated: "30Gi", changed: stsCreated.Add(-time.Hour), finished: true},
+		{name: "allocated covers the request, controller still expanding", allocated: "30Gi", resizeStatus: corev1.PersistentVolumeClaimControllerResizeInProgress, changed: stsCreated.Add(-time.Hour)},
+		{name: "allocated covers the request, controller cannot expand", allocated: "30Gi", resizeStatus: corev1.PersistentVolumeClaimControllerResizeInfeasible, changed: stsCreated.Add(-time.Hour)},
+		{name: "allocated covers the request, node expansion pending", allocated: "30Gi", resizeStatus: corev1.PersistentVolumeClaimNodeResizePending, changed: stsCreated.Add(-time.Hour), finished: true},
 		{name: "no allocatedResources, condition before the StatefulSet was recreated", changed: stsCreated.Add(-time.Second)},
-		{name: "no allocatedResources, condition at the StatefulSet recreate", changed: stsCreated},
+		// Timestamps have second precision and a recreate happens at least a second after the condition it acted on.
+		{name: "no allocatedResources, condition in the second of the StatefulSet recreate", changed: stsCreated, finished: true},
 		{name: "no allocatedResources, condition after the StatefulSet was recreated", changed: stsCreated.Add(time.Second), finished: true},
 	} {
 		fakeClient, _ := mock.NewDefaultFakeClient()
@@ -2201,6 +2208,9 @@ func TestHasFinishedResizing(t *testing.T) {
 		offline.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(tc.changed)}}
 		if tc.allocated != "" {
 			offline.Status.AllocatedResources = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(tc.allocated)}
+		}
+		if tc.resizeStatus != "" {
+			offline.Status.AllocatedResourceStatuses = map[corev1.ResourceName]corev1.ClaimResourceStatus{corev1.ResourceStorage: tc.resizeStatus}
 		}
 		require.NoError(t, fakeClient.Create(ctx, offline))
 

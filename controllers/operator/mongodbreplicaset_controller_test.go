@@ -1221,7 +1221,7 @@ func TestHandlePVCResize(t *testing.T) {
 		testPhaseNoActionRequired(t, ctx, memberClient, statefulSet, logger)
 
 		// *** "PVC Phase: No Action, Storage Increase Detected" ***
-		testPVCResizeStarted(t, ctx, memberClient, reconciledResource, statefulSet, logger)
+		testPVCResizeStarted(t, ctx, memberClient, p, reconciledResource, statefulSet, logger)
 
 		// *** "PVC Phase: PVCResize, Still Resizing" ***
 		testPVCStillResizing(t, ctx, memberClient, reconciledResource, statefulSet, logger)
@@ -1499,6 +1499,23 @@ func testPVCFinishedResizing(t *testing.T, ctx context.Context, memberClient kub
 	assert.Equal(t, status.PhaseRunning, st.Phase())
 	assert.Contains(t, statefulSet.Spec.Template.Annotations, statefulset.PVCSizeAnnotation, "the recreated StatefulSet must roll the orphaned pods")
 
+	// *** "STS Orphaned, Storage Increased Again Before The Recreate" ***
+	statefulSet.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("3Gi")
+	statefulSet.Spec.Template.Annotations = nil
+	st = create.HandlePVCResize(ctx, memberClient, statefulSet, logger)
+	assert.Equal(t, status.PhasePending, st.Phase())
+	assert.Equal(t, &status.PVC{Phase: pvc.PhasePVCResize, StatefulsetName: "example-sts"}, getPVCOption(st))
+	assert.NotContains(t, statefulSet.Spec.Template.Annotations, statefulset.PVCSizeAnnotation, "the StatefulSet is not recreated before its PVCs reach the new size")
+	live := &corev1.PersistentVolumeClaim{}
+	require.NoError(t, memberClient.Get(ctx, client.ObjectKeyFromObject(p), live))
+	assert.Equal(t, "3Gi", live.Spec.Resources.Requests.Storage().String(), "the retained PVCs are resized to the latest target")
+	setPVCStatus(ctx, t, memberClient, p, func(s *corev1.PersistentVolumeClaimStatus) {
+		s.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("3Gi")}
+	})
+	st = create.HandlePVCResize(ctx, memberClient, statefulSet, logger)
+	assert.Equal(t, status.PhaseRunning, st.Phase())
+	assert.Contains(t, statefulSet.Spec.Template.Annotations, statefulset.PVCSizeAnnotation)
+
 	// Make sure the statefulset does not exist
 	stsToRetrieve := appsv1.StatefulSet{}
 	err := memberClient.Get(ctx, kube.ObjectKey(statefulSet.Namespace, statefulSet.Name), &stsToRetrieve)
@@ -1522,9 +1539,13 @@ func testPVCStillResizing(t *testing.T, ctx context.Context, memberClient kubern
 	reconciledResource.UpdateStatus(status.PhasePending, status.NewPVCsStatusOption(getPVCOption(st)))
 }
 
-func testPVCResizeStarted(t *testing.T, ctx context.Context, memberClient kubernetesClient.Client, reconciledResource *mdbv1.MongoDB, statefulSet *appsv1.StatefulSet, logger *zap.SugaredLogger) {
+func testPVCResizeStarted(t *testing.T, ctx context.Context, memberClient kubernetesClient.Client, p *corev1.PersistentVolumeClaim, reconciledResource *mdbv1.MongoDB, statefulSet *appsv1.StatefulSet, logger *zap.SugaredLogger) {
 	// Update the StatefulSet to request more storage
 	statefulSet.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("2Gi")
+	// A FileSystemResizePending left over from an earlier request cannot finish the one this pass makes.
+	setPVCStatus(ctx, t, memberClient, p, func(s *corev1.PersistentVolumeClaimStatus) {
+		s.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now()}}
+	})
 
 	// Call the HandlePVCResize function
 	st := create.HandlePVCResize(ctx, memberClient, statefulSet, logger)
@@ -1532,6 +1553,10 @@ func testPVCResizeStarted(t *testing.T, ctx context.Context, memberClient kubern
 	// Verify the function returns Pending
 	assert.Equal(t, status.PhasePending, st.Phase())
 	assert.Equal(t, &status.PVC{Phase: pvc.PhasePVCResize, StatefulsetName: "example-sts"}, getPVCOption(st))
+	// The resize controller replaces the condition once it picks up the new request.
+	setPVCStatus(ctx, t, memberClient, p, func(s *corev1.PersistentVolumeClaimStatus) {
+		s.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimResizing, Status: corev1.ConditionTrue}}
+	})
 
 	// mirror reconciler.updateStatus() action, a new reconcile starts and the next step runs
 	reconciledResource.UpdateStatus(status.PhasePending, st.StatusOptions()...)

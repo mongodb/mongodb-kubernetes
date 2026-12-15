@@ -6413,7 +6413,7 @@ func TestReconcileRSMC_FailingClusterDoesNotBlockOthers(t *testing.T) {
 		name string
 		// growA creates cluster-a's StatefulSet and PVC, then increases its storage before the failing reconcile.
 		growA bool
-		// resizedA reports cluster-a's PVC as already expanded, so the resize orphan-deletes its StatefulSet.
+		// resizedA reports cluster-a's PVC as already raised and expanded, so the resize orphan-deletes its StatefulSet.
 		resizedA bool
 		// growB does the same as growA for cluster-b, whose resize stays in progress.
 		growB     bool
@@ -6521,6 +6521,9 @@ func TestReconcileRSMC_FailingClusterDoesNotBlockOthers(t *testing.T) {
 				p := &corev1.PersistentVolumeClaim{
 					ObjectMeta: metav1.ObjectMeta{Name: "data-" + stsName.Name + "-0", Namespace: stsName.Namespace},
 					Spec:       sts.Spec.VolumeClaimTemplates[0].Spec,
+				}
+				if resized {
+					p.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20G")}
 				}
 				require.NoError(t, c.Create(t.Context(), p))
 				if resized {

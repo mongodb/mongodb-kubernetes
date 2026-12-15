@@ -309,6 +309,15 @@ func HandlePVCResize(ctx context.Context, memberClient kubernetesClient.Client, 
 			return workflow.Failed(xerrors.Errorf("can't check for pods orphaned by a PVC resize: %w", err))
 		}
 		if orphaned {
+			// The storage can have grown again since the StatefulSet was orphaned: recreating it with
+			// claim templates above the retained PVCs would never expand them.
+			finishedResizing, err := resizePVCs(ctx, memberClient, desiredSts, time.Time{}, log)
+			if err != nil {
+				return workflow.Failed(err)
+			}
+			if !finishedResizing {
+				return pvcResizePending(desiredSts)
+			}
 			log.Infof("Recreating StatefulSet %s orphaned by a PVC resize; its pods will restart", desiredSts.Name)
 			if err := enterprisests.AddPVCAnnotation(desiredSts); err != nil {
 				return workflow.Failed(xerrors.Errorf("can't add pvc annotation, err: %s", err))
@@ -341,11 +350,7 @@ func HandlePVCResize(ctx context.Context, memberClient kubernetesClient.Client, 
 		}
 
 		log.Infof("Detected PVC size expansion; patching all pvcs and increasing the size for sts: %s", desiredSts.Name)
-		if err := resizePVCsStorage(ctx, memberClient, desiredSts, log); err != nil {
-			return workflow.Failed(xerrors.Errorf("can't resize pvc: %w", err))
-		}
-
-		finishedResizing, err := hasFinishedResizing(ctx, memberClient, desiredSts, existingStatefulSet.CreationTimestamp.Time)
+		finishedResizing, err := resizePVCs(ctx, memberClient, desiredSts, existingStatefulSet.CreationTimestamp.Time, log)
 		if err != nil {
 			return workflow.Failed(err)
 		}
@@ -370,11 +375,28 @@ func HandlePVCResize(ctx context.Context, memberClient kubernetesClient.Client, 
 			return workflow.OK().WithAdditionalOptions(status.NewPVCsStatusOption(&status.PVC{Phase: pvc.PhaseSTSOrphaned, StatefulsetName: desiredSts.Name}))
 		} else {
 			log.Info("PVCs are still resizing, waiting until it has finished")
-			return workflow.Pending("PVC resizes has not finished; current state of sts: %s: %s", desiredSts.Name, pvc.PhasePVCResize).WithAdditionalOptions(status.NewPVCsStatusOption(&status.PVC{Phase: pvc.PhasePVCResize, StatefulsetName: desiredSts.Name}))
+			return pvcResizePending(desiredSts)
 		}
 	}
 
 	return workflow.OK()
+}
+
+func pvcResizePending(desiredSts *appsv1.StatefulSet) workflow.Status {
+	return workflow.Pending("PVC resizes has not finished; current state of sts: %s: %s", desiredSts.Name, pvc.PhasePVCResize).WithAdditionalOptions(status.NewPVCsStatusOption(&status.PVC{Phase: pvc.PhasePVCResize, StatefulsetName: desiredSts.Name}))
+}
+
+// resizePVCs raises the PVCs of desiredSts to its claim templates and reports whether they all finished expanding.
+// A pass that raised a request has not finished: a FileSystemResizePending it sees is left from an earlier request.
+func resizePVCs(ctx context.Context, memberClient kubernetesClient.Client, desiredSts *appsv1.StatefulSet, stsCreated time.Time, log *zap.SugaredLogger) (bool, error) {
+	resized, err := resizePVCsStorage(ctx, memberClient, desiredSts, log)
+	if err != nil {
+		return false, xerrors.Errorf("can't resize pvc: %w", err)
+	}
+	if resized {
+		return false, nil
+	}
+	return hasFinishedResizing(ctx, memberClient, desiredSts, stsCreated)
 }
 
 // preserveExistingVolumeClaimTemplateMetadata copies metadata.labels and metadata.annotations
@@ -459,7 +481,8 @@ func checkStatefulsetIsDeleted(ctx context.Context, memberClient kubernetesClien
 }
 
 // hasFinishedResizing reports whether every PVC of desiredSts is expanded to its requested size. stsCreated is
-// the creation time of the existing StatefulSet, which a previous resize recreated after its last condition.
+// the creation time of the existing StatefulSet, which a previous resize recreated at least a second after its
+// last condition.
 func hasFinishedResizing(ctx context.Context, memberClient kubernetesClient.Client, desiredSts *appsv1.StatefulSet, stsCreated time.Time) (bool, error) {
 	pvcList := corev1.PersistentVolumeClaimList{}
 	if err := memberClient.List(ctx, &pvcList, client.InNamespace(desiredSts.Namespace)); err != nil {
@@ -481,21 +504,24 @@ func hasFinishedResizing(ctx context.Context, memberClient kubernetesClient.Clie
 //
 // The condition can be left over from a previous offline resize whose pods have not restarted yet, so it
 // only counts for this request when allocatedResources, which the resize controller sets when it starts
-// an expansion, covers the requested size. Resizers that do not set allocatedResources fall back to the
-// condition having changed after the existing StatefulSet was created.
+// an expansion, covers the requested size and the controller side of that expansion is done. Resizers that
+// do not set allocatedResources fall back to the condition not predating the existing StatefulSet.
 func pvcFinishedResizing(p corev1.PersistentVolumeClaim, requested resource.Quantity, stsCreated time.Time) bool {
 	if p.Status.Capacity.Storage().Cmp(requested) >= 0 {
 		return true
 	}
 	allocated, hasAllocated := p.Status.AllocatedResources[corev1.ResourceStorage]
+	resizeStatus := p.Status.AllocatedResourceStatuses[corev1.ResourceStorage]
 	return slices.ContainsFunc(p.Status.Conditions, func(c corev1.PersistentVolumeClaimCondition) bool {
 		if c.Type != corev1.PersistentVolumeClaimFileSystemResizePending || c.Status != corev1.ConditionTrue {
 			return false
 		}
 		if hasAllocated {
-			return allocated.Cmp(requested) >= 0
+			return allocated.Cmp(requested) >= 0 &&
+				resizeStatus != corev1.PersistentVolumeClaimControllerResizeInProgress &&
+				resizeStatus != corev1.PersistentVolumeClaimControllerResizeInfeasible
 		}
-		return c.LastTransitionTime.After(stsCreated)
+		return !c.LastTransitionTime.Time.Before(stsCreated)
 	})
 }
 
@@ -523,16 +549,19 @@ func pvcResizeError(err error, format string, args ...any) error {
 	return xerrors.Errorf(format+": %w", append(args, err)...)
 }
 
-// resizePVCsStorage takes the sts we want to create and update all matching pvc with the new storage
-func resizePVCsStorage(ctx context.Context, kubeClient kubernetesClient.Client, statefulSetToCreate *appsv1.StatefulSet, log *zap.SugaredLogger) error {
+// resizePVCsStorage takes the sts we want to create and update all matching pvc with the new storage.
+// It reports whether it raised any request.
+func resizePVCsStorage(ctx context.Context, kubeClient kubernetesClient.Client, statefulSetToCreate *appsv1.StatefulSet, log *zap.SugaredLogger) (bool, error) {
 	// this is to ensure that requests to a potentially not allowed resource is not blocking the operator until the end
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
 	pvcList := corev1.PersistentVolumeClaimList{}
 	if err := kubeClient.List(ctx, &pvcList, client.InNamespace(statefulSetToCreate.Namespace)); err != nil {
-		return pvcResizeError(err, "failed to list PVCs in namespace %s", statefulSetToCreate.Namespace)
+		return false, pvcResizeError(err, "failed to list PVCs in namespace %s", statefulSetToCreate.Namespace)
 	}
+
+	resized := false
 
 	for _, existingPVC := range pvcList.Items {
 		if template, _ := getMatchingPVCTemplateFromSTS(statefulSetToCreate, &existingPVC); template != nil {
@@ -546,11 +575,12 @@ func resizePVCsStorage(ctx context.Context, kubeClient kubernetesClient.Client, 
 			log.Infof("Resizing PVC %s/%s from %s to %s", existingPVC.GetNamespace(), existingPVC.GetName(), currentSize.String(), targetSize.String())
 			existingPVC.Spec.Resources.Requests[corev1.ResourceStorage] = targetSize
 			if err := kubeClient.Update(ctx, &existingPVC); err != nil {
-				return pvcResizeError(err, "failed to resize PVC %s/%s to %s", existingPVC.Namespace, existingPVC.Name, targetSize.String())
+				return false, pvcResizeError(err, "failed to resize PVC %s/%s to %s", existingPVC.Namespace, existingPVC.Name, targetSize.String())
 			}
+			resized = true
 		}
 	}
-	return nil
+	return resized, nil
 }
 
 func getMatchingPVCTemplateFromSTS(statefulSet *appsv1.StatefulSet, pvc *corev1.PersistentVolumeClaim) (*corev1.PersistentVolumeClaim, int) {
