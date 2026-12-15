@@ -249,7 +249,9 @@ func (f *tlsFindings) checkCert(ctx context.Context, log *zap.SugaredLogger, req
 	f.observeNotAfter(kp.Leaf.NotAfter)
 	f.add(prefix, tls.CheckValidity(kp.Leaf, f.now), true)
 	if roots != nil {
-		f.add(prefix, tls.CheckChain(kp, roots, f.now), req.ChainCertain)
+		// Go drops a certificate it cannot parse, but the verifier may still chain through it.
+		chainCertain := req.ChainCertain && !slices.ContainsFunc(problems, func(p tls.Problem) bool { return p.Code == tls.ProblemCertUnparseable })
+		f.add(prefix, tls.CheckChain(kp, roots, f.now), chainCertain)
 	}
 	f.add(prefix, tls.CheckExtKeyUsage(kp.Leaf, req.Usage), req.UsageCertain)
 	for _, name := range req.Names {

@@ -3,6 +3,7 @@ package searchcontroller
 import (
 	"context"
 	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"slices"
 	"strings"
@@ -133,6 +134,21 @@ func TestComputeTLSWarnings_WrongCAInternalWarnsExternalLogs(t *testing.T) {
 		assert.Empty(t, res.Warnings)
 		assert.Equal(t, 1, logs.FilterMessage("TLS check finding not reported in status").FilterField(zap.String("finding", unknownAuthority)).Len())
 	})
+}
+
+func TestComputeTLSWarnings_UnparseableIntermediateChainIsLogOnly(t *testing.T) {
+	ca := newTLSNowCA(t)
+	inter := ca.NewIntermediate(t, certtest.WithCommonName("test-intermediate"), validAtTLSNow())
+	leaf := inter.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
+	leaf.CertPEM = append(leaf.CertPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not parseable by Go")})...)
+	helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("my-ca", "ca-pem", ca))
+	core, logs := observer.New(zap.InfoLevel)
+
+	res := computeWarningsWith(t, helper, zap.New(core).Sugar())
+
+	assert.Empty(t, res.Warnings)
+	unknownAuthority := "TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster 0): certificate is not signed by any CA in the trusted CA bundle (issuer: CN=test-intermediate). Issue the certificate from the CA in the source CA bundle, or add its CA to that bundle."
+	assert.Equal(t, 1, logs.FilterMessage(tlsFindingLogMessage).FilterField(zap.String("finding", unknownAuthority)).Len())
 }
 
 func TestComputeTLSWarnings_PerClusterCopies(t *testing.T) {
