@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -87,6 +88,10 @@ func CheckKeyPair(certPEM, keyPEM []byte, opts KeyPairOptions) (*KeyPair, []Prob
 		}
 	}
 	if leafIdx < 0 {
+		// A certificate Go could not parse may be the one the key belongs to.
+		if slices.ContainsFunc(problems, func(p Problem) bool { return p.Code == ProblemCertUnparseable }) {
+			return nil, problems
+		}
 		return nil, append(problems, Problem{ProblemKeyMismatch, "private key does not match any certificate in the Secret"})
 	}
 

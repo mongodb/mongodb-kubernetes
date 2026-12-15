@@ -64,6 +64,11 @@ func TestCheckKeyPair(t *testing.T) {
 	shortIV := encryptedPKCS8(t, pbes2(t, pbkdf2(2048, oidHMACWithSHA256), aes256CBC, make([]byte, 8)), make([]byte, 64))
 	aes256GCM := encryptedPKCS8(t, pbes2(t, pbkdf2(2048, oidHMACWithSHA256), asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 46}, make([]byte, 16)), make([]byte, 64))
 
+	garbageCert := []byte("not a certificate")
+	_, garbageCertErr := x509.ParseCertificate(garbageCert)
+	require.Error(t, garbageCertErr)
+	unparseableLeafThenIntermediate := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: garbageCert}), inter.CertPEM...)
+
 	encryptedOpts := func(password string) KeyPairOptions {
 		return KeyPairOptions{Password: []byte(password), HasPassword: true, AllowEncryptedKey: true}
 	}
@@ -166,6 +171,10 @@ func TestCheckKeyPair(t *testing.T) {
 		{
 			name: "key mismatch", cert: ecLeaf.CertPEM, key: other.KeyPEM,
 			problems: []Problem{{ProblemKeyMismatch, "private key does not match any certificate in the Secret"}},
+		},
+		{
+			name: "unparseable leaf before an intermediate is not a key mismatch", cert: unparseableLeafThenIntermediate, key: ecLeaf.KeyPEM,
+			problems: []Problem{{ProblemCertUnparseable, fmt.Sprintf("certificate could not be parsed: %v", garbageCertErr)}},
 		},
 		{
 			name: "garbage cert", cert: []byte("garbage"), key: ecLeaf.KeyPEM,
