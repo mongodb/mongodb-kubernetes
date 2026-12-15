@@ -374,9 +374,9 @@ func TestCheckChain(t *testing.T) {
 	validAtNow := certtest.WithValidity(testNow.Add(-50*time.Hour), testNow.Add(100*time.Hour))
 	viaExpired := expiredInter.Issue(t, validAtNow)
 	viaFuture := futureInter.Issue(t, validAtNow)
-	assert.Equal(t, []Problem{{ProblemExpired, fmt.Sprintf(`intermediate certificate "CN=expired-intermediate" expired at %s`, formatTime(expiredInter.Cert.NotAfter))}},
+	assert.Equal(t, []Problem{{ProblemExpired, fmt.Sprintf(`intermediate certificate "CN=expired-intermediate" expired at %s`, expiredInter.Cert.NotAfter.UTC().Format(time.RFC3339))}},
 		CheckChain(&KeyPair{Leaf: viaExpired.Cert, Intermediates: []*x509.Certificate{expiredInter.Cert}}, pool(rootCA), testNow))
-	assert.Equal(t, []Problem{{ProblemNotYetValid, fmt.Sprintf(`intermediate certificate "CN=future-intermediate" is not valid until %s`, formatTime(futureInter.Cert.NotBefore))}},
+	assert.Equal(t, []Problem{{ProblemNotYetValid, fmt.Sprintf(`intermediate certificate "CN=future-intermediate" is not valid until %s`, futureInter.Cert.NotBefore.UTC().Format(time.RFC3339))}},
 		CheckChain(&KeyPair{Leaf: viaFuture.Cert, Intermediates: []*x509.Certificate{futureInter.Cert}}, pool(rootCA), testNow))
 }
 
@@ -449,7 +449,7 @@ func TestCheckCABundle(t *testing.T) {
 		for _, p := range problems {
 			assert.Equal(t, ProblemCAIgnoredCert, p.Code)
 		}
-		assert.Contains(t, problems[0].Detail+problems[1].Detail, "expired at "+formatTime(expiredCA.Cert.NotAfter))
+		assert.Contains(t, problems[0].Detail+problems[1].Detail, "expired at "+expiredCA.Cert.NotAfter.UTC().Format(time.RFC3339))
 		assert.Contains(t, problems[0].Detail+problems[1].Detail, "not a CA")
 	})
 

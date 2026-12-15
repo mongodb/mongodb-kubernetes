@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"iter"
 	"net"
 	"slices"
 	"sort"
@@ -110,16 +111,24 @@ func publicKeyEqual(a, b crypto.PublicKey) bool {
 	return ok && eq.Equal(b)
 }
 
+// pemBlocks yields the PEM blocks in data, in order.
+func pemBlocks(data []byte) iter.Seq[*pem.Block] {
+	return func(yield func(*pem.Block) bool) {
+		for rest := data; ; {
+			var block *pem.Block
+			block, rest = pem.Decode(rest)
+			if block == nil || !yield(block) {
+				return
+			}
+		}
+	}
+}
+
 func parseCertificates(data []byte) ([]*x509.Certificate, []Problem) {
 	var certs []*x509.Certificate
 	var problems []Problem
 	sawBlock := false
-	for rest := data; ; {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
+	for block := range pemBlocks(data) {
 		if block.Type != "CERTIFICATE" {
 			continue
 		}
@@ -139,12 +148,7 @@ func parseCertificates(data []byte) ([]*x509.Certificate, []Problem) {
 
 func parsePrivateKey(data []byte, opts KeyPairOptions) (crypto.Signer, []Problem) {
 	var block *pem.Block
-	for rest := data; ; {
-		var b *pem.Block
-		b, rest = pem.Decode(rest)
-		if b == nil {
-			break
-		}
+	for b := range pemBlocks(data) {
 		if strings.HasSuffix(b.Type, "PRIVATE KEY") {
 			block = b
 			break
@@ -396,8 +400,16 @@ func sortProblems(problems []Problem) []Problem {
 	return problems
 }
 
-func formatTime(t time.Time) string {
-	return t.UTC().Format(time.RFC3339)
+// validityProblem returns ProblemExpired with cert's NotAfter, or ProblemNotYetValid with its
+// NotBefore, when now is outside cert's validity window, and "" otherwise.
+func validityProblem(cert *x509.Certificate, now time.Time) (ProblemCode, string) {
+	switch {
+	case now.After(cert.NotAfter):
+		return ProblemExpired, cert.NotAfter.UTC().Format(time.RFC3339)
+	case now.Before(cert.NotBefore):
+		return ProblemNotYetValid, cert.NotBefore.UTC().Format(time.RFC3339)
+	}
+	return "", ""
 }
 
 // CheckValidity reports whether cert is expired or not yet valid at now.
@@ -406,11 +418,11 @@ func CheckValidity(cert *x509.Certificate, now time.Time) []Problem {
 }
 
 func checkValidity(what string, cert *x509.Certificate, now time.Time) []Problem {
-	switch {
-	case now.After(cert.NotAfter):
-		return []Problem{{ProblemExpired, what + " expired at " + formatTime(cert.NotAfter)}}
-	case now.Before(cert.NotBefore):
-		return []Problem{{ProblemNotYetValid, what + " is not valid until " + formatTime(cert.NotBefore)}}
+	switch code, bound := validityProblem(cert, now); code {
+	case ProblemExpired:
+		return []Problem{{code, what + " expired at " + bound}}
+	case ProblemNotYetValid:
+		return []Problem{{code, what + " is not valid until " + bound}}
 	}
 	return nil
 }
@@ -526,12 +538,7 @@ func CheckCABundle(pemData []byte, now time.Time) (*CABundle, []Problem) {
 	bundle := &CABundle{Pool: x509.NewCertPool()}
 	var problems []Problem
 	sawCert, sawKey := false, false
-	for rest := pemData; ; {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
-		}
+	for block := range pemBlocks(pemData) {
 		if strings.HasSuffix(block.Type, "PRIVATE KEY") {
 			sawKey = true
 			continue
@@ -546,11 +553,12 @@ func CheckCABundle(pemData []byte, now time.Time) (*CABundle, []Problem) {
 			continue
 		}
 		reason := ""
+		code, bound := validityProblem(cert, now)
 		switch {
-		case now.After(cert.NotAfter):
-			reason = "expired at " + formatTime(cert.NotAfter)
-		case now.Before(cert.NotBefore):
-			reason = "not valid until " + formatTime(cert.NotBefore)
+		case code == ProblemExpired:
+			reason = "expired at " + bound
+		case code == ProblemNotYetValid:
+			reason = "not valid until " + bound
 		case !cert.IsCA && cert.Version != 1 && !selfSigned(cert):
 			reason = "not a CA"
 		}
