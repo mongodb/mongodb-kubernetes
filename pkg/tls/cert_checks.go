@@ -3,6 +3,8 @@ package tls
 import (
 	"crypto"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -144,52 +146,176 @@ func parsePrivateKey(data []byte, opts KeyPairOptions) (crypto.Signer, []Problem
 		return nil, []Problem{{ProblemNoPrivateKey, "no PEM private key block found"}}
 	}
 
-	der := block.Bytes
 	//nolint:staticcheck // SA1019: legacy OpenSSL PEM encryption is still used by customers and CI
 	legacyEncrypted := x509.IsEncryptedPEMBlock(block)
 	pkcs8Encrypted := block.Type == encryptedPKCS8BlockType
-	if legacyEncrypted || pkcs8Encrypted {
-		if !opts.AllowEncryptedKey {
-			return nil, []Problem{{ProblemEncryptedKeyUnsupported, "private key is encrypted, which is not supported for this certificate"}}
+	if !legacyEncrypted && !pkcs8Encrypted {
+		if strings.Contains(block.Headers["Proc-Type"], "ENCRYPTED") {
+			return nil, []Problem{unknownKeyEncryption("")}
 		}
-		if !opts.HasPassword {
-			return nil, []Problem{{ProblemEncryptedKeyNoPassword, "private key is encrypted but no key password is configured"}}
+		key, err := parseDERKey(block.Bytes)
+		if err != nil {
+			return nil, []Problem{{ProblemKeyUnparseable, fmt.Sprintf("private key could not be parsed: %v", err)}}
 		}
-		var err error
-		if legacyEncrypted {
-			//nolint:staticcheck // SA1019: legacy OpenSSL PEM encryption is still used by customers and CI
-			der, err = x509.DecryptPEMBlock(block, opts.Password)
-			if errors.Is(err, x509.IncorrectPasswordError) {
-				return nil, []Problem{wrongPassword()}
-			}
-			if err != nil {
-				return nil, []Problem{{ProblemUnknownKeyEncryption, "private key uses an encryption format the operator cannot read"}}
-			}
-			// The padding check used by DecryptPEMBlock lets about 1 in 256
-			// wrong passwords through; the result is garbage that cannot be
-			// parsed as a key.
-			key, err := parseDERKey(der)
-			if err != nil {
-				return nil, []Problem{wrongPassword()}
-			}
-			return asSigner(key)
-		} else {
-			var key any
-			key, err = pkcs8.ParsePKCS8PrivateKey(block.Bytes, opts.Password)
-			if err != nil {
-				return nil, []Problem{wrongPassword()}
-			}
-			return asSigner(key)
-		}
-	} else if strings.Contains(block.Headers["Proc-Type"], "ENCRYPTED") {
-		return nil, []Problem{{ProblemUnknownKeyEncryption, "private key uses an encryption format the operator cannot read"}}
+		return asSigner(key)
 	}
 
-	key, err := parseDERKey(der)
-	if err != nil {
-		return nil, []Problem{{ProblemKeyUnparseable, fmt.Sprintf("private key could not be parsed: %v", err)}}
+	if !opts.AllowEncryptedKey {
+		return nil, []Problem{{ProblemEncryptedKeyUnsupported, "private key is encrypted, which is not supported for this certificate"}}
+	}
+	if !opts.HasPassword {
+		return nil, []Problem{{ProblemEncryptedKeyNoPassword, "private key is encrypted but no key password is configured"}}
+	}
+	if pkcs8Encrypted {
+		if problems := checkPKCS8Encryption(block.Bytes); problems != nil {
+			return nil, problems
+		}
+	}
+
+	key, problems := decryptKey(block, legacyEncrypted, opts.Password)
+	if problems != nil {
+		return nil, problems
 	}
 	return asSigner(key)
+}
+
+// decryptKey decrypts a legacy OpenSSL or PKCS#8 encrypted key block. Only failures that mean
+// the password is wrong are reported as ProblemWrongPassword.
+func decryptKey(block *pem.Block, legacy bool, password []byte) (any, []Problem) {
+	if !legacy {
+		key, err := pkcs8.ParsePKCS8PrivateKey(block.Bytes, password)
+		switch {
+		case err == nil:
+			return key, nil
+		// youmark/pkcs8 reports a decryption that does not yield a key this way; its other errors are
+		// about the encryption format.
+		case err.Error() == "pkcs8: incorrect password":
+			return nil, []Problem{wrongPassword()}
+		}
+		return nil, []Problem{unknownKeyEncryption("")}
+	}
+
+	//nolint:staticcheck // SA1019: legacy OpenSSL PEM encryption is still used by customers and CI
+	der, err := x509.DecryptPEMBlock(block, password)
+	if errors.Is(err, x509.IncorrectPasswordError) {
+		return nil, []Problem{wrongPassword()}
+	}
+	if err != nil {
+		return nil, []Problem{unknownKeyEncryption("")}
+	}
+	// The padding check used by DecryptPEMBlock lets about 1 in 256 wrong passwords through; the
+	// result is garbage that cannot be parsed as a key.
+	key, err := parseDERKey(der)
+	if err != nil {
+		return nil, []Problem{wrongPassword()}
+	}
+	return key, nil
+}
+
+func unknownKeyEncryption(reason string) Problem {
+	detail := "private key uses an encryption format the operator cannot read"
+	if reason != "" {
+		detail += " (" + reason + ")"
+	}
+	return Problem{ProblemUnknownKeyEncryption, detail}
+}
+
+// Bounds on the key-derivation cost of an encrypted PKCS#8 key; the parameters come from the
+// Secret, so an unbounded value could stall or exhaust the operator. OpenSSL's defaults are
+// PBKDF2 with 2048 iterations and scrypt with N=16384, r=8, p=1.
+const (
+	maxPBKDF2Iterations = 10_000_000
+	maxScryptMemory     = 64 << 20 // scrypt uses 128*N*r bytes
+	maxScryptWork       = 1 << 22  // N*r*p
+)
+
+var (
+	oidPBES2          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 13}
+	oidPBKDF2         = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 12}
+	oidScrypt         = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11591, 4, 11}
+	oidHMACWithSHA1   = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 7}
+	oidHMACWithSHA256 = asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 9}
+)
+
+// pkcs8Ciphers are the CBC ciphers youmark/pkcs8 decrypts correctly, keyed by OID, with their
+// block and key sizes. youmark registers AES-GCM too but decrypts it as CBC.
+var pkcs8Ciphers = map[string]struct{ blockSize, keySize int }{
+	"2.16.840.1.101.3.4.1.2":  {16, 16}, // aes128-CBC
+	"2.16.840.1.101.3.4.1.22": {16, 24}, // aes192-CBC
+	"2.16.840.1.101.3.4.1.42": {16, 32}, // aes256-CBC
+	"1.2.840.113549.3.7":      {8, 24},  // des-ede3-cbc
+}
+
+// checkPKCS8Encryption inspects an EncryptedPrivateKeyInfo before decrypting it. It returns a
+// ProblemUnknownKeyEncryption when youmark/pkcs8 cannot decrypt the format correctly, when the
+// parameters would make it panic, or when the key-derivation cost is above the bounds.
+func checkPKCS8Encryption(der []byte) []Problem {
+	unknown := func(reason string) []Problem { return []Problem{unknownKeyEncryption(reason)} }
+	var info struct {
+		Algorithm     pkix.AlgorithmIdentifier
+		EncryptedData []byte
+	}
+	if _, err := asn1.Unmarshal(der, &info); err != nil {
+		return unknown("malformed encrypted key")
+	}
+	if !info.Algorithm.Algorithm.Equal(oidPBES2) {
+		return unknown("algorithm " + info.Algorithm.Algorithm.String())
+	}
+	var params struct {
+		KDF    pkix.AlgorithmIdentifier
+		Cipher pkix.AlgorithmIdentifier
+	}
+	if _, err := asn1.Unmarshal(info.Algorithm.Parameters.FullBytes, &params); err != nil {
+		return unknown("malformed PBES2 parameters")
+	}
+	cipher, ok := pkcs8Ciphers[params.Cipher.Algorithm.String()]
+	if !ok {
+		return unknown("cipher " + params.Cipher.Algorithm.String())
+	}
+	var iv []byte
+	if _, err := asn1.Unmarshal(params.Cipher.Parameters.FullBytes, &iv); err != nil || len(iv) != cipher.blockSize ||
+		len(info.EncryptedData) == 0 || len(info.EncryptedData)%cipher.blockSize != 0 {
+		return unknown("malformed cipher parameters")
+	}
+
+	switch {
+	case params.KDF.Algorithm.Equal(oidPBKDF2):
+		var kdf struct {
+			Salt           []byte
+			IterationCount int
+			KeyLength      int                      `asn1:"optional"`
+			PRF            pkix.AlgorithmIdentifier `asn1:"optional"`
+		}
+		if _, err := asn1.Unmarshal(params.KDF.Parameters.FullBytes, &kdf); err != nil || kdf.IterationCount < 1 {
+			return unknown("malformed PBKDF2 parameters")
+		}
+		prf := kdf.PRF.Algorithm
+		switch {
+		case len(prf) != 0 && !prf.Equal(oidHMACWithSHA1) && !prf.Equal(oidHMACWithSHA256):
+			return unknown("PBKDF2 hash " + prf.String())
+		// youmark/pkcs8 does not read keyLength and then misses a PRF that follows it.
+		case kdf.KeyLength != 0 && (kdf.KeyLength != cipher.keySize || prf.Equal(oidHMACWithSHA256)):
+			return unknown("PBKDF2 key length")
+		case kdf.IterationCount > maxPBKDF2Iterations:
+			return unknown(fmt.Sprintf("PBKDF2 iteration count %d is above the operator's limit of %d", kdf.IterationCount, maxPBKDF2Iterations))
+		}
+	case params.KDF.Algorithm.Equal(oidScrypt):
+		var kdf struct {
+			Salt      []byte
+			N, R, P   int
+			KeyLength int `asn1:"optional"`
+		}
+		if _, err := asn1.Unmarshal(params.KDF.Parameters.FullBytes, &kdf); err != nil ||
+			kdf.N < 2 || kdf.N&(kdf.N-1) != 0 || kdf.R < 1 || kdf.P < 1 || (kdf.KeyLength != 0 && kdf.KeyLength != cipher.keySize) {
+			return unknown("malformed scrypt parameters")
+		}
+		if kdf.N > maxScryptMemory/128/kdf.R || kdf.N*kdf.R > maxScryptWork/kdf.P {
+			return unknown(fmt.Sprintf("scrypt parameters N=%d, r=%d, p=%d are above the operator's limits", kdf.N, kdf.R, kdf.P))
+		}
+	default:
+		return unknown("key derivation " + params.KDF.Algorithm.String())
+	}
+	return nil
 }
 
 func wrongPassword() Problem {

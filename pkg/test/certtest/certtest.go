@@ -158,6 +158,13 @@ func EncryptKeyLegacy(t testing.TB, keyPEM []byte, password string) []byte {
 // EncryptKeyPKCS8 re-encodes a PEM key as an "ENCRYPTED PRIVATE KEY" PKCS#8 block.
 func EncryptKeyPKCS8(t testing.TB, keyPEM []byte, password string) []byte {
 	t.Helper()
+	return EncryptKeyPKCS8WithOpts(t, keyPEM, password, nil)
+}
+
+// EncryptKeyPKCS8WithOpts is EncryptKeyPKCS8 with explicit cipher and key-derivation options;
+// nil uses the youmark/pkcs8 defaults.
+func EncryptKeyPKCS8WithOpts(t testing.TB, keyPEM []byte, password string, opts *pkcs8.Opts) []byte {
+	t.Helper()
 	block, _ := pem.Decode(keyPEM)
 	require.NotNil(t, block, "invalid key PEM")
 	var key any
@@ -171,7 +178,7 @@ func EncryptKeyPKCS8(t testing.TB, keyPEM []byte, password string) []byte {
 		t.Fatalf("unsupported key PEM type %q", block.Type)
 	}
 	require.NoError(t, err)
-	der, err := pkcs8.MarshalPrivateKey(key, []byte(password), nil)
+	der, err := pkcs8.MarshalPrivateKey(key, []byte(password), opts)
 	require.NoError(t, err)
 	return pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: der})
 }

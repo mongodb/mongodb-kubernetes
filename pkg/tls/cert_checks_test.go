@@ -2,8 +2,11 @@ package tls
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"fmt"
 	"os"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/youmark/pkcs8"
 
 	"github.com/mongodb/mongodb-kubernetes/pkg/test/certtest"
 )
@@ -24,6 +28,48 @@ func TestCheckKeyPair(t *testing.T) {
 	other := ca.Issue(t)
 	legacy := certtest.EncryptKeyLegacy(t, rsaLeaf.KeyPEM, "secret")
 	pk8 := certtest.EncryptKeyPKCS8(t, ecLeaf.KeyPEM, "secret")
+	pk8OpenSSLDefaults := certtest.EncryptKeyPKCS8WithOpts(t, ecLeaf.KeyPEM, "secret", &pkcs8.Opts{
+		Cipher:  pkcs8.AES256CBC,
+		KDFOpts: pkcs8.PBKDF2Opts{SaltSize: 16, IterationCount: 2048, HMACHash: crypto.SHA256},
+	})
+	pk8Scrypt := certtest.EncryptKeyPKCS8WithOpts(t, ecLeaf.KeyPEM, "secret", &pkcs8.Opts{
+		Cipher:  pkcs8.AES256CBC,
+		KDFOpts: pkcs8.ScryptOpts{SaltSize: 16, CostParameter: 16384, BlockSize: 8, ParallelizationParameter: 1},
+	})
+	pk8DES3 := certtest.EncryptKeyPKCS8WithOpts(t, ecLeaf.KeyPEM, "secret", &pkcs8.Opts{
+		Cipher:  pkcs8.TripleDESCBC,
+		KDFOpts: pkcs8.PBKDF2Opts{SaltSize: 8, IterationCount: 2048, HMACHash: crypto.SHA1},
+	})
+	aes256CBC := asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 42}
+	pbkdf2 := func(iterations int, prf asn1.ObjectIdentifier) pkix.AlgorithmIdentifier {
+		return algorithm(t, oidPBKDF2, struct {
+			Salt           []byte
+			IterationCount int
+			PRF            pkix.AlgorithmIdentifier
+		}{make([]byte, 16), iterations, pkix.AlgorithmIdentifier{Algorithm: prf, Parameters: asn1.NullRawValue}})
+	}
+	scrypt := func(n, r, p int) pkix.AlgorithmIdentifier {
+		return algorithm(t, oidScrypt, struct {
+			Salt    []byte
+			N, R, P int
+		}{make([]byte, 16), n, r, p})
+	}
+	pbes1 := encryptedPKCS8(t, algorithm(t, asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 1, 3}, struct {
+		Salt       []byte
+		Iterations int
+	}{make([]byte, 8), 2048}), make([]byte, 64))
+	bigIterations := encryptedPKCS8(t, pbes2(t, pbkdf2(1<<40, oidHMACWithSHA256), aes256CBC, make([]byte, 16)), make([]byte, 64))
+	bigScrypt := encryptedPKCS8(t, pbes2(t, scrypt(1<<20, 8, 1), aes256CBC, make([]byte, 16)), make([]byte, 64))
+	sha512PRF := encryptedPKCS8(t, pbes2(t, pbkdf2(2048, asn1.ObjectIdentifier{1, 2, 840, 113549, 2, 11}), aes256CBC, make([]byte, 16)), make([]byte, 64))
+	shortIV := encryptedPKCS8(t, pbes2(t, pbkdf2(2048, oidHMACWithSHA256), aes256CBC, make([]byte, 8)), make([]byte, 64))
+	aes256GCM := encryptedPKCS8(t, pbes2(t, pbkdf2(2048, oidHMACWithSHA256), asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 46}, make([]byte, 16)), make([]byte, 64))
+
+	encryptedOpts := func(password string) KeyPairOptions {
+		return KeyPairOptions{Password: []byte(password), HasPassword: true, AllowEncryptedKey: true}
+	}
+	unknownEncryption := func(reason string) []Problem {
+		return []Problem{{ProblemUnknownKeyEncryption, "private key uses an encryption format the operator cannot read (" + reason + ")"}}
+	}
 
 	tests := []struct {
 		name     string
@@ -62,6 +108,33 @@ func TestCheckKeyPair(t *testing.T) {
 			name: "pkcs8 wrong password", cert: ecLeaf.CertPEM, key: pk8,
 			opts:     KeyPairOptions{Password: []byte("nope"), HasPassword: true, AllowEncryptedKey: true},
 			problems: []Problem{{ProblemWrongPassword, "private key could not be decrypted with the configured key password"}},
+		},
+		{name: "pkcs8 OpenSSL defaults", cert: ecLeaf.CertPEM, key: pk8OpenSSLDefaults, opts: encryptedOpts("secret"), leafCN: "leaf"},
+		{name: "pkcs8 scrypt OpenSSL defaults", cert: ecLeaf.CertPEM, key: pk8Scrypt, opts: encryptedOpts("secret"), leafCN: "leaf"},
+		{name: "pkcs8 3DES with SHA-1", cert: ecLeaf.CertPEM, key: pk8DES3, opts: encryptedOpts("secret"), leafCN: "leaf"},
+		{
+			name: "pkcs8 PBES1 is not a wrong password", cert: ecLeaf.CertPEM, key: pbes1, opts: encryptedOpts("secret"),
+			problems: unknownEncryption("algorithm 1.2.840.113549.1.12.1.3"),
+		},
+		{
+			name: "pkcs8 unsupported PRF is not a wrong password", cert: ecLeaf.CertPEM, key: sha512PRF, opts: encryptedOpts("secret"),
+			problems: unknownEncryption("PBKDF2 hash 1.2.840.113549.2.11"),
+		},
+		{
+			name: "pkcs8 AES-GCM is not a wrong password", cert: ecLeaf.CertPEM, key: aes256GCM, opts: encryptedOpts("secret"),
+			problems: unknownEncryption("cipher 2.16.840.1.101.3.4.1.46"),
+		},
+		{
+			name: "pkcs8 IV of the wrong size", cert: ecLeaf.CertPEM, key: shortIV, opts: encryptedOpts("secret"),
+			problems: unknownEncryption("malformed cipher parameters"),
+		},
+		{
+			name: "pkcs8 PBKDF2 iterations above the limit", cert: ecLeaf.CertPEM, key: bigIterations, opts: encryptedOpts("secret"),
+			problems: unknownEncryption("PBKDF2 iteration count 1099511627776 is above the operator's limit of 10000000"),
+		},
+		{
+			name: "pkcs8 scrypt memory above the limit", cert: ecLeaf.CertPEM, key: bigScrypt, opts: encryptedOpts("secret"),
+			problems: unknownEncryption("scrypt parameters N=1048576, r=8, p=1 are above the operator's limits"),
 		},
 		{
 			name: "encrypted no password", cert: ecLeaf.CertPEM, key: pk8,
@@ -103,6 +176,32 @@ func TestCheckKeyPair(t *testing.T) {
 			assert.Len(t, kp.Intermediates, tc.inters)
 		})
 	}
+}
+
+func algorithm(t *testing.T, oid asn1.ObjectIdentifier, params any) pkix.AlgorithmIdentifier {
+	t.Helper()
+	der, err := asn1.Marshal(params)
+	require.NoError(t, err)
+	return pkix.AlgorithmIdentifier{Algorithm: oid, Parameters: asn1.RawValue{FullBytes: der}}
+}
+
+func pbes2(t *testing.T, kdf pkix.AlgorithmIdentifier, cipher asn1.ObjectIdentifier, iv []byte) pkix.AlgorithmIdentifier {
+	t.Helper()
+	ivDER, err := asn1.Marshal(iv)
+	require.NoError(t, err)
+	return algorithm(t, oidPBES2, struct{ KDF, Cipher pkix.AlgorithmIdentifier }{kdf, pkix.AlgorithmIdentifier{Algorithm: cipher, Parameters: asn1.RawValue{FullBytes: ivDER}}})
+}
+
+// encryptedPKCS8 builds an "ENCRYPTED PRIVATE KEY" block with the given algorithm and data,
+// for formats youmark/pkcs8 cannot produce.
+func encryptedPKCS8(t *testing.T, alg pkix.AlgorithmIdentifier, data []byte) []byte {
+	t.Helper()
+	der, err := asn1.Marshal(struct {
+		Algorithm     pkix.AlgorithmIdentifier
+		EncryptedData []byte
+	}{alg, data})
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: encryptedPKCS8BlockType, Bytes: der})
 }
 
 func TestCheckKeyPair_CRLF(t *testing.T) {
@@ -200,6 +299,7 @@ func TestCheckChain(t *testing.T) {
 	// An expired leaf is reported by CheckValidity only.
 	expired := ca.Issue(t, certtest.WithValidity(testNow.Add(-48*time.Hour), testNow.Add(-24*time.Hour)))
 	assert.Nil(t, CheckChain(&KeyPair{Leaf: expired.Cert}, pool(ca), testNow))
+
 }
 
 func TestCheckExtKeyUsage(t *testing.T) {
