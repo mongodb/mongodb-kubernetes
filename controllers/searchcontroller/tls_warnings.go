@@ -27,11 +27,12 @@ const (
 )
 
 const (
-	fixRenew      = "Renew the certificate"
-	fixPassword   = "Check the key password Secret"                  // #nosec G101 -- remediation text, not a credential
-	fixSecretKeys = `Create the Secret with "tls.crt" and "tls.key"` // #nosec G101 -- remediation text, not a credential
-	fixCABundle   = "Provide a PEM bundle containing the CA certificate"
+	fixRenew    = "Renew the certificate"
+	fixPassword = "Check the key password Secret" // #nosec G101 -- remediation text, not a credential
+	fixCABundle = "Provide a PEM bundle containing the CA certificate"
 )
+
+var fixSecretKeys = fmt.Sprintf("Create the Secret with %q and %q", corev1.TLSCertKey, corev1.TLSPrivateKeyKey)
 
 // problemPolicy is how a problem is rendered: the fix appended to its text, and whether it is
 // only logged because it never certainly breaks the deployment.
@@ -213,13 +214,13 @@ func (f *tlsFindings) checkCert(ctx context.Context, log *zap.SugaredLogger, req
 		return
 	}
 
-	certPEM, hasCrt := s.Data["tls.crt"]
-	keyPEM, hasKey := s.Data["tls.key"]
+	certPEM, hasCrt := s.Data[corev1.TLSCertKey]
+	keyPEM, hasKey := s.Data[corev1.TLSPrivateKeyKey]
 	if !hasCrt || !hasKey {
-		pem, ok := s.Data["tls.pem"]
+		pem, ok := s.Data[tls.TLSSecretPemName]
 		if !ok {
 			if req.ReportMissing {
-				f.missing(prefix, `has neither "tls.crt"/"tls.key" nor "tls.pem"`, fixSecretKeys)
+				f.missing(prefix, fmt.Sprintf("has neither %q/%q nor %q", corev1.TLSCertKey, corev1.TLSPrivateKeyKey, tls.TLSSecretPemName), fixSecretKeys)
 			}
 			return
 		}
