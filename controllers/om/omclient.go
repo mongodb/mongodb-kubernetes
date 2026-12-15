@@ -338,9 +338,7 @@ func (oc *HTTPOmConnection) ReadGroupBackupConfig(ctx context.Context) (backup.G
 		// always return values). In Ops Manager 6, if this object doesn't yet exist, we get 401. So the only reasonable
 		// thing to do here is to check whether the error comes from the Ops Manager (if we can parse it), and if we do,
 		// we just ignore it.
-		var err *apierror.Error
-		ok := errors.As(apiErr, &err)
-		if ok {
+		if _, ok := errors.AsType[*apierror.Error](apiErr); ok {
 			return backup.GroupBackupConfig{
 				Id: new(oc.GroupID()),
 			}, nil

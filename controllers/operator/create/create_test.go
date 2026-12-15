@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -133,7 +134,7 @@ func TestDatabaseAgentSettingsDelivery(t *testing.T) {
 			options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), construct.WithDefaultArchitecture(architecture))
 			sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
 			sts.Spec.UpdateStrategy.Type = appsv1.OnDeleteStatefulSetStrategyType
-			created, err := DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, (options)(*mdb), zap.S())
+			created, err := DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, options(*mdb), zap.S())
 			require.NoError(t, err)
 			assert.Equal(t, sts.Spec.UpdateStrategy, created.Spec.UpdateStrategy)
 			cm, err := fakeClient.GetConfigMap(ctx, kube.ObjectKey(mdb.Namespace, sts.Name+"-agent-settings"))
@@ -150,7 +151,7 @@ func TestDatabaseAgentSettingsDelivery(t *testing.T) {
 			}
 			require.NotNil(t, agent)
 			assert.Empty(t, agent.Args)
-			assert.Equal(t, corev1.EnvVar{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: "customer.example.com"}, agent.Env[len(agent.Env)-1])
+			assert.Equal(t, corev1.EnvVar{Name: "MONGODB_AGENT_OVERRIDE_LOCAL_HOST", Value: "customer.example.com"}, agent.Env[len(agent.Env)-1])
 			for _, variable := range agent.Env {
 				assert.NotEqual(t, "AGENT_FLAGS", variable.Name)
 			}
@@ -158,7 +159,7 @@ func TestDatabaseAgentSettingsDelivery(t *testing.T) {
 			assert.NotEmpty(t, created.Spec.Template.Annotations[util.AgentSettingsHash])
 			stored, err := fakeClient.GetStatefulSet(ctx, kube.ObjectKey(mdb.Namespace, sts.Name))
 			require.NoError(t, err)
-			_, err = DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, (options)(*mdb), zap.S())
+			_, err = DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, options(*mdb), zap.S())
 			require.NoError(t, err)
 			repeated, err := fakeClient.GetStatefulSet(ctx, kube.ObjectKey(mdb.Namespace, sts.Name))
 			require.NoError(t, err)
@@ -187,7 +188,7 @@ func TestDatabaseAgentCredentialOverrideWithSecretProjection(t *testing.T) {
 			}}}}
 			options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), construct.WithDefaultArchitecture(architecture))
 			sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
-			created, err := DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, (options)(*mdb), zap.S())
+			created, err := DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, options(*mdb), zap.S())
 			require.NoError(t, err)
 			keySecret, err := fakeClient.GetSecret(ctx, kube.ObjectKey(mdb.Namespace, sts.Name+"-agent-api-key"))
 			require.NoError(t, err)
@@ -206,7 +207,7 @@ func TestDatabaseAgentCredentialOverrideWithSecretProjection(t *testing.T) {
 			assert.Equal(t, keySecret.Name, construct.MountedAgentAPIKeySecretName(*created))
 			stored, err := fakeClient.GetStatefulSet(ctx, kube.ObjectKey(mdb.Namespace, sts.Name))
 			require.NoError(t, err)
-			_, err = DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, (options)(*mdb), zap.S())
+			_, err = DatabaseInKubernetes(ctx, fakeClient, secretClient, *mdb, sts, options(*mdb), zap.S())
 			require.NoError(t, err)
 			repeated, err := fakeClient.GetStatefulSet(ctx, kube.ObjectKey(mdb.Namespace, sts.Name))
 			require.NoError(t, err)
@@ -223,7 +224,7 @@ func TestDatabaseAgentSettingsRejectsInvalidFileBeforeWriting(t *testing.T) {
 	}).Build()
 	options := construct.ReplicaSetOptions(construct.GetPodEnvOptions())
 	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
-	_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (options)(*mdb), zap.S())
+	_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, options(*mdb), zap.S())
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "secret-api-key-value")
 	_, err = fakeClient.GetStatefulSet(ctx, kube.ObjectKey(mdb.Namespace, sts.Name))
@@ -500,7 +501,7 @@ func TestDatabaseAgentRuntimeEnvironmentIsRejected(t *testing.T) {
 				agent = container.GetByName(util.DatabaseContainerName, sts.Spec.Template.Spec.Containers)
 			}
 			container.WithEnvs(corev1.EnvVar{Name: util.EnvVarBaseUrl, Value: "$(RUNTIME_URL)"})(agent)
-			_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (options)(*mdb), zap.S())
+			_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, options(*mdb), zap.S())
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "agent.startupOptions")
 		})
@@ -584,8 +585,8 @@ func TestReconcileDatabaseAgentSettingsMultiCluster(t *testing.T) {
 	assert.Empty(t, agent.Args)
 	variables := env.ToMap(agent.Env...)
 	assert.NotContains(t, variables, "AGENT_FLAGS")
-	assert.NotContains(t, variables, "POD_NAME")
-	assert.NotContains(t, variables, "MDB_AGENT_HOSTNAME_OVERRIDE")
+	assert.NotContains(t, variables, construct.PodNameEnv)
+	assert.NotContains(t, variables, "MONGODB_AGENT_OVERRIDE_LOCAL_HOST")
 
 	cm, err := fakeClient.GetConfigMap(ctx, kube.ObjectKey(sts.Namespace, construct.AgentSettingsConfigMapName(sts)))
 	require.NoError(t, err)
@@ -664,28 +665,33 @@ func TestDatabaseAgentSettingsHostname(t *testing.T) {
 			mdb.Spec.ClusterDomain = "custom.local"
 			options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), func(opts *construct.DatabaseStatefulSetOptions) {
 				opts.MultiClusterMode = tc.multi
-				if tc.multi || tc.domain != nil {
-					opts.HostNameOverrideConfigmapName = "hostname-override"
-				}
+				opts.AgentHostnameOverride = construct.AgentHostnameOverride(tc.domain, tc.multi, mock.TestNamespace, mdb.Spec.ClusterDomain)
 				if tc.domain != nil {
 					opts.ExternalAccessConfiguration = &mdbv1.ExternalAccessConfiguration{ExternalDomain: tc.domain}
 				}
 			})
 			sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
-			created, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (options)(*mdb), zap.S())
+			created, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, options(*mdb), zap.S())
 			require.NoError(t, err)
 			agent := &created.Spec.Template.Spec.Containers[0]
 			assert.Empty(t, agent.Args)
 			variables := env.ToMap(agent.Env...)
-			assert.NotContains(t, variables, "POD_NAME")
-			if tc.override != nil {
-				assert.Equal(t, corev1.EnvVar{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: *tc.override}, agent.Env[len(agent.Env)-1])
-			} else {
-				assert.NotContains(t, variables, "MDB_AGENT_HOSTNAME_OVERRIDE")
+			generated := options(*mdb).AgentHostnameOverride
+			switch {
+			case tc.override != nil:
+				assert.Equal(t, corev1.EnvVar{Name: "MONGODB_AGENT_OVERRIDE_LOCAL_HOST", Value: *tc.override}, agent.Env[len(agent.Env)-1])
+				assert.NotContains(t, variables, construct.PodNameEnv)
+			case generated != "":
+				assert.Equal(t, corev1.EnvVar{Name: "MONGODB_AGENT_OVERRIDE_LOCAL_HOST", Value: generated}, agent.Env[len(agent.Env)-1])
+				assert.Equal(t, construct.PodNameEnvVar(), agent.Env[len(agent.Env)-2], "MDB_POD_NAME must precede the reference to it")
+			default:
+				assert.NotContains(t, variables, "MONGODB_AGENT_OVERRIDE_LOCAL_HOST")
+				assert.NotContains(t, variables, construct.PodNameEnv)
 			}
-			if tc.multi || tc.domain != nil {
-				assert.Contains(t, agent.VolumeMounts, corev1.VolumeMount{Name: "hostname-override", MountPath: "/opt/scripts/config"})
-				assert.Contains(t, created.Spec.Template.Spec.Volumes, enterprisests.CreateVolumeFromConfigMap("hostname-override", "hostname-override"))
+			for _, c := range created.Spec.Template.Spec.Containers {
+				for _, mount := range c.VolumeMounts {
+					assert.NotEqual(t, "/opt/scripts/config", mount.MountPath, "the hostname ConfigMap is no longer mounted")
+				}
 			}
 		})
 	}
@@ -699,11 +705,11 @@ func TestDatabaseAgentHostnameKeyAcceptsLeadingDash(t *testing.T) {
 	}).Build()
 	options := construct.ReplicaSetOptions(construct.GetPodEnvOptions())
 	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
-	created, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (options)(*mdb), zap.S())
+	created, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, options(*mdb), zap.S())
 	require.NoError(t, err)
 	agent := construct.AgentContainer(*created)
 	require.NotNil(t, agent)
-	assert.Equal(t, corev1.EnvVar{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: "customer.example.com"}, agent.Env[len(agent.Env)-1])
+	assert.Equal(t, corev1.EnvVar{Name: "MONGODB_AGENT_OVERRIDE_LOCAL_HOST", Value: "customer.example.com"}, agent.Env[len(agent.Env)-1])
 }
 
 func TestDatabaseAgentHostnameEnvFollowsMergedEnvironment(t *testing.T) {
@@ -719,13 +725,14 @@ func TestDatabaseAgentHostnameEnvFollowsMergedEnvironment(t *testing.T) {
 				name = util.AgentContainerName
 			}
 			customEnv := []corev1.EnvVar{
-				{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: "discarded"},
+				{Name: "MONGODB_AGENT_OVERRIDE_LOCAL_HOST", Value: "discarded"},
 				{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
 				{Name: "Z_DOMAIN", Value: "example.com"},
+				{Name: construct.PodNameEnv, Value: "customer-value"},
 			}
 			mdb.Spec.PodSpec.PodTemplateWrapper.PodTemplate = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: name, Env: customEnv}}}}
 			options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), construct.WithDefaultArchitecture(architecture), func(opts *construct.DatabaseStatefulSetOptions) {
-				opts.HostNameOverrideConfigmapName = "hostname-override"
+				opts.AgentHostnameOverride = "$(MDB_POD_NAME).generated.example.com"
 			})
 			var sts appsv1.StatefulSet
 			reconcile := func() {
@@ -741,18 +748,20 @@ func TestDatabaseAgentHostnameEnvFollowsMergedEnvironment(t *testing.T) {
 			agent := construct.AgentContainer(sts)
 			require.NotNil(t, agent)
 			assert.Empty(t, agent.Args)
-			assert.Equal(t, corev1.EnvVar{Name: "MDB_AGENT_HOSTNAME_OVERRIDE", Value: "$(POD_NAME).$(Z_DOMAIN)"}, agent.Env[len(agent.Env)-1])
+			assert.Equal(t, corev1.EnvVar{Name: "MONGODB_AGENT_OVERRIDE_LOCAL_HOST", Value: "$(POD_NAME).$(Z_DOMAIN)"}, agent.Env[len(agent.Env)-1])
 			assert.Contains(t, agent.Env[:len(agent.Env)-1], customEnv[1])
 			assert.Contains(t, agent.Env[:len(agent.Env)-1], customEnv[2])
-			assert.Contains(t, agent.VolumeMounts, corev1.VolumeMount{Name: "hostname-override", MountPath: "/opt/scripts/config"})
+			assert.Contains(t, agent.Env, customEnv[3], "a customer overrideLocalHost leaves the customer MDB_POD_NAME alone")
 			expected := append([]corev1.EnvVar(nil), agent.Env...)
 			reconcile()
 			assert.Equal(t, expected, construct.AgentContainer(sts).Env, "repeated reconciliation must not reorder or duplicate environment entries")
 			delete(mdb.Spec.Agent.StartupParameters, "overrideLocalHost")
 			reconcile()
 			agent = construct.AgentContainer(sts)
-			assert.NotContains(t, env.ToMap(agent.Env...), "MDB_AGENT_HOSTNAME_OVERRIDE")
+			assert.Equal(t, corev1.EnvVar{Name: "MONGODB_AGENT_OVERRIDE_LOCAL_HOST", Value: "$(MDB_POD_NAME).generated.example.com"}, agent.Env[len(agent.Env)-1])
 			assert.Contains(t, agent.Env, customEnv[1], "customer POD_NAME must remain intact")
+			assert.Equal(t, construct.PodNameEnvVar(), agent.Env[len(agent.Env)-2], "the operator MDB_POD_NAME must replace a customer value")
+			assert.Equal(t, 1, len(slices.DeleteFunc(slices.Clone(agent.Env), func(v corev1.EnvVar) bool { return v.Name != construct.PodNameEnv })), "MDB_POD_NAME must not be duplicated")
 		})
 	}
 }
@@ -774,7 +783,7 @@ func TestDatabaseAgentSettingsConfigMapFailurePreservesStatefulSet(t *testing.T)
 	require.NoError(t, fakeClient.CreateStatefulSet(ctx, sts))
 	stored, err := fakeClient.GetStatefulSet(ctx, kube.ObjectKey(sts.Namespace, sts.Name))
 	require.NoError(t, err)
-	_, err = DatabaseInKubernetes(ctx, agentSettingsWriteFailureClient{Client: fakeClient}, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (options)(*mdb), zap.S())
+	_, err = DatabaseInKubernetes(ctx, agentSettingsWriteFailureClient{Client: fakeClient}, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, options(*mdb), zap.S())
 	require.ErrorContains(t, err, "settings ConfigMap write failed")
 	after, err := fakeClient.GetStatefulSet(ctx, kube.ObjectKey(sts.Namespace, sts.Name))
 	require.NoError(t, err)
@@ -790,7 +799,7 @@ func TestDatabaseInKubernetesDoesNotChangeStatefulSet(t *testing.T) {
 	options := construct.ReplicaSetOptions(construct.GetPodEnvOptions())
 	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
 	want := sts.DeepCopy()
-	created, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (options)(*mdb), zap.S())
+	created, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, options(*mdb), zap.S())
 	require.NoError(t, err)
 	assert.Equal(t, want.Spec.Template, sts.Spec.Template)
 	assert.Equal(t, want.Spec.Template, created.Spec.Template, "the StatefulSet must already be final when it reaches DatabaseInKubernetes")
@@ -1592,7 +1601,7 @@ func testDatabaseInKubernetesExternalServices(ctx context.Context, t *testing.T,
 	mdb.Spec.ExternalAccessConfiguration = &externalAccessConfiguration
 
 	sts := construct.DatabaseStatefulSet(*mdb, construct.ReplicaSetOptions(construct.GetPodEnvOptions()), log)
-	_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (construct.ReplicaSetOptions())(*mdb), log)
+	_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, construct.ReplicaSetOptions()(*mdb), log)
 	assert.NoError(t, err)
 
 	// we only test a subset of fields from service spec, which are the most relevant for external services
@@ -1615,7 +1624,7 @@ func testDatabaseInKubernetesExternalServices(ctx context.Context, t *testing.T,
 
 	// disable external access -> remove external services
 	mdb.Spec.ExternalAccessConfiguration = nil
-	_, err = DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (construct.ReplicaSetOptions())(*mdb), log)
+	_, err = DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, construct.ReplicaSetOptions()(*mdb), log)
 	assert.NoError(t, err)
 
 	for _, expectedService := range expectedServices {
@@ -1682,7 +1691,7 @@ func TestDatabaseInKubernetesExternalServicesShardedPerTier(t *testing.T) {
 		withReplicas := func(options *construct.DatabaseStatefulSetOptions) { options.Replicas = 1 }
 		opts := construct.ShardOptions(0, shardSpec, memberCluster.Name, withReplicas)
 		sts := construct.DatabaseStatefulSet(*mdb, construct.ShardOptions(0, shardSpec, memberCluster.Name, withReplicas, construct.GetPodEnvOptions()), log)
-		mutatedSts, err := DatabaseInKubernetes(ctx, kubeClient, secrets.SecretClient{KubeClient: kubeClient}, *mdb, sts, (opts)(*mdb), log)
+		mutatedSts, err := DatabaseInKubernetes(ctx, kubeClient, secrets.SecretClient{KubeClient: kubeClient}, *mdb, sts, opts(*mdb), log)
 		require.NoError(t, err)
 		require.NotNil(t, mutatedSts)
 	}
@@ -1722,7 +1731,7 @@ func TestDatabaseInKubernetesExternalServicesShardedPerTier(t *testing.T) {
 
 		opts := construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, withReplicas)
 		sts := construct.DatabaseStatefulSet(*mdb, construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, withReplicas, construct.GetPodEnvOptions()), log)
-		_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (opts)(*mdb), log)
+		_, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, opts(*mdb), log)
 		require.NoError(t, err)
 
 		svc, err := fakeClient.GetService(ctx, types.NamespacedName{Name: "mdb-mongos-0-svc-external", Namespace: "my-namespace"})
@@ -1779,7 +1788,7 @@ func TestDatabaseInKubernetesSkipsServicesForMultiClusterSharded(t *testing.T) {
 	// pass for the wrong reason.
 	require.NotNil(t, opts(*mdb).ExternalAccessConfiguration)
 
-	mutatedSts, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, (opts)(*mdb), log)
+	mutatedSts, err := DatabaseInKubernetes(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, *mdb, sts, opts(*mdb), log)
 	require.NoError(t, err)
 	require.NotNil(t, mutatedSts)
 
@@ -1816,7 +1825,7 @@ func createMongosSpec(sc *mdbv1.MongoDB) *mdbv1.ShardedClusterComponentSpec {
 func createShardSts(ctx context.Context, t *testing.T, mdb *mdbv1.MongoDB, log *zap.SugaredLogger, kubeClient kubernetesClient.Client) {
 	shardSpec, memberCluster := createShardSpecAndDefaultCluster(kubeClient, mdb)
 	sts := construct.DatabaseStatefulSet(*mdb, construct.ShardOptions(1, shardSpec, memberCluster.Name, construct.GetPodEnvOptions()), log)
-	mutatedSts, err := DatabaseInKubernetes(ctx, kubeClient, secrets.SecretClient{KubeClient: kubeClient}, *mdb, sts, (construct.ShardOptions(1, shardSpec, memberCluster.Name))(*mdb), log)
+	mutatedSts, err := DatabaseInKubernetes(ctx, kubeClient, secrets.SecretClient{KubeClient: kubeClient}, *mdb, sts, construct.ShardOptions(1, shardSpec, memberCluster.Name)(*mdb), log)
 	assert.NoError(t, err)
 	assert.NotNil(t, mutatedSts)
 }
@@ -1827,7 +1836,7 @@ func createMongosSts(ctx context.Context, t *testing.T, mdb *mdbv1.MongoDB, log 
 		options.Replicas = mdb.Spec.MongosCount
 	}
 	sts := construct.DatabaseStatefulSet(*mdb, construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, construct.GetPodEnvOptions(), withReplicas), log)
-	mutatedSts, err := DatabaseInKubernetes(ctx, kubeClient, secrets.SecretClient{KubeClient: kubeClient}, *mdb, sts, (construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, withReplicas))(*mdb), log)
+	mutatedSts, err := DatabaseInKubernetes(ctx, kubeClient, secrets.SecretClient{KubeClient: kubeClient}, *mdb, sts, construct.MongosOptions(mongosSpec, multicluster.LegacyCentralClusterName, withReplicas)(*mdb), log)
 	assert.NoError(t, err)
 	assert.NotNil(t, mutatedSts)
 }

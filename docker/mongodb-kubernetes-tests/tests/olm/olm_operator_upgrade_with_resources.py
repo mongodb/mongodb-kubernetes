@@ -136,7 +136,6 @@ def test_create_om(
     ops_manager.set_version(custom_version)
     ops_manager.set_appdb_version(custom_appdb_version)
     ops_manager.allow_mdb_rc_versions()
-
     ops_manager.update()
 
 

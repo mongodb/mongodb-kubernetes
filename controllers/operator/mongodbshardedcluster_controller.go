@@ -27,7 +27,6 @@ import (
 	stdErrors "errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -779,6 +778,8 @@ func newShardedClusterReconcilerHelper(
 		// from the deployment state.
 		// Most of the operations should mutate only deployment state, but some parts of Sharded Cluster implementation still updates the status directly in the CR.
 		// Having Status in CR synced with the deployment state allows to copy CR's Status into deployment state in updateStatus method.
+		// Warnings are computed on every reconcile, so carry the current ones into the state instead of restoring stale ones.
+		helper.deploymentState.Status.Warnings = sc.Status.Warnings
 		sc.Status = *helper.deploymentState.Status
 	}
 
@@ -984,9 +985,6 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 	}
 
 	if err := r.replicateAgentKeySecret(ctx, conn, agentAPIKey, log); err != nil {
-		return r.updateStatus(ctx, sc, workflow.Failed(err), log)
-	}
-	if err := r.reconcileHostnameOverrideConfigMap(ctx, log); err != nil {
 		return r.updateStatus(ctx, sc, workflow.Failed(err), log)
 	}
 	if err := r.replicateSSLMMSCAConfigMap(ctx, projectConfig, log); err != nil {
@@ -1352,11 +1350,6 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 		return workflow.Failed(xerrors.Errorf("Could not generate certificates for Prometheus: %w", err))
 	}
 
-	opts := deploymentOptions{
-		podEnvVars:           podEnvVars,
-		currentAgentAuthMode: currentAgentAuthMode,
-	}
-
 	if workflowStatus := validateMongoDBResource(ctx, sc, conn); !workflowStatus.IsOK() {
 		return workflowStatus
 	}
@@ -1386,7 +1379,7 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 	agentCertHash, defaultAgentCertPath := r.commonController.agentCertHashAndPath(ctx, log, sc.Namespace, agentCertSecretName, databaseSecretPath)
 	agentCertPath := EffectiveAgentCertPEMPath(defaultAgentCertPath, sc.Spec.GetSecurity())
 
-	opts = deploymentOptions{
+	opts := deploymentOptions{
 		podEnvVars:                podEnvVars,
 		currentAgentAuthMode:      currentAgentAuthMode,
 		caFilePath:                caFilePath,
@@ -3442,95 +3435,6 @@ func (r *ShardedClusterReconcileHelper) replicateAgentKeySecret(ctx context.Cont
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) createHostnameOverrideConfigMap() corev1.ConfigMap {
-	data := r.createHostnameOverrideConfigMapData()
-
-	cm := corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-hostname-override", r.sc.Name),
-			Namespace: r.sc.Namespace,
-			Labels:    r.sc.GetOwnerLabels(),
-		},
-		Data: data,
-	}
-	return cm
-}
-
-func (r *ShardedClusterReconcileHelper) createHostnameOverrideConfigMapData() map[string]string {
-	data := make(map[string]string)
-
-	for _, memberCluster := range r.mongosMemberClusters {
-		mongosScaler := r.GetMongosScaler(memberCluster)
-		mongosHostnames, mongosPodNames := r.getMongosHostnames(memberCluster, max(mongosScaler.CurrentReplicas(), mongosScaler.DesiredReplicas()))
-		for i := range mongosPodNames {
-			data[mongosPodNames[i]] = mongosHostnames[i]
-		}
-	}
-
-	for _, memberCluster := range r.configSrvMemberClusters {
-		configSrvScaler := r.GetConfigSrvScaler(memberCluster)
-		configSrvHostnames, configSrvPodNames := r.getConfigSrvHostnames(memberCluster, max(configSrvScaler.CurrentReplicas(), configSrvScaler.DesiredReplicas()))
-		for i := range configSrvPodNames {
-			data[configSrvPodNames[i]] = configSrvHostnames[i]
-		}
-	}
-
-	for shardIdx := 0; shardIdx < r.maxShardCount(); shardIdx++ {
-		for _, memberCluster := range r.shardsMemberClustersMap[shardIdx] {
-			shardScaler := r.GetShardScaler(shardIdx, memberCluster)
-			shardHostnames, shardPodNames := r.getShardHostnames(shardIdx, memberCluster, max(shardScaler.CurrentReplicas(), shardScaler.DesiredReplicas()))
-			for i := range shardPodNames {
-				data[shardPodNames[i]] = shardHostnames[i]
-			}
-		}
-	}
-	return data
-}
-
-// anyTierHasExternalDomain reports whether any tier of a single-cluster deployment resolves to an
-// external domain. The StatefulSets mount the hostname-override ConfigMap per tier (see
-// construct.baseOptions), so gating its creation on the top-level spec.externalAccess alone would
-// leave pods stuck on a missing ConfigMap when only spec.<tier>.externalAccess is set.
-func (r *ShardedClusterReconcileHelper) anyTierHasExternalDomain() bool {
-	for _, memberCluster := range r.allMemberClusters {
-		tiers := []struct {
-			component *mdbv1.ShardedClusterComponentSpec
-			tier      mdbv1.ShardedClusterTier
-		}{
-			{r.sc.Spec.MongosSpec, mdbv1.TierMongos},
-			{r.sc.Spec.ConfigSrvSpec, mdbv1.TierConfigSrv},
-			{r.sc.Spec.ShardSpec, mdbv1.TierShard},
-		}
-		for _, t := range tiers {
-			if r.sc.Spec.EffectiveExternalDomain(t.component, t.tier, memberCluster.Name) != nil {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-func (r *ShardedClusterReconcileHelper) reconcileHostnameOverrideConfigMap(ctx context.Context, log *zap.SugaredLogger) error {
-	if !r.sc.Spec.IsMultiCluster() {
-		if !r.anyTierHasExternalDomain() {
-			log.Debugf("Skipping creating hostname override config map in SingleCluster topology (with external domain unspecified)")
-			return nil
-		}
-	}
-
-	cm := r.createHostnameOverrideConfigMap()
-	for _, memberCluster := range getHealthyMemberClusters(r.allMemberClusters) {
-		err := configmap.CreateOrUpdate(ctx, memberCluster.Client, cm)
-		if err != nil && !errors.IsAlreadyExists(err) {
-			return xerrors.Errorf("failed to create configmap: %s/%s in cluster: %s, err: %w", r.sc.Namespace, cm.Name, memberCluster.Name, err)
-		}
-		log.Debugf("Successfully ensured configmap: %s/%s in cluster: %s", r.sc.Namespace, cm.Name, memberCluster.Name)
-	}
-
-	return nil
-}
-
 // reconcileServices creates both internal and external Services.
 //
 // This method assumes that all overrides have been expanded and are present in the ClusterSpecList. Other fields
@@ -3538,20 +3442,20 @@ func (r *ShardedClusterReconcileHelper) reconcileHostnameOverrideConfigMap(ctx c
 func (r *ShardedClusterReconcileHelper) reconcileServices(ctx context.Context, log *zap.SugaredLogger) error {
 	var allServices []*corev1.Service
 	for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
-		if err := r.reconcileMongosServices(ctx, log, memberCluster, allServices); err != nil {
+		if err := r.reconcileMongosServices(ctx, log, memberCluster, &allServices); err != nil {
 			return err
 		}
 	}
 
 	for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
-		if err := r.reconcileConfigServerServices(ctx, log, memberCluster, allServices); err != nil {
+		if err := r.reconcileConfigServerServices(ctx, log, memberCluster, &allServices); err != nil {
 			return err
 		}
 	}
 
 	for shardIdx := 0; shardIdx < r.sc.Spec.ShardCount; shardIdx++ {
 		for _, memberCluster := range getHealthyMemberClusters(r.shardsMemberClustersMap[shardIdx]) {
-			if err := r.reconcileShardServices(ctx, log, shardIdx, memberCluster, allServices); err != nil {
+			if err := r.reconcileShardServices(ctx, log, shardIdx, memberCluster, &allServices); err != nil {
 				return err
 			}
 		}
@@ -3560,7 +3464,7 @@ func (r *ShardedClusterReconcileHelper) reconcileServices(ctx context.Context, l
 	if r.sc.Spec.DuplicateServiceObjects != nil && *r.sc.Spec.DuplicateServiceObjects {
 		for _, memberCluster := range getHealthyMemberClusters(r.allMemberClusters) {
 			// the pod services created in their respective clusters will be updated twice here, but this way the code is cleaner
-			for _, svc := range allServices {
+			for _, svc := range allServices { // #nosec G602 -- ranging over helper-generated services does not index the slice.
 				log.Debugf("creating duplicated services for %s in cluster: %s", svc.Name, memberCluster.Name)
 				err := service.CreateOrUpdateService(ctx, memberCluster.Client, *svc)
 				if err != nil {
@@ -3573,7 +3477,7 @@ func (r *ShardedClusterReconcileHelper) reconcileServices(ctx context.Context, l
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster, allServices []*corev1.Service) error {
+func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster, allServices *[]*corev1.Service) error {
 	portOrDefault := r.desiredConfigServerConfiguration.AdditionalMongodConfig.GetPortOrDefault()
 	scaler := r.GetConfigSrvScaler(memberCluster)
 
@@ -3603,7 +3507,7 @@ func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx contex
 			if err := service.CreateOrUpdateService(ctx, memberCluster.Client, svc); err != nil && !errors.IsAlreadyExists(err) {
 				return xerrors.Errorf("failed to create pod service %s in cluster: %s, err: %w", svc.Name, memberCluster.Name, err)
 			}
-			_ = append(allServices, &svc)
+			*allServices = append(*allServices, &svc)
 		}
 	}
 	if err := r.createHeadlessServiceForStatefulSet(ctx, r.sc.ConfigRsName(), portOrDefault, memberCluster); err != nil {
@@ -3612,7 +3516,7 @@ func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx contex
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Context, log *zap.SugaredLogger, shardIdx int, memberCluster multicluster.MemberCluster, allServices []*corev1.Service) error {
+func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Context, log *zap.SugaredLogger, shardIdx int, memberCluster multicluster.MemberCluster, allServices *[]*corev1.Service) error {
 	// Same resolution as getShardHostnames, so the services created here and the hostnames published to
 	// the automation config can never disagree.
 	shardsExternalAccess := r.sc.Spec.EffectiveExternalAccessConfiguration(r.desiredShardsConfiguration[shardIdx], mdbv1.TierShard, memberCluster.Name)
@@ -3644,7 +3548,7 @@ func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Conte
 				return xerrors.Errorf("failed to create pod service %s in cluster: %s, err: %w", svc.Name, memberCluster.Name, err)
 			}
 
-			_ = append(allServices, &svc)
+			*allServices = append(*allServices, &svc)
 		}
 	}
 
@@ -3654,7 +3558,7 @@ func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Conte
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) reconcileMongosServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster, allServices []*corev1.Service) error {
+func (r *ShardedClusterReconcileHelper) reconcileMongosServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster, allServices *[]*corev1.Service) error {
 	scaler := r.GetMongosScaler(memberCluster)
 	portOrDefault := r.desiredMongosConfiguration.AdditionalMongodConfig.GetPortOrDefault()
 	for podNum := 0; podNum < scaler.DesiredReplicas(); podNum++ {
@@ -3682,7 +3586,7 @@ func (r *ShardedClusterReconcileHelper) reconcileMongosServices(ctx context.Cont
 				return xerrors.Errorf("failed to create pod service %s in cluster: %s, err: %w", svc.Name, memberCluster.Name, err)
 			}
 
-			_ = append(allServices, &svc)
+			*allServices = append(*allServices, &svc)
 		}
 
 		if err := r.createHeadlessServiceForStatefulSet(ctx, r.sc.MongosRsName(), portOrDefault, memberCluster); err != nil {

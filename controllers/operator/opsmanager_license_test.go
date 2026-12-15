@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +56,18 @@ func ensureLicense(r *OpsManagerReconciler, om *omv1.MongoDBOpsManager, admin ap
 	return r.ensureOpsManagerLicense(context.Background(), om, admin, zap.S())
 }
 
+// assertReadFailureKeepsPhase checks that a failed license read is retried and only reported on LicenseActive.
+func assertReadFailureKeepsPhase(t *testing.T, om *omv1.MongoDBOpsManager, st workflow.Status) {
+	t.Helper()
+	assert.Equal(t, status.PhaseRunning, st.Phase())
+	result, err := st.ReconcileResult()
+	require.NoError(t, err)
+	assert.Equal(t, util.RetryTimeSec*time.Second, result.RequeueAfter)
+	active := licenseActiveCondition(t, om)
+	assert.Equal(t, metav1.ConditionUnknown, active.Status)
+	assert.Equal(t, status.ReasonLicenseUnknown, active.Reason)
+}
+
 // seedInstalled records a prior install from the given Secret.
 func seedInstalled(t *testing.T, r *OpsManagerReconciler, om *omv1.MongoDBOpsManager, licenseSecretName string) {
 	t.Helper()
@@ -89,15 +102,13 @@ func TestEnsureOpsManagerLicense_ShowsIdentityWithoutRotationRequest(t *testing.
 	assert.Contains(t, licenseActiveCondition(t, testOm).Message, "Holder ID holder-1.")
 }
 
-func TestEnsureOpsManagerLicense_IdentityReadFailure(t *testing.T) {
+func TestEnsureOpsManagerLicense_IdentityReadFailureAfterRotationKeepsPhase(t *testing.T) {
 	testOm := DefaultOpsManagerBuilder().Build()
 	r := newOmLicenseReconciler(t, testOm)
 	setLicenseRotateIdentityAnnotation(t, context.Background(), r.client, testOm, "true")
-	admin := &api.MockedOmAdmin{LicenseIdentityErr: assert.AnError}
+	admin := &api.MockedOmAdmin{LicenseIdentityErr: apierror.New(assert.AnError)}
 
-	st := ensureLicense(r, testOm, admin)
-	assert.False(t, st.IsOK())
-	assertOperatorManagedLicenseReason(t, st.StatusOptions(), status.ReasonLicenseFailed)
+	assertReadFailureKeepsPhase(t, testOm, ensureLicense(r, testOm, admin))
 }
 
 func TestEnsureOpsManagerLicense_ProvisioningModels(t *testing.T) {
@@ -172,16 +183,26 @@ func TestEnsureOpsManagerLicense_ProvisioningModels(t *testing.T) {
 }
 
 func TestEnsureOpsManagerLicense_ObserveGetFailurePolicy(t *testing.T) {
+	notFound, unauthorized, serverError := http.StatusNotFound, http.StatusUnauthorized, http.StatusInternalServerError
+	// The HTTP client returns this when Ops Manager gave no answer.
+	unreachable := apierror.New(assert.AnError)
 	tests := []struct {
-		name        string
-		withSpec    bool
-		unsupported bool
-		wantOK      bool
+		name       string
+		withSpec   bool
+		readErr    error
+		identity   bool
+		wantOK     bool
+		wantFailed bool
 	}{
-		{name: "transient GET failure is retried", withSpec: false, wantOK: false},
-		{name: "unsupported API without spec.license is ignored", withSpec: false, unsupported: true, wantOK: true},
-		{name: "unsupported API without a recorded install is ignored", withSpec: true, unsupported: true, wantOK: true},
-		{name: "transient GET failure with spec.license is retried", withSpec: true, wantOK: false},
+		{name: "unanswered GET keeps the phase", readErr: unreachable},
+		{name: "5xx GET keeps the phase", readErr: &apierror.Error{Status: &serverError}},
+		{name: "unanswered GET with spec.license keeps the phase", withSpec: true, readErr: unreachable},
+		{name: "unanswered identity GET keeps the phase", readErr: unreachable, identity: true},
+		{name: "4xx GET fails", readErr: &apierror.Error{Status: &unauthorized}, wantFailed: true},
+		{name: "4xx GET with spec.license fails", withSpec: true, readErr: &apierror.Error{Status: &unauthorized}, wantFailed: true},
+		{name: "4xx identity GET fails", readErr: &apierror.Error{Status: &unauthorized}, identity: true, wantFailed: true},
+		{name: "unsupported API without spec.license is ignored", readErr: &apierror.Error{Status: &notFound}, wantOK: true},
+		{name: "unsupported API without a recorded install is ignored", withSpec: true, readErr: &apierror.Error{Status: &notFound}, wantOK: true},
 	}
 
 	for _, tc := range tests {
@@ -191,15 +212,123 @@ func TestEnsureOpsManagerLicense_ObserveGetFailurePolicy(t *testing.T) {
 				testOm.Spec.License = &omv1.MongoDBOpsManagerLicense{}
 			}
 			r := newOmLicenseReconciler(t, testOm)
-			readErr := assert.AnError
-			if tc.unsupported {
-				statusCode := http.StatusNotFound
-				readErr = &apierror.Error{Status: &statusCode}
+			admin := &api.MockedOmAdmin{LicenseReadErr: tc.readErr}
+			if tc.identity {
+				admin = &api.MockedOmAdmin{LicenseIdentityErr: tc.readErr}
 			}
-			admin := &api.MockedOmAdmin{LicenseReadErr: readErr}
 
-			assert.Equal(t, tc.wantOK, ensureLicense(r, testOm, admin).IsOK())
+			st := ensureLicense(r, testOm, admin)
+			if tc.wantOK {
+				assert.True(t, st.IsOK())
+				return
+			}
+			if tc.wantFailed {
+				assert.Equal(t, status.PhaseFailed, st.Phase())
+				assertOperatorManagedLicenseReason(t, st.StatusOptions(), status.ReasonLicenseFailed)
+				assert.Equal(t, metav1.ConditionUnknown, licenseActiveCondition(t, testOm).Status)
+				return
+			}
+			assertReadFailureKeepsPhase(t, testOm, st)
 		})
+	}
+}
+
+func TestEnsureOpsManagerLicense_RequestErrorPhase(t *testing.T) {
+	badRequest, serverError := http.StatusBadRequest, http.StatusInternalServerError
+	// The HTTP client returns this when Ops Manager gave no answer.
+	unreachable := apierror.New(assert.AnError)
+	tests := []struct {
+		name        string
+		admin       *api.MockedOmAdmin
+		rotate      bool
+		recompute   bool
+		wantPending bool
+	}{
+		{name: "unreachable install is pending", admin: &api.MockedOmAdmin{LicenseInstallErr: unreachable}, wantPending: true},
+		{name: "5xx install is pending", admin: &api.MockedOmAdmin{LicenseInstallErr: &apierror.Error{Status: &serverError}}, wantPending: true},
+		{name: "4xx install fails", admin: &api.MockedOmAdmin{LicenseInstallErr: &apierror.Error{Status: &badRequest}}},
+		// The annotation is already removed, so a retry would not rotate or recompute.
+		{name: "unreachable rotation fails", admin: &api.MockedOmAdmin{IdentityRotationErr: unreachable}, rotate: true},
+		{name: "unreachable recompute fails", admin: &api.MockedOmAdmin{LicenseRecomputeErr: unreachable}, recompute: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			testOm := DefaultOpsManagerBuilder().Build()
+			testOm.Spec.License = &omv1.MongoDBOpsManagerLicense{SecretRef: &omv1.SecretRef{Name: "om-license"}}
+			licenseSecret := licenseSecretFor(testOm, "om-license", "license", licenseArtifactJSON("art-1"))
+			r := newOmLicenseReconciler(t, testOm, &licenseSecret)
+			if tc.rotate {
+				setLicenseRotateIdentityAnnotation(t, context.Background(), r.client, testOm, "true")
+			}
+			if tc.recompute {
+				setLicenseRecomputeAnnotation(t, context.Background(), r.client, testOm, "true")
+			}
+
+			st := ensureLicense(r, testOm, tc.admin)
+			if !tc.wantPending {
+				assert.Equal(t, status.PhaseFailed, st.Phase())
+				assertOperatorManagedLicenseReason(t, st.StatusOptions(), status.ReasonLicenseFailed)
+				return
+			}
+			assert.Equal(t, status.PhasePending, st.Phase())
+			result, err := st.ReconcileResult()
+			require.NoError(t, err)
+			assert.NotZero(t, result.RequeueAfter)
+			_, found := status.GetOption(st.StatusOptions(), status.LicenseStatusOption{})
+			assert.False(t, found)
+		})
+	}
+}
+
+func TestEnsureOpsManagerLicense_ReleaseAndReceiptErrorsArePending(t *testing.T) {
+	serverError := http.StatusInternalServerError
+	requestErrs := map[string]error{
+		// The HTTP client returns this when Ops Manager gave no answer.
+		"unreachable": apierror.New(assert.AnError),
+		"5xx":         &apierror.Error{Status: &serverError},
+	}
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, requestErr error) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin)
+	}{
+		{
+			name: "release",
+			setup: func(t *testing.T, requestErr error) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin) {
+				testOm := DefaultOpsManagerBuilder().Build()
+				licenseSecret := licenseSecretFor(testOm, "om-license", "license", licenseArtifactJSON("art-1"))
+				r := newOmLicenseReconciler(t, testOm, &licenseSecret)
+				seedInstalled(t, r, testOm, "om-license")
+				return r, testOm, &api.MockedOmAdmin{
+					LicenseState:      viewWithLicenses("LICENSED", artifactView("art-1")),
+					LicenseReleaseErr: requestErr,
+				}
+			},
+		},
+		{
+			name: "receipt read",
+			setup: func(t *testing.T, requestErr error) (*OpsManagerReconciler, *omv1.MongoDBOpsManager, *api.MockedOmAdmin) {
+				testOm := DefaultOpsManagerBuilder().Build()
+				testOm.Spec.License = &omv1.MongoDBOpsManagerLicense{ReleasedLicenses: []omv1.ReleasedLicense{releasedLicense("old-license")}}
+				oldLicense := licenseSecretFor(testOm, "old-license", "license", licenseArtifactJSON("art-1"))
+				r := newOmLicenseReconciler(t, testOm, &oldLicense)
+				return r, testOm, &api.MockedOmAdmin{LicenseReceiptErr: requestErr}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		for errName, requestErr := range requestErrs {
+			t.Run(errName+" "+tc.name+" is pending", func(t *testing.T) {
+				r, testOm, admin := tc.setup(t, requestErr)
+
+				st := ensureLicense(r, testOm, admin)
+				assert.Equal(t, status.PhasePending, st.Phase())
+				result, err := st.ReconcileResult()
+				require.NoError(t, err)
+				assert.NotZero(t, result.RequeueAfter)
+			})
+		}
 	}
 }
 
@@ -218,14 +347,14 @@ func TestEnsureOpsManagerLicense_IdentityAPIMissingIsIgnored(t *testing.T) {
 	assert.NotContains(t, active.Message, "Holder ID")
 }
 
-func TestEnsureOpsManagerLicense_IdentityReadErrorWithoutRotationFails(t *testing.T) {
+func TestEnsureOpsManagerLicense_IdentityReadErrorWithoutRotationKeepsPhase(t *testing.T) {
 	testOm := DefaultOpsManagerBuilder().Build()
 	r := newOmLicenseReconciler(t, testOm)
-	admin := &api.MockedOmAdmin{LicenseIdentityErr: assert.AnError}
+	// LicenseActive from an earlier reconcile is replaced, so it does not keep showing the last state.
+	testOm.Status.OpsManagerStatus.Conditions = []metav1.Condition{status.LicenseActiveCondition(metav1.ConditionTrue, status.ReasonLicenseActive, "License state is LICENSED.")}
+	admin := &api.MockedOmAdmin{LicenseIdentityErr: apierror.New(assert.AnError)}
 
-	st := ensureLicense(r, testOm, admin)
-	assert.False(t, st.IsOK())
-	assertOperatorManagedLicenseReason(t, st.StatusOptions(), status.ReasonLicenseFailed)
+	assertReadFailureKeepsPhase(t, testOm, ensureLicense(r, testOm, admin))
 }
 
 func TestEnsureOpsManagerLicense_WritesReadyConditionFromGet(t *testing.T) {
@@ -289,15 +418,14 @@ func TestEnsureOpsManagerLicense_ObservesOMChangesWhenSecretUnchanged(t *testing
 	assert.Contains(t, licenseActiveCondition(t, testOm).Message, "License state is GRACE.")
 }
 
-func TestEnsureOpsManagerLicense_ReleaseFailsWhenLicenseGetFails(t *testing.T) {
+func TestEnsureOpsManagerLicense_ReleaseWaitsWhenLicenseGetFails(t *testing.T) {
 	testOm := DefaultOpsManagerBuilder().Build()
 	testOm.Spec.License = &omv1.MongoDBOpsManagerLicense{}
 	r := newOmLicenseReconciler(t, testOm)
 	seedInstalled(t, r, testOm, "om-license")
-	admin := &api.MockedOmAdmin{LicenseReadErr: assert.AnError}
+	admin := &api.MockedOmAdmin{LicenseReadErr: apierror.New(assert.AnError)}
 
-	st := ensureLicense(r, testOm, admin)
-	assert.False(t, st.IsOK())
+	assertReadFailureKeepsPhase(t, testOm, ensureLicense(r, testOm, admin))
 	assert.Empty(t, admin.ReleasedIDs)
 	ref, err := r.readLicenseSecretRef(context.Background(), testOm)
 	require.NoError(t, err)

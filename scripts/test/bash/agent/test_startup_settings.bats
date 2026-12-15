@@ -9,7 +9,7 @@ setup() {
     export BASE_URL="https://ops-manager.example.com"
     export GROUP_ID="project"
     export MDB_STATIC_CONTAINERS_ARCHITECTURE=""
-    unset MDB_AGENT_HOSTNAME_OVERRIDE
+    unset MONGODB_AGENT_OVERRIDE_LOCAL_HOST
     export AGENT_FLAGS="-logLevel=DEBUG,"
     export MDB_LOG_FILE_AUTOMATION_AGENT_VERBOSE="${MMS_LOG_DIR}/verbose.log"
     export MDB_LOG_FILE_AUTOMATION_AGENT="${MMS_LOG_DIR}/agent.log"
@@ -79,17 +79,17 @@ PY
 
 @test "static shim bootstraps the launcher without positional arguments" {
     export MDB_STATIC_CONTAINERS_ARCHITECTURE=true
-    export MDB_AGENT_HOSTNAME_OVERRIDE="pod-0.example.com"
+    export MONGODB_AGENT_OVERRIDE_LOCAL_HOST="pod-0.example.com"
     run bash "${FIXTURE_ROOT}/shim.sh"
     [ "${status}" -eq 0 ]
     [ "$(cat "${CAPTURE_FILE}")" = $'-f\n/etc/mongodb-agent/automation-agent.conf\n-overrideLocalHost=pod-0.example.com' ]
 }
 
-@test "hostname ConfigMap supplies external and multicluster hostnames in both architectures" {
+@test "hostname environment supplies external and multicluster hostnames in both architectures" {
     for architecture in "" true; do
         export MDB_STATIC_CONTAINERS_ARCHITECTURE="${architecture}"
         for hostname in "pod-0.example.com" "pod-0-svc.ns.svc.custom.local" ""; do
-            printf '%s\n' "${hostname}" > "${FIXTURE_ROOT}/scripts/config/pod-0"
+            export MONGODB_AGENT_OVERRIDE_LOCAL_HOST="${hostname}"
             run bash "${FIXTURE_ROOT}/scripts/agent-launcher.sh"
             [ "${status}" -eq 0 ]
             [ "$(cat "${CAPTURE_FILE}")" = "$(printf '%s\n' -f /etc/mongodb-agent/automation-agent.conf "-overrideLocalHost=${hostname}")" ]
@@ -97,18 +97,16 @@ PY
     done
 }
 
-@test "explicit custom hostname wins over the generated hostname without shell evaluation" {
-    printf 'generated.example.com\n' > "${FIXTURE_ROOT}/scripts/config/pod-0"
-    export MDB_AGENT_HOSTNAME_OVERRIDE='$(not-a-command); $HOME, "host"'
+@test "hostname is passed through without shell evaluation" {
+    export MONGODB_AGENT_OVERRIDE_LOCAL_HOST='$(not-a-command); $HOME, "host"'
     run bash "${FIXTURE_ROOT}/scripts/agent-launcher.sh"
     [ "${status}" -eq 0 ]
-    [ "$(cat "${CAPTURE_FILE}")" = "$(printf '%s\n' -f /etc/mongodb-agent/automation-agent.conf "-overrideLocalHost=${MDB_AGENT_HOSTNAME_OVERRIDE}")" ]
+    [ "$(cat "${CAPTURE_FILE}")" = "$(printf '%s\n' -f /etc/mongodb-agent/automation-agent.conf "-overrideLocalHost=${MONGODB_AGENT_OVERRIDE_LOCAL_HOST}")" ]
 }
 
-@test "explicit empty custom hostname suppresses the generated hostname" {
+@test "a leftover hostname ConfigMap file is ignored" {
     printf 'generated.example.com\n' > "${FIXTURE_ROOT}/scripts/config/pod-0"
-    export MDB_AGENT_HOSTNAME_OVERRIDE=""
     run bash "${FIXTURE_ROOT}/scripts/agent-launcher.sh"
     [ "${status}" -eq 0 ]
-    [ "$(cat "${CAPTURE_FILE}")" = $'-f\n/etc/mongodb-agent/automation-agent.conf\n-overrideLocalHost=' ]
+    [ "$(cat "${CAPTURE_FILE}")" = $'-f\n/etc/mongodb-agent/automation-agent.conf' ]
 }

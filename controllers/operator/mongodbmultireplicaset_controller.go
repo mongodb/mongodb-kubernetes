@@ -564,32 +564,41 @@ func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx con
 	return true, nil
 }
 
-// isScalingDown returns true if the MongoDBMultiCluster is attempting to scale down.
+// isScalingDown returns true if this reconciliation removes a member from any cluster, which is when the members for
+// this reconciliation are lower than the members of the last achieved spec in that cluster.
 func isScalingDown(mrs *mdbmultiv1.MongoDBMultiCluster) (bool, error) {
-	desiredSpec := mrs.Spec.GetClusterSpecList()
+	lastSpec, err := mrs.ReadLastAchievedSpec()
+	if err != nil {
+		return false, err
+	}
+	if lastSpec == nil {
+		return false, nil
+	}
+	lastMembers := map[string]int{}
+	for _, item := range lastSpec.GetClusterSpecList() {
+		lastMembers[item.ClusterName] = item.Members
+	}
 
 	specThisReconciliation, err := mrs.GetClusterSpecItems()
 	if err != nil {
 		return false, err
 	}
 
-	if len(desiredSpec) < len(specThisReconciliation) {
-		return true, nil
-	}
-
-	for i := range specThisReconciliation {
-		specItem := desiredSpec[i]
-		reconciliationItem := specThisReconciliation[i]
-
-		if specItem.Members < reconciliationItem.Members {
-			// when failover is happening, the clusterspec list will always have fewer members
-			// than the specs for the reconcile.
-			if _, ok := mdbmultiv1.HasClustersToFailOver(mrs.Annotations); ok {
-				return false, nil
-			}
+	// The specs for this reconciliation follow the order of the last achieved spec, and keep removed clusters with 0
+	// members, so they are compared by cluster name.
+	for _, reconciliationItem := range specThisReconciliation {
+		if reconciliationItem.Members >= lastMembers[reconciliationItem.ClusterName] {
+			continue
+		}
+		// a cluster removed from the spec is scaled down even when failover is happening
+		if mrs.GetClusterSpecByName(reconciliationItem.ClusterName) == nil {
 			return true, nil
 		}
-
+		// when failover is happening, members are moved out of the failed clusters.
+		if _, ok := mdbmultiv1.HasClustersToFailOver(mrs.Annotations); ok {
+			return false, nil
+		}
+		return true, nil
 	}
 
 	return false, nil
@@ -632,12 +641,6 @@ func (r *ReconcileMongoDbMultiReplicaSet) firstStatefulSet(ctx context.Context, 
 // should be reconciled in this method.
 func (r *ReconcileMongoDbMultiReplicaSet) reconcileMemberResources(ctx context.Context, mrs *mdbmultiv1.MongoDBMultiCluster, log *zap.SugaredLogger, conn om.Connection, projectConfig mdb.ProjectConfig, agentCertHash, agentCertPath string) workflow.Status {
 	err := r.reconcileServices(ctx, log, mrs)
-	if err != nil {
-		return workflow.Failed(err)
-	}
-
-	// create configmap with the hostname-override
-	err = r.reconcileHostnameOverrideConfigMap(ctx, log, *mrs)
 	if err != nil {
 		return workflow.Failed(err)
 	}
@@ -1077,6 +1080,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 
 		opts := mconstruct.MultiClusterReplicaSetOptions(
 			mconstruct.WithClusterNum(clusterNum),
+			mconstruct.WithAgentHostnameOverride(construct.AgentHostnameOverride(mrs.Spec.GetExternalDomainForMemberCluster(item.ClusterName), true, mrs.Namespace, mrs.Spec.GetClusterDomain())),
 			Replicas(replicasThisReconciliation),
 			mconstruct.WithStsOverride(&stsOverride),
 			mconstruct.WithServiceName(mrs.MultiHeadlessServiceName(clusterNum)),
@@ -1632,59 +1636,6 @@ func ensureHeadlessService(ctx context.Context, client service.GetUpdateCreator,
 	err := service.CreateOrUpdateService(ctx, client, svc)
 	if err != nil && !apiErrors.IsAlreadyExists(err) {
 		return xerrors.Errorf("failed to create headless service: %s in cluster: %s, err: %w", svc.Name, clusterName, err)
-	}
-	return nil
-}
-
-func getHostnameOverrideConfigMap(mrs mdbmultiv1.MongoDBMultiCluster, clusterNum int, clusterName string, members int) corev1.ConfigMap {
-	data := make(map[string]string)
-
-	externalDomain := mrs.Spec.GetExternalDomainForMemberCluster(clusterName)
-	for podNum := range members {
-		key := dns.GetMultiPodName(mrs.Name, clusterNum, podNum)
-		data[key] = dns.GetMultiClusterPodServiceFQDN(mrs.Name, mrs.Namespace, clusterNum, externalDomain, podNum, mrs.Spec.GetClusterDomain())
-	}
-
-	cm := corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-hostname-override", mrs.Name),
-			Namespace: mrs.Namespace,
-			Labels:    mrs.GetOwnerLabels(),
-		},
-		Data: data,
-	}
-	return cm
-}
-
-func (r *ReconcileMongoDbMultiReplicaSet) reconcileHostnameOverrideConfigMap(ctx context.Context, log *zap.SugaredLogger, mrs mdbmultiv1.MongoDBMultiCluster) error {
-	clusterSpecList, err := mrs.GetClusterSpecItems()
-	if err != nil {
-		return err
-	}
-	failedClusterNames, err := mrs.GetFailedClusterNames()
-	if err != nil {
-		log.Warnf("failed retrieving list of failed clusters: %s", err.Error())
-	}
-
-	for _, e := range clusterSpecList {
-		if stringutil.Contains(failedClusterNames, e.ClusterName) {
-			log.Warnf(fmt.Sprintf("failed to create configmap: cluster %s is marked as failed", e.ClusterName))
-			continue
-		}
-
-		client, ok := r.memberClusterClientsMap[e.ClusterName]
-		if !ok {
-			log.Warnf(fmt.Sprintf("failed to create configmap: cluster %s is missing from client map", e.ClusterName))
-			continue
-		}
-		cm := getHostnameOverrideConfigMap(mrs, mrs.ClusterNum(e.ClusterName), e.ClusterName, e.Members)
-
-		err = configmap.CreateOrUpdate(ctx, client, cm)
-		if err != nil && !apiErrors.IsAlreadyExists(err) {
-			return xerrors.Errorf("failed to create configmap: %s in cluster: %s, err: %w", cm.Name, e.ClusterName, err)
-		}
-		log.Infof("Successfully ensured configmap: %s in cluster: %s", cm.Name, e.ClusterName)
-
 	}
 	return nil
 }

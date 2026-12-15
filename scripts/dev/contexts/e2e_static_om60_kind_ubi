@@ -20,3 +20,4 @@ export CUSTOM_OM_PREV_VERSION=6.0.27
 
 # We can't use a 5.0.x version for this static variant because there's no UBI9 image for the 5.0.x series
 export CUSTOM_MDB_PREV_VERSION=6.0.5
+source "${script_dir}/variables/static_ga_agent"

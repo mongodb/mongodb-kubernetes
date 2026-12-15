@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
 	"github.com/mongodb/mongodb-kubernetes/test/envtest/env"
 )
@@ -19,9 +18,6 @@ func TestOpsManager_LicenseSpecRoundTrip(t *testing.T) {
 	om := newOpsManager(t, func(om *omv1.MongoDBOpsManager) {
 		om.Spec.AppDB = &omv1.AppDBSpec{
 			Version: "6.0.0",
-			MonitoringAgent: mdbv1.MonitoringAgentConfig{
-				StartupParameters: mdbv1.StartupParameters{},
-			},
 		}
 		om.Spec.License = &omv1.MongoDBOpsManagerLicense{
 			SecretRef:             &omv1.SecretRef{Name: "om-license"},
@@ -47,9 +43,6 @@ func TestOpsManager_LicenseReleaseReceiptsPolicyDefaultsToOnlyListed(t *testing.
 	om := newOpsManager(t, func(om *omv1.MongoDBOpsManager) {
 		om.Spec.AppDB = &omv1.AppDBSpec{
 			Version: "6.0.0",
-			MonitoringAgent: mdbv1.MonitoringAgentConfig{
-				StartupParameters: mdbv1.StartupParameters{},
-			},
 		}
 		om.Spec.License = &omv1.MongoDBOpsManagerLicense{
 			SecretRef: &omv1.SecretRef{Name: "om-license"},

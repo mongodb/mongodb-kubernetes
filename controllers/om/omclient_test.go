@@ -138,8 +138,8 @@ func TestReadAutomationConfig_WrapsBuilderError(t *testing.T) {
 	connection := NewOpsManagerConnection(&OMContext{BaseURL: srv.URL, GroupID: "1"})
 	_, err := connection.ReadAutomationConfig(t.Context())
 	require.Error(t, err)
-	var apiErr *apierror.Error
-	require.True(t, errors.As(err, &apiErr))
+	apiErr, ok := errors.AsType[*apierror.Error](err)
+	require.True(t, ok)
 	assert.Contains(t, apiErr.Detail, "CAFilePath")
 }
 

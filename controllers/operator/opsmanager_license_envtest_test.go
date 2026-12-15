@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,7 +17,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
@@ -81,11 +81,10 @@ func (h *licenseEnvHarness) createOM(mutate func(*omv1.MongoDBOpsManager)) *omv1
 	if mutate != nil {
 		mutate(om)
 	}
-	// The CRD requires startupOptions whenever monitoringAgent is sent, and the typed client always sends it.
+	// Keep only the AppDB fields needed by these tests.
 	om.Spec.AppDB = &omv1.AppDBSpec{
-		Version:         om.Spec.AppDB.Version,
-		Members:         om.Spec.AppDB.Members,
-		MonitoringAgent: mdbv1.MonitoringAgentConfig{StartupParameters: mdbv1.StartupParameters{}},
+		Version: om.Spec.AppDB.Version,
+		Members: om.Spec.AppDB.Members,
 	}
 	require.NoError(h.t, h.client.Create(h.ctx, om))
 	h.t.Cleanup(func() { _ = h.client.Delete(h.ctx, om) })
@@ -633,13 +632,16 @@ func TestLicenseE2E_ReleasesWhenOMStillHoldsInstalledArtifact(t *testing.T) {
 
 func TestLicenseE2E_ObserveRetriesOnGetFailureWithSpecLicense(t *testing.T) {
 	h := newLicenseEnvHarness(t)
-	h.admin.LicenseReadErr = fmt.Errorf("read failed")
+	h.admin.LicenseReadErr = apierror.New(fmt.Errorf("read failed"))
 
 	om := h.createOM(func(om *omv1.MongoDBOpsManager) {
 		om.Spec.License = &omv1.MongoDBOpsManagerLicense{}
 	})
 	st := h.reconcile(om.Name)
-	assert.False(t, st.IsOK())
+	assert.True(t, st.IsOK())
+	result, err := st.ReconcileResult()
+	require.NoError(t, err)
+	assert.Equal(t, util.RetryTimeSec*time.Second, result.RequeueAfter)
 }
 
 func TestLicenseE2E_RotateWithoutSpecLicense(t *testing.T) {

@@ -13,3 +13,4 @@ export MDB_DEFAULT_ARCHITECTURE=static
 export CUSTOM_MDB_VERSION=6.0.16
 
 export CLUSTER_DOMAIN="testdomain.local"
+source "${script_dir}/variables/static_ga_agent"

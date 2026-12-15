@@ -264,13 +264,11 @@ func classifyConnectionError(err error, log *zap.SugaredLogger) int {
 		log.Debugw("Classified as unknown authority")
 		return exitcode.ExitNetworkFailed
 	}
-	var drvErr driver.Error
-	if errors.As(err, &drvErr) && drvErr.Code == mongodbErrAuthenticationFailed {
+	if drvErr, ok := errors.AsType[driver.Error](err); ok && drvErr.Code == mongodbErrAuthenticationFailed {
 		log.Debugw("Classified as auth failed (driver)", "code", drvErr.Code)
 		return exitcode.ExitAuthFailed
 	}
-	var cmdErr mongo.CommandError
-	if errors.As(err, &cmdErr) && cmdErr.Code == mongodbErrAuthenticationFailed {
+	if cmdErr, ok := errors.AsType[mongo.CommandError](err); ok && cmdErr.Code == mongodbErrAuthenticationFailed {
 		log.Debugw("Classified as auth failed (command)", "code", cmdErr.Code)
 		return exitcode.ExitAuthFailed
 	}
