@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -23,6 +24,7 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/test/certtest"
 )
@@ -310,7 +312,7 @@ const envoyClientCertA = "certs-mdb-search-search-lb-0-client-cert"
 func envoyFixture(t *testing.T, sourceCA *certtest.CA, client certtest.Leaf, server *certtest.Leaf) *mcShardedFixture {
 	t.Helper()
 	f := newMCShardedFixture(t)
-	f.source.tlsConfig = &TLSSourceConfig{CA: extCARef()}
+	f.source.tlsConfig = &TLSSourceConfig{CAFileName: "ca.crt", ResourcesToWatch: map[watch.Type][]types.NamespacedName{watch.ConfigMap: {nsName("ext-ca")}}}
 	for _, m := range f.members {
 		require.NoError(t, m.Create(t.Context(), caConfigMap("ext-ca", "ca.crt", sourceCA)))
 	}

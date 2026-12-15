@@ -81,7 +81,7 @@ func TestSourceTLSConfig_CARef(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.source.TLSConfig()
 			require.NotNil(t, cfg)
-			assert.Equal(t, tc.want, cfg.CA)
+			assert.Equal(t, tc.want, cfg.CARef())
 		})
 	}
 }

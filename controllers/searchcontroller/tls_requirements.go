@@ -133,7 +133,7 @@ func (r *MongoDBSearchReconcileHelper) tlsRequirements(plan reconcilePlan) ([]ce
 			certs = append(certs, mongotClientCertRequirement(roleMongotX509Client, search.X509ClientCertSecret(), search.X509KeyFilePasswordSecret(), cluster, internal))
 		}
 		if sourceTLS != nil {
-			cas = append(cas, caRequirement{Role: caRoleSource, Ref: sourceTLS.CA, Cluster: cluster, ReportMissing: true})
+			cas = append(cas, caRequirement{Role: caRoleSource, Ref: sourceTLS.CARef(), Cluster: cluster, ReportMissing: true})
 		}
 		if search.IsOIDCAuth() && search.Spec.Source.OIDC.IdPCAConfigMapRef.Name != "" {
 			cas = append(cas, caRequirement{

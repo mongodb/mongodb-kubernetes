@@ -127,9 +127,18 @@ type ClusterDomainSource interface {
 
 type TLSSourceConfig struct {
 	CAFileName       string
-	CA               SourceCARef
 	CAVolume         corev1.Volume
 	ResourcesToWatch map[watch.Type][]types.NamespacedName
+}
+
+// CARef returns the CA bundle's location: the one object in ResourcesToWatch, read at CAFileName.
+func (c *TLSSourceConfig) CARef() SourceCARef {
+	for kind, names := range c.ResourcesToWatch {
+		if len(names) > 0 {
+			return SourceCARef{Kind: kind, Name: names[0], Key: c.CAFileName}
+		}
+	}
+	return SourceCARef{Key: c.CAFileName}
 }
 
 // CreateSearchStatefulSetFunc returns a statefulset.Modification that configures a mongot StatefulSet.

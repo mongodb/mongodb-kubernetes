@@ -115,12 +115,7 @@ func (r *ShardedInternalSearchSource) TLSConfig() *TLSSourceConfig {
 
 	return &TLSSourceConfig{
 		CAFileName: "ca-pem",
-		CA: SourceCARef{
-			Kind: watch.ConfigMap,
-			Name: types.NamespacedName{Namespace: r.Namespace, Name: r.Spec.Security.TLSConfig.CA},
-			Key:  "ca-pem",
-		},
-		CAVolume: statefulset.CreateVolumeFromConfigMap("ca", r.Spec.Security.TLSConfig.CA),
+		CAVolume:   statefulset.CreateVolumeFromConfigMap("ca", r.Spec.Security.TLSConfig.CA),
 		ResourcesToWatch: map[watch.Type][]types.NamespacedName{
 			watch.ConfigMap: {
 				{Namespace: r.Namespace, Name: r.Spec.Security.TLSConfig.CA},

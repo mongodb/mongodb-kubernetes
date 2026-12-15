@@ -45,22 +45,18 @@ func (r *CommunitySearchSource) TLSConfig() *TLSSourceConfig {
 	}
 
 	var volume corev1.Volume
-	var caRef SourceCARef
 	watchedResources := make(map[watch.Type][]types.NamespacedName)
 
 	if r.Spec.Security.TLS.CaCertificateSecret != nil {
 		volume = statefulset.CreateVolumeFromSecret("ca", r.Spec.Security.TLS.CaCertificateSecret.Name)
-		caRef = SourceCARef{Kind: watch.Secret, Name: r.TLSCaCertificateSecretNamespacedName(), Key: tlsCACertName}
-		watchedResources[watch.Secret] = []types.NamespacedName{caRef.Name}
+		watchedResources[watch.Secret] = []types.NamespacedName{r.TLSCaCertificateSecretNamespacedName()}
 	} else {
 		volume = statefulset.CreateVolumeFromConfigMap("ca", r.Spec.Security.TLS.CaConfigMap.Name)
-		caRef = SourceCARef{Kind: watch.ConfigMap, Name: r.TLSConfigMapNamespacedName(), Key: tlsCACertName}
-		watchedResources[watch.ConfigMap] = []types.NamespacedName{caRef.Name}
+		watchedResources[watch.ConfigMap] = []types.NamespacedName{r.TLSConfigMapNamespacedName()}
 	}
 
 	return &TLSSourceConfig{
 		CAFileName:       tlsCACertName,
-		CA:               caRef,
 		CAVolume:         volume,
 		ResourcesToWatch: watchedResources,
 	}
