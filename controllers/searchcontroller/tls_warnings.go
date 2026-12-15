@@ -76,6 +76,7 @@ type tlsCheckResult struct {
 // tlsFindings accumulates rendered findings for one computeTLSWarnings call.
 type tlsFindings struct {
 	now              time.Time
+	keyPairs         *keyPairPass
 	warnings         []string
 	logOnly          []string
 	earliestNotAfter time.Time
@@ -116,7 +117,7 @@ func (f *tlsFindings) observeNotAfter(t time.Time) {
 // and reports the problems that will certainly break Search. Everything else is only logged.
 func (r *MongoDBSearchReconcileHelper) computeTLSWarnings(ctx context.Context, log *zap.SugaredLogger, plan reconcilePlan, now time.Time) tlsCheckResult {
 	certs, cas := r.tlsRequirements(plan)
-	f := &tlsFindings{now: now}
+	f := &tlsFindings{now: now, keyPairs: startKeyPairPass(r.mdbSearch.UID)}
 
 	sourceRoots := map[int]*x509.CertPool{}
 	for _, req := range cas {
@@ -128,6 +129,7 @@ func (r *MongoDBSearchReconcileHelper) computeTLSWarnings(ctx context.Context, l
 		f.checkCert(ctx, log, req, sourceRoots[req.Cluster.Index])
 	}
 	r.checkTLSCrossConfig(f)
+	f.keyPairs.finish()
 
 	warnings := slices.Compact(slices.Sorted(slices.Values(f.warnings)))
 	if extra := len(warnings) - maxTLSWarnings; extra > 0 {
@@ -242,7 +244,7 @@ func (f *tlsFindings) checkCert(ctx context.Context, log *zap.SugaredLogger, req
 		opts.Password, opts.HasPassword, passwordVersion = password, true, pw.ResourceVersion
 	}
 
-	kp, problems := cachedCheckKeyPair(req.Cluster.Index, s, passwordVersion, certPEM, keyPEM, opts)
+	kp, problems := f.keyPairs.check(req.Cluster.Index, s, passwordVersion, certPEM, keyPEM, opts)
 	f.add(prefix, problems, true)
 	if kp == nil {
 		return
@@ -293,29 +295,56 @@ type keyPairCacheEntry struct {
 	problems        []tls.Problem
 }
 
-// keyPairCache keeps CheckKeyPair results across reconciles; an entry is reused only while the
-// Secret and its password Secret are unchanged. The lock is held only to read or write entries:
-// decrypting a key can be slow and must not block reconciles of other resources.
+// keyPairCache keeps CheckKeyPair results across reconciles, per MongoDBSearch UID. Each pass
+// replaces the resource's entries with the ones it used, so Secrets it no longer references are
+// dropped. The lock is held only to swap a resource's entries: decrypting a key can be slow and
+// must not block reconciles of other resources.
 var keyPairCache = struct {
 	sync.Mutex
-	entries map[keyPairCacheKey]keyPairCacheEntry
-}{entries: map[keyPairCacheKey]keyPairCacheEntry{}}
+	byOwner map[types.UID]map[keyPairCacheKey]keyPairCacheEntry
+}{byOwner: map[types.UID]map[keyPairCacheKey]keyPairCacheEntry{}}
 
-func cachedCheckKeyPair(clusterIndex int, s corev1.Secret, passwordVersion string, certPEM, keyPEM []byte, opts tls.KeyPairOptions) (*tls.KeyPair, []tls.Problem) {
+// keyPairPass is one computeTLSWarnings call's view of keyPairCache: the entries the resource's
+// previous pass stored, and the ones this pass used. A stored map is never modified.
+type keyPairPass struct {
+	owner    types.UID
+	previous map[keyPairCacheKey]keyPairCacheEntry
+	used     map[keyPairCacheKey]keyPairCacheEntry
+}
+
+func startKeyPairPass(owner types.UID) *keyPairPass {
+	keyPairCache.Lock()
+	defer keyPairCache.Unlock()
+	return &keyPairPass{owner: owner, previous: keyPairCache.byOwner[owner], used: map[keyPairCacheKey]keyPairCacheEntry{}}
+}
+
+// finish stores the entries this pass used as the resource's entries.
+func (p *keyPairPass) finish() {
+	keyPairCache.Lock()
+	defer keyPairCache.Unlock()
+	if len(p.used) == 0 {
+		delete(keyPairCache.byOwner, p.owner)
+		return
+	}
+	keyPairCache.byOwner[p.owner] = p.used
+}
+
+// check returns the CheckKeyPair result, reusing a cached one while the Secret and its password
+// Secret are unchanged.
+func (p *keyPairPass) check(clusterIndex int, s corev1.Secret, passwordVersion string, certPEM, keyPEM []byte, opts tls.KeyPairOptions) (*tls.KeyPair, []tls.Problem) {
 	// An object without a UID was never persisted, so its ResourceVersion does not identify its content.
 	if s.UID == "" {
 		return tls.CheckKeyPair(certPEM, keyPEM, opts)
 	}
 	key := keyPairCacheKey{clusterIndex: clusterIndex, secret: types.NamespacedName{Namespace: s.Namespace, Name: s.Name}, allowEncryptedKey: opts.AllowEncryptedKey}
-	keyPairCache.Lock()
-	e, ok := keyPairCache.entries[key]
-	keyPairCache.Unlock()
-	if ok && e.uid == s.UID && e.resourceVersion == s.ResourceVersion && e.passwordVersion == passwordVersion {
-		return e.keyPair, e.problems
+	e, ok := p.used[key]
+	if !ok {
+		e, ok = p.previous[key]
 	}
-	kp, problems := tls.CheckKeyPair(certPEM, keyPEM, opts)
-	keyPairCache.Lock()
-	keyPairCache.entries[key] = keyPairCacheEntry{uid: s.UID, resourceVersion: s.ResourceVersion, passwordVersion: passwordVersion, keyPair: kp, problems: problems}
-	keyPairCache.Unlock()
-	return kp, problems
+	if !ok || e.uid != s.UID || e.resourceVersion != s.ResourceVersion || e.passwordVersion != passwordVersion {
+		kp, problems := tls.CheckKeyPair(certPEM, keyPEM, opts)
+		e = keyPairCacheEntry{uid: s.UID, resourceVersion: s.ResourceVersion, passwordVersion: passwordVersion, keyPair: kp, problems: problems}
+	}
+	p.used[key] = e
+	return e.keyPair, e.problems
 }

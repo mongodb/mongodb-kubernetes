@@ -273,6 +273,34 @@ func TestComputeTLSWarnings_LegacyEncryptedKeyFromCI(t *testing.T) {
 	}
 }
 
+func TestComputeTLSWarnings_KeyPairCacheDropsUnreferencedSecret(t *testing.T) {
+	ca := newTLSNowCA(t)
+	leaf := ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
+	helper := internalRSHelper(
+		tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)),
+		tlsSecret("renamed-cert", certtest.SecretData(leaf)),
+		caConfigMap("my-ca", "ca-pem", ca),
+	)
+	helper.mdbSearch.UID = uuid.NewUUID()
+	cachedSecrets := func() []string {
+		keyPairCache.Lock()
+		defer keyPairCache.Unlock()
+		var names []string
+		for key := range keyPairCache.byOwner[helper.mdbSearch.UID] {
+			names = append(names, key.secret.Name)
+		}
+		return names
+	}
+
+	computeWarnings(t, helper)
+	require.Equal(t, []string{"mdb-search-search-cert"}, cachedSecrets())
+
+	helper.mdbSearch.Spec.Security.TLS.CertificateKeySecret.Name = "renamed-cert"
+	computeWarnings(t, helper)
+
+	assert.Equal(t, []string{"renamed-cert"}, cachedSecrets())
+}
+
 func TestComputeTLSWarnings_EarliestNotAfter(t *testing.T) {
 	caNotAfter := tlsNow.Add(365 * 24 * time.Hour)
 	tests := []struct {
