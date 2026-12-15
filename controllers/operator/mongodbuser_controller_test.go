@@ -344,7 +344,7 @@ func AssertAuthModeTest(ctx context.Context, t *testing.T, mode mdbv1.AuthMode) 
 	actual, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: kube.ObjectKey(user.Namespace, user.Name)})
 
 	// reconciles if a $external user creation is attempted with no configured backends.
-	expected := reconcile.Result{Requeue: false, RequeueAfter: 10 * time.Second}
+	expected := reconcile.Result{RequeueAfter: 10 * time.Second}
 
 	assert.NoError(t, err)
 	assert.Equal(t, expected, actual)

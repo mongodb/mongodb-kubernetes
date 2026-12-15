@@ -18,9 +18,15 @@ import (
 
 func WatchSecretChangeForMDB(ctx context.Context, log *zap.SugaredLogger, watchChannel chan event.GenericEvent, k8sClient kubernetesClient.Client, vaultClient *vault.VaultClient, resourceType mdbv1.ResourceType) {
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		mdbList := &mdbv1.MongoDBList{}
 		err := k8sClient.List(ctx, mdbList, &client.ListOptions{Namespace: ""})
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			log.Errorf("failed to fetch MongoDBList from Kubernetes: %s", err)
 		}
 
@@ -33,7 +39,9 @@ func WatchSecretChangeForMDB(ctx context.Context, log *zap.SugaredLogger, watchC
 			path := fmt.Sprintf("%s/%s/%s", vaultClient.OperatorScretMetadataPath(), mdb.Namespace, mdb.Spec.Credentials)
 			latestResourceVersion, currentResourceVersion := getCurrentAndLatestVersion(vaultClient, path, mdb.Spec.Credentials, mdb.Annotations, log)
 			if latestResourceVersion > currentResourceVersion {
-				watchChannel <- event.GenericEvent{Object: &mdbList.Items[n]}
+				if !sendEvent(ctx, watchChannel, event.GenericEvent{Object: &mdbList.Items[n]}) {
+					return
+				}
 				break
 			}
 
@@ -42,21 +50,31 @@ func WatchSecretChangeForMDB(ctx context.Context, log *zap.SugaredLogger, watchC
 				latestResourceVersion, currentResourceVersion := getCurrentAndLatestVersion(vaultClient, path, secretName, mdb.Annotations, log)
 
 				if latestResourceVersion > currentResourceVersion {
-					watchChannel <- event.GenericEvent{Object: &mdbList.Items[n]}
+					if !sendEvent(ctx, watchChannel, event.GenericEvent{Object: &mdbList.Items[n]}) {
+						return
+					}
 					break
 				}
 			}
 		}
 
-		time.Sleep(10 * time.Second)
+		if !waitForNextPoll(ctx) {
+			return
+		}
 	}
 }
 
 func WatchSecretChangeForOM(ctx context.Context, log *zap.SugaredLogger, watchChannel chan event.GenericEvent, k8sClient kubernetesClient.Client, vaultClient *vault.VaultClient) {
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		omList := &omv1.MongoDBOpsManagerList{}
 		err := k8sClient.List(ctx, omList, &client.ListOptions{Namespace: ""})
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			log.Errorf("failed to fetch MongoDBOpsManagerList from Kubernetes: %s", err)
 		}
 
@@ -67,7 +85,9 @@ func WatchSecretChangeForOM(ctx context.Context, log *zap.SugaredLogger, watchCh
 				latestResourceVersion, currentResourceVersion := getCurrentAndLatestVersion(vaultClient, path, secretName, om.Annotations, log)
 
 				if latestResourceVersion > currentResourceVersion {
-					watchChannel <- event.GenericEvent{Object: &omList.Items[n]}
+					if !sendEvent(ctx, watchChannel, event.GenericEvent{Object: &omList.Items[n]}) {
+						return
+					}
 					triggeredReconciliation = true
 					break
 				}
@@ -81,14 +101,38 @@ func WatchSecretChangeForOM(ctx context.Context, log *zap.SugaredLogger, watchCh
 					latestResourceVersion, currentResourceVersion := getCurrentAndLatestVersion(vaultClient, path, secretName, om.Annotations, log)
 
 					if latestResourceVersion > currentResourceVersion {
-						watchChannel <- event.GenericEvent{Object: &omList.Items[n]}
+						if !sendEvent(ctx, watchChannel, event.GenericEvent{Object: &omList.Items[n]}) {
+							return
+						}
 						break
 					}
 				}
 			}
 		}
 
-		time.Sleep(10 * time.Second)
+		if !waitForNextPoll(ctx) {
+			return
+		}
+	}
+}
+
+func sendEvent(ctx context.Context, watchChannel chan event.GenericEvent, watchEvent event.GenericEvent) bool {
+	select {
+	case watchChannel <- watchEvent:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func waitForNextPoll(ctx context.Context) bool {
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 

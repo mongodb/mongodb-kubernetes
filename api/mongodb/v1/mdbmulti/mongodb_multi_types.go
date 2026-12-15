@@ -3,6 +3,7 @@ package mdbmulti
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/blang/semver"
@@ -403,13 +404,17 @@ func (m *MongoDBMultiCluster) GetClusterSpecItems() (mdbv1.ClusterSpecList, erro
 			}
 			return append(specsForThisReconciliation, item), nil
 		}
+		// specsForThisReconciliation follows the order of the previous spec, so the item is looked up by name.
+		idx := slices.IndexFunc(specsForThisReconciliation, func(s mdbv1.ClusterSpecItem) bool {
+			return s.ClusterName == item.ClusterName
+		})
 		// can only scale one member at a time, so we return early on each increment.
 		if item.Members > prevItem.Members {
-			specsForThisReconciliation[m.ClusterNum(item.ClusterName)].Members += 1
+			specsForThisReconciliation[idx].Members += 1
 			return specsForThisReconciliation, nil
 		}
 		if item.Members < prevItem.Members {
-			specsForThisReconciliation[m.ClusterNum(item.ClusterName)].Members -= 1
+			specsForThisReconciliation[idx].Members -= 1
 			return specsForThisReconciliation, nil
 		}
 	}
@@ -495,7 +500,7 @@ func (m *MongoDBMultiCluster) GetLastAdditionalMongodConfig() map[string]any {
 // these are replaced with an empty instance to prevent nil references
 func (m *MongoDBMultiCluster) UnmarshalJSON(data []byte) error {
 	type MongoDBJSON *MongoDBMultiCluster
-	if err := json.Unmarshal(data, (MongoDBJSON)(m)); err != nil {
+	if err := json.Unmarshal(data, MongoDBJSON(m)); err != nil {
 		return err
 	}
 

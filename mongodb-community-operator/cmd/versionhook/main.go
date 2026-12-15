@@ -125,6 +125,7 @@ func waitForAgentHealthStatus() (agent.Health, error) {
 // getAgentHealthStatus returns an instance of agent.Health read
 // from the health file on disk
 func getAgentHealthStatus() (agent.Health, error) {
+	// #nosec G703 -- This env var is operator-injected with the fixed in-container agent health-status path.
 	f, err := os.Open(os.Getenv(agentStatusFilePathEnv))
 	if err != nil {
 		return agent.Health{}, err

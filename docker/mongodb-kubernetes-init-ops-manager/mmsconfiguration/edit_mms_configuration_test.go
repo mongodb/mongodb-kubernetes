@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,23 +12,23 @@ import (
 )
 
 func TestEditMmsConfiguration_UpdateConfFile_Mms(t *testing.T) {
-	confFile := _createTestConfFile()
+	root, confFile := _createTestConfFile(t)
 	t.Setenv("CUSTOM_JAVA_MMS_UI_OPTS", "-Xmx4000m -Xms4000m")
-	err := updateConfFile(confFile)
+	err := updateConfFile(root, confFile)
 	assert.NoError(t, err)
 
-	content, err := os.ReadFile(confFile)
+	content, err := root.ReadFile(confFile)
 	assert.NoError(t, err)
 	assert.Contains(t, string(content), "JAVA_MMS_UI_OPTS=\"${JAVA_MMS_UI_OPTS} -Xmx4000m -Xms4000m\"")
 	assert.Contains(t, string(content), "## This is the custom JVM configuration set by the Operator")
 }
 
 func TestEditMmsConfiguration_UpdateConfFile_BackupDaemon(t *testing.T) {
-	confFile := _createTestConfFile()
+	root, confFile := _createTestConfFile(t)
 
 	t.Setenv("BACKUP_DAEMON", "something")
 	t.Setenv("CUSTOM_JAVA_DAEMON_OPTS", "-Xmx4000m -Xms4000m")
-	err := updateConfFile(confFile)
+	err := updateConfFile(root, confFile)
 	assert.NoError(t, err)
 }
 
@@ -36,15 +37,15 @@ func TestEditMmsConfiguration_UpdateConfFile_BackupDaemon(t *testing.T) {
 // The file must contain the param line exactly once regardless of how many
 // reconciliation cycles have occurred.
 func TestEditMmsConfiguration_UpdateConfFile_Idempotent(t *testing.T) {
-	confFile := _createTestConfFile()
+	root, confFile := _createTestConfFile(t)
 	t.Setenv("CUSTOM_JAVA_MMS_UI_OPTS", "-Xmx4000m -Xms4000m")
 
 	for range 10 {
-		err := updateConfFile(confFile)
+		err := updateConfFile(root, confFile)
 		assert.NoError(t, err)
 	}
 
-	content, err := os.ReadFile(confFile)
+	content, err := root.ReadFile(confFile)
 	assert.NoError(t, err)
 
 	occurrences := strings.Count(string(content), "JAVA_MMS_UI_OPTS=\"${JAVA_MMS_UI_OPTS} -Xmx4000m -Xms4000m\"")
@@ -55,17 +56,17 @@ func TestEditMmsConfiguration_UpdateConfFile_Idempotent(t *testing.T) {
 // a pre-existing operator block written by an older pod cycle is replaced
 // rather than duplicated when the params change.
 func TestEditMmsConfiguration_UpdateConfFile_ReplacesExistingBlock(t *testing.T) {
-	confFile := _createTestConfFile()
+	root, confFile := _createTestConfFile(t)
 
 	t.Setenv("CUSTOM_JAVA_MMS_UI_OPTS", "-Xmx2000m -Xms2000m")
-	err := updateConfFile(confFile)
+	err := updateConfFile(root, confFile)
 	assert.NoError(t, err)
 
 	t.Setenv("CUSTOM_JAVA_MMS_UI_OPTS", "-Xmx8000m -Xms8000m")
-	err = updateConfFile(confFile)
+	err = updateConfFile(root, confFile)
 	assert.NoError(t, err)
 
-	content, err := os.ReadFile(confFile)
+	content, err := root.ReadFile(confFile)
 	assert.NoError(t, err)
 
 	assert.NotContains(t, string(content), "-Xmx2000m", "stale JVM params from a previous cycle must not remain in the file")
@@ -85,13 +86,13 @@ func TestEditMmsConfiguration_UpdateConfFile_PreservesBaseContent(t *testing.T) 
 		return getJvmParamDocString() + "JAVA_MMS_UI_OPTS=\"${JAVA_MMS_UI_OPTS} " + params + "\"\n"
 	}
 	accumulated := baseContent + operatorBlock("-Xmx1000m") + operatorBlock("-Xmx2000m") + operatorBlock("-Xmx3000m")
-	confFile := _writeTempFileWithContent(accumulated, "conf")
+	root, confFile := _writeTempFileWithContent(t, accumulated, "mms.conf")
 
 	t.Setenv("CUSTOM_JAVA_MMS_UI_OPTS", "-Xmx4000m -Xms4000m")
-	err := updateConfFile(confFile)
+	err := updateConfFile(root, confFile)
 	assert.NoError(t, err)
 
-	content, err := os.ReadFile(confFile)
+	content, err := root.ReadFile(confFile)
 	assert.NoError(t, err)
 	text := string(content)
 
@@ -122,39 +123,65 @@ func TestEditMmsConfiguration_UpdatePropertiesFile(t *testing.T) {
 		"mms.test.prop":     "somethingNew",
 		"mms.test.prop.new": "400",
 	}
-	propFile := _createTestPropertiesFile()
-	err := updatePropertiesFile(propFile, newProperties)
+	root, propFile := _createTestPropertiesFile(t)
+	err := updatePropertiesFile(root, propFile, newProperties)
 	assert.NoError(t, err)
 
-	updatedContent := _readLinesFromFile(propFile)
+	updatedContent, err := readLinesFromFile(root, propFile)
+	assert.NoError(t, err)
 	assert.Equal(t, updatedContent[0], "mms.prop=1234")
 	assert.Equal(t, updatedContent[1], "mms.test.prop5=")
 	assert.Equal(t, updatedContent[2], "mms.test.prop=somethingNew")
 	assert.Equal(t, updatedContent[3], "mms.test.prop.new=400")
 }
 
-func _createTestConfFile() string {
+func TestEditMmsConfiguration_RejectsOutsideRootPath(t *testing.T) {
+	root, _ := _createTestConfFile(t)
+	err := writeJvmParamsToFile(root, "../outside/mms.conf", "unsafe")
+	assert.Error(t, err)
+	_, err = readLinesFromFile(root, "conf/../outside/mms.conf")
+	assert.Error(t, err)
+}
+
+func TestResolveConfigArguments(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "ops-manager")
+	confArgument := filepath.Join(home, confFileName)
+	propertiesArgument := filepath.Join(home, propertiesFileName)
+	confName, propertiesName, err := resolveConfigArguments(home, confArgument, propertiesArgument)
+	assert.NoError(t, err)
+	assert.Equal(t, confFileName, confName)
+	assert.Equal(t, propertiesFileName, propertiesName)
+
+	_, _, err = resolveConfigArguments(home, filepath.Join(home, "conf", "..", "outside", "mms.conf"), propertiesArgument)
+	assert.Error(t, err)
+	_, _, err = resolveConfigArguments(home, filepath.Join(filepath.Dir(home), "outside", "conf", "mms.conf"), propertiesArgument)
+	assert.Error(t, err)
+}
+
+func _createTestConfFile(t *testing.T) (*os.Root, string) {
+	t.Helper()
 	contents := "JAVA_MMS_UI_OPTS=\"${JAVA_MMS_UI_OPTS} -Xmx4352m -Xss328k  -Xms4352m -XX:NewSize=600m -Xmn1500m -XX:ReservedCodeCacheSize=128m -XX:-OmitStackTraceInFastThrow\"\n"
 	contents += "JAVA_DAEMON_OPTS= \"${JAVA_DAEMON_OPTS} -DMONGO.BIN.PREFIX=\"\n\n"
-	return _writeTempFileWithContent(contents, "conf")
+	return _writeTempFileWithContent(t, contents, "mms.conf")
 }
 
-func _createTestPropertiesFile() string {
+func _createTestPropertiesFile(t *testing.T) (*os.Root, string) {
+	t.Helper()
 	contents := "mms.prop=1234\nmms.test.prop5=\nmms.test.prop=something"
-	return _writeTempFileWithContent(contents, "prop")
+	return _writeTempFileWithContent(t, contents, "conf-mms.properties")
 }
 
-func _readLinesFromFile(name string) []string {
-	content, _ := os.ReadFile(name)
-	return strings.Split(string(content), "\n")
-}
-
-func _writeTempFileWithContent(content string, prefix string) string {
-	tmpfile, _ := os.CreateTemp("", prefix)
-
-	_, _ = tmpfile.WriteString(content)
-
-	_ = tmpfile.Close()
-
-	return tmpfile.Name()
+func _writeTempFileWithContent(t *testing.T, content string, name string) (*os.Root, string) {
+	t.Helper()
+	home := t.TempDir()
+	assert.NoError(t, os.Mkdir(filepath.Join(home, "conf"), 0o755))
+	root, err := os.OpenRoot(home)
+	assert.NoError(t, err)
+	if err != nil {
+		t.FailNow()
+	}
+	t.Cleanup(func() { assert.NoError(t, root.Close()) })
+	relativeName := filepath.Join("conf", name)
+	assert.NoError(t, root.WriteFile(relativeName, []byte(content), 0o644))
+	return root, relativeName
 }
