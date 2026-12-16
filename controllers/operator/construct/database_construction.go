@@ -575,12 +575,6 @@ func buildDatabaseStatefulSetConfigurationFunction(mdb databaseStatefulSetSource
 
 	configurePodSpecSecurityContext, configureContainerSecurityContext := podtemplatespec.WithDefaultSecurityContextsModifications()
 
-	configureImagePullSecrets := podtemplatespec.NOOP()
-	name, found := env.Read(util.ImagePullSecrets) // nolint:forbidigo
-	if found {
-		configureImagePullSecrets = podtemplatespec.WithImagePullSecrets(name)
-	}
-
 	secretsToInject := buildVaultDatabaseSecretsToInject(mdb, opts)
 	volumes, volumeMounts := getVolumesAndVolumeMounts(mdb, opts, secretsToInject.AgentCerts, secretsToInject.InternalClusterAuth)
 
@@ -685,7 +679,7 @@ func buildDatabaseStatefulSetConfigurationFunction(mdb databaseStatefulSetSource
 		podtemplatespec.WithContainerByIndex(0, sharedDatabaseContainerFunc(databaseImage, opts.ImagePullPolicy, *opts.PodSpec, volumeMounts, configureContainerSecurityContext, opts.ServicePort)),
 		volumesFunc,
 		configurePodSpecSecurityContext,
-		configureImagePullSecrets,
+		WithOperatorImagePullSecrets(),
 		podTemplateSpecFunc,
 		agentDebugMod,
 	}
@@ -1042,19 +1036,23 @@ func sharedDatabaseConfiguration(opts DatabaseStatefulSetOptions, mdb databaseSt
 	antiAffinityValue := podAntiAffinityName(mdb, opts)
 	configurePodSpecSecurityContext, _ := podtemplatespec.WithDefaultSecurityContextsModifications()
 
-	pullSecretsConfigurationFunc := podtemplatespec.NOOP()
-	if pullSecrets, ok := env.Read(util.ImagePullSecrets); ok { // nolint:forbidigo
-		pullSecretsConfigurationFunc = podtemplatespec.WithImagePullSecrets(pullSecrets)
-	}
-
 	return podtemplatespec.Apply(
 		podtemplatespec.WithPodLabels(defaultPodLabels(opts.ServiceName, antiAffinityValue)),
 		podtemplatespec.WithTerminationGracePeriodSeconds(util.DefaultPodTerminationPeriodSeconds),
-		pullSecretsConfigurationFunc,
+		WithOperatorImagePullSecrets(),
 		configurePodSpecSecurityContext,
 		podtemplatespec.WithAffinity(antiAffinityValue, PodAntiAffinityLabelKey, 100),
 		podtemplatespec.WithTopologyKey(opts.PodSpec.GetTopologyKeyOrDefault(), 0),
 	)
+}
+
+// WithOperatorImagePullSecrets adds the operator's IMAGE_PULL_SECRETS secret. User
+// overrides merged with merge.PodTemplateSpecs replace the imagePullSecrets list.
+func WithOperatorImagePullSecrets() podtemplatespec.Modification {
+	if name, _ := env.Read(util.ImagePullSecrets); name != "" { // nolint:forbidigo
+		return podtemplatespec.WithImagePullSecrets(name)
+	}
+	return podtemplatespec.NOOP()
 }
 
 // readinessEnvironmentVariablesToEnvVars returns the environment variables to bet set in the readinessProbe container

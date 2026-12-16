@@ -883,6 +883,7 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 		{name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true, wantStateKey: "member-a"},
 		{name: "operator-per-cluster", clusters: []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}, operatorClusterName: "cluster-b", wantIdx: 7, wantStateKey: "cluster-b"},
 	}
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			mdb := newTestMongoDB(testMDBName, testNamespace, testProjectCMName, testGroupID)
@@ -890,6 +891,9 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 			if tc.clusters != nil {
 				search.Spec.Clusters = tc.clusters
 			}
+			search.Spec.Observability.MetricsForwarder.Deployment = &v1.DeploymentConfiguration{SpecWrapper: v1.DeploymentSpecWrapper{Spec: appsv1.DeploymentSpec{
+				Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}}}},
+			}}}
 			projectCM := newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL)
 			central := mock.NewEmptyFakeClientBuilder().
 				WithObjects(mdb, search, projectCM, newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace)).
@@ -913,6 +917,7 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 			assert.Equal(t, testDefaultImage, dep.Spec.Template.Spec.Containers[0].Image)
 			assert.Equal(t, corev1.PullAlways, dep.Spec.Template.Spec.Containers[0].ImagePullPolicy)
 			assert.Equal(t, "metrics-forwarder", dep.Spec.Template.Spec.Containers[0].Name)
+			assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, dep.Spec.Template.Spec.ImagePullSecrets)
 			if tc.crossCluster {
 				assert.Empty(t, dep.GetOwnerReferences(), "no owner ref across cluster boundaries")
 				err := central.Get(t.Context(), types.NamespacedName{

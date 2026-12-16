@@ -8,6 +8,14 @@ get_operator_helm_values() {
   local database_name=${DATABASE_NAME:=mongodb-kubernetes-database}
   local proxy_image="${MDB_MONGODB_PROXY_IMAGE:-}"
 
+  # These fixtures enable static-ga even when the rest of the variant uses legacy static.
+  case "${TEST_NAME:-${test:-}}" in
+    e2e_replica_set_mongodb_proxy|e2e_om_appdb_mongodb_proxy)
+      local MDB_CUSTOM_AGENT_URL AGENT_VERSION
+      MDB_STATIC_GA_INTERNAL=true source scripts/dev/contexts/variables/static_ga_agent
+      ;;
+  esac
+
   declare -a config=(
     "managedSecurityContext=${MANAGED_SECURITY_CONTEXT:-false}"
     "buildScenario=${BUILD_SCENARIO:-}"

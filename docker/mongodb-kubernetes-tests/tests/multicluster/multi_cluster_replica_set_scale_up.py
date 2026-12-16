@@ -13,7 +13,10 @@ from kubetester.mongotester import with_tls
 from kubetester.multicluster_client import MultiClusterClient
 from kubetester.operator import Operator
 from kubetester.phase import Phase
+from tests import test_logger
 from tests.multicluster.conftest import cluster_spec_list
+
+logger = test_logger.get_test_logger(__name__)
 
 RESOURCE_NAME = "multi-replica-set"
 BUNDLE_SECRET_NAME = f"prefix-{RESOURCE_NAME}-cert"
@@ -125,9 +128,18 @@ def test_ops_manager_has_been_updated_correctly_before_scaling():
 @pytest.mark.e2e_multi_cluster_replica_set_scale_up
 def test_scale_mongodb_multi(mongodb_multi: MongoDBMulti):
     mongodb_multi.load()
+
+    def summary(cluster_specs):
+        return [f"{c['clusterName']}:{c['members']}" for c in cluster_specs]
+
+    logger.info(f"clusterSpecList before scaling: {summary(mongodb_multi['spec']['clusterSpecList'])}")
     mongodb_multi["spec"]["clusterSpecList"][0]["members"] = 2
     mongodb_multi["spec"]["clusterSpecList"][1]["members"] = 1
     mongodb_multi["spec"]["clusterSpecList"][2]["members"] = 2
+    # the order of the clusterSpecList must not matter: scale with the last two clusters swapped
+    cluster_specs = mongodb_multi["spec"]["clusterSpecList"]
+    cluster_specs[1], cluster_specs[2] = cluster_specs[2], cluster_specs[1]
+    logger.info(f"clusterSpecList applied (scale up only, last two clusters swapped): {summary(cluster_specs)}")
     mongodb_multi.update()
 
     mongodb_multi.assert_reaches_phase(Phase.Running, timeout=1800)

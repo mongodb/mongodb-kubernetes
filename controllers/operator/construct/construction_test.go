@@ -289,7 +289,7 @@ func TestBasePodSpec_AntiAffinityDefaultTopology(t *testing.T) {
 }
 
 // TestBasePodSpec_ImagePullSecrets verifies that 'spec.ImagePullSecrets' is created only if env variable
-// IMAGE_PULL_SECRETS is initialized
+// IMAGE_PULL_SECRETS is non-empty
 func TestBasePodSpec_ImagePullSecrets(t *testing.T) {
 	// Cleaning the state (there is no tear down in go test :( )
 	defer mock.InitDefaultEnvVariables()
@@ -298,6 +298,10 @@ func TestBasePodSpec_ImagePullSecrets(t *testing.T) {
 
 	template := sts.Spec.Template
 	assert.Nil(t, template.Spec.ImagePullSecrets)
+
+	t.Setenv(util.ImagePullSecrets, "")
+	sts = DatabaseStatefulSet(*mdbv1.NewStandaloneBuilder().Build(), StandaloneOptions(GetPodEnvOptions()), zap.S())
+	assert.Nil(t, sts.Spec.Template.Spec.ImagePullSecrets)
 
 	t.Setenv(util.ImagePullSecrets, "foo")
 
