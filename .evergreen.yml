@@ -2189,6 +2189,8 @@ buildvariants:
       - rhel9-power-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
@@ -2210,6 +2212,8 @@ buildvariants:
       - rhel9-power-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
@@ -2252,6 +2256,8 @@ buildvariants:
       - rhel9-zseries-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
@@ -2271,6 +2277,8 @@ buildvariants:
       - rhel9-zseries-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
@@ -2309,6 +2317,8 @@ buildvariants:
       - ubuntu2404-arm64-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
@@ -2327,6 +2337,8 @@ buildvariants:
       - ubuntu2404-arm64-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi

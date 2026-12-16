@@ -55,6 +55,10 @@ get_operator_helm_values() {
     "community.registry.agent=${MDB_AGENT_REGISTRY}"
   )
 
+  if [[ "${MDB_STATIC_GA_INTERNAL:-false}" == "true" ]]; then
+    config+=("customEnvVars=MDB_STATIC_GA_INTERNAL=true")
+  fi
+
   if [[ -n "${proxy_image}" ]]; then
     # Pass the reference unchanged: splitting it by hand loses a digest and can move a registry port into the name.
     config+=("mongodbProxy.image=${proxy_image}")
