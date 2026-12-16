@@ -186,7 +186,7 @@ class TestSearchConnectivityToolMC:
                 mdbs.assert_reaches_phase(Phase.Running, timeout=1200)
                 logger.info(f"{outage_label}: restored per-cluster replicas, MDBS back to Running")
 
-            wait_for_oneshot_search_serving(tool, context=f"{outage_label}: serving after mongot restore")
+            wait_for_oneshot_search_serving(tool, context=f"{outage_label} after mongot restore")
 
     def test_paging_through_per_cluster_envoy_restart(
         self,
@@ -197,12 +197,7 @@ class TestSearchConnectivityToolMC:
         disruption while the other clusters keep serving, then wait for the replacements.
         """
         helper = _mc_helper(namespace, member_cluster_clients)
-        for mcc in member_cluster_clients:
-            idx = helper.cluster_index(mcc.cluster_name)
-            wait_for_oneshot_search_serving(
-                _direct_user_connectivity_tool(namespace, idx),
-                context=f"precondition: cluster {mcc.cluster_name}/idx={idx} not serving before fault",
-            )
+        _wait_for_all_clusters_serving(namespace, member_cluster_clients, context="precondition")
 
         for outage_mcc in member_cluster_clients:
             outage_idx = helper.cluster_index(outage_mcc.cluster_name)
@@ -241,7 +236,7 @@ class TestSearchConnectivityToolMC:
                 api_client=outage_mcc.api_client,
                 timeout=180,
             )
-            wait_for_oneshot_search_serving(tool, context=f"{outage_label}: serving after envoy restart")
+            wait_for_oneshot_search_serving(tool, context=f"{outage_label} after envoy restart")
             logger.info(f"{outage_label}: envoy pods replaced, scenario complete")
 
     def test_single_cluster_mongot_outage_preserves_other_clusters(
@@ -324,3 +319,20 @@ def _direct_user_connectivity_tool(namespace: str, cluster_index: int, member_in
             MDBS_NAME, namespace, cluster_index, member_index, MDB.user_name, MDB.user_password
         )
     )
+
+
+def _wait_for_all_clusters_serving(
+    namespace: str,
+    member_cluster_clients: List[MultiClusterClient],
+    *,
+    context: str,
+    timeout: float = 60.0,
+) -> None:
+    helper = _mc_helper(namespace, member_cluster_clients)
+    for mcc in member_cluster_clients:
+        idx = helper.cluster_index(mcc.cluster_name)
+        wait_for_oneshot_search_serving(
+            _direct_user_connectivity_tool(namespace, idx),
+            timeout=timeout,
+            context=f"{context}: cluster {mcc.cluster_name}/idx={idx}",
+        )

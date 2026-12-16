@@ -627,11 +627,7 @@ def wait_for_oneshot_search_serving(
     last: dict[str, str] = {"value": "no attempt completed"}
 
     def serving() -> tuple[bool, str]:
-        try:
-            result = tool.oneshot_search(limit=1)
-        except Exception as exc:
-            last["value"] = f"{type(exc).__name__}: {exc}"
-            return False, last["value"]
+        result = tool.oneshot_search(limit=1)
         last["value"] = str(result)
         return result.success and result.returned_count > 0, last["value"]
 
