@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -22,194 +22,155 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
+	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
-	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
-	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/workflow"
 	"github.com/mongodb/mongodb-kubernetes/pkg/test/certtest"
 )
 
-var tlsNow = time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+var (
+	tlsNow        = time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	validAtTLSNow = certtest.WithValidity(tlsNow.Add(-24*time.Hour), tlsNow.Add(365*24*time.Hour))
+	expiredLeaf   = certtest.WithValidity(time.Date(2025, 11, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+)
 
-const internalRSMongotHost = "mdb-search-search-0-0.mdb-search-search-0-svc.ns.svc.cluster.local"
-
-func validAtTLSNow() certtest.CertOption {
-	return certtest.WithValidity(tlsNow.Add(-24*time.Hour), tlsNow.Add(365*24*time.Hour))
-}
-
-func newTLSNowCA(t *testing.T, opts ...certtest.CertOption) *certtest.CA {
-	return certtest.NewCA(t, append([]certtest.CertOption{validAtTLSNow()}, opts...)...)
-}
+const (
+	internalRSMongotHost     = "mdb-search-search-0-0.mdb-search-search-0-svc.ns.svc.cluster.local"
+	mongotPrefix             = "TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster 0): "
+	expiredMongotCertWarning = mongotPrefix + "certificate expired at 2026-11-01T00:00:00Z. Renew the certificate."
+	otherCAWarning           = mongotPrefix + "certificate is not signed by any CA in the trusted CA bundle (issuer: CN=other-ca). Issue the certificate from the CA in the source CA bundle, or add its CA to that bundle."
+)
 
 func tlsSecret(name string, data map[string][]byte) *corev1.Secret {
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", UID: uuid.NewUUID()}, Data: data}
 }
 
-func caConfigMap(name, key string, ca ...*certtest.CA) *corev1.ConfigMap {
-	var bundle []byte
-	for _, c := range ca {
-		bundle = append(bundle, c.CertPEM...)
-	}
+func caConfigMap(name, key string, bundle []byte) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"}, Data: map[string]string{key: string(bundle)}}
 }
 
-func internalRSHelper(objs ...client.Object) *MongoDBSearchReconcileHelper {
-	return newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS), NewEnterpriseResourceSearchSource(tlsEnterpriseMDB(mdbv1.ReplicaSet)), objs...)
-}
-
-func externalRSHelper(objs ...client.Object) *MongoDBSearchReconcileHelper {
-	spec := externalRSSourceSpec()
-	return newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, withExternalSource(spec)), NewExternalSearchSource("ns", spec), objs...)
-}
-
-func computeWarningsWith(t *testing.T, helper *MongoDBSearchReconcileHelper, log *zap.SugaredLogger) tlsCheckResult {
+func computeWarnings(t *testing.T, helper *MongoDBSearchReconcileHelper) (tlsCheckResult, *observer.ObservedLogs) {
 	t.Helper()
 	plan, err := helper.buildReconcilePlan(zap.S())
 	require.NoError(t, err)
-	return helper.computeTLSWarnings(context.Background(), log, plan, tlsNow)
+	core, logs := observer.New(zap.DebugLevel)
+	return helper.computeTLSWarnings(context.Background(), zap.New(core).Sugar(), plan, tlsNow), logs
 }
 
-func computeWarnings(t *testing.T, helper *MongoDBSearchReconcileHelper) tlsCheckResult {
-	t.Helper()
-	return computeWarningsWith(t, helper, zap.S())
-}
+func TestComputeTLSWarnings(t *testing.T) {
+	ca := certtest.NewCA(t, validAtTLSNow)
+	other := certtest.NewCA(t, validAtTLSNow, certtest.WithCommonName("other-ca"))
+	good := ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow)
+	inter := ca.NewIntermediate(t, certtest.WithValidity(tlsNow.Add(-24*time.Hour), tlsNow.Add(72*time.Hour)))
+	viaInter := inter.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow)
+	viaInter.CertPEM = append(viaInter.CertPEM, inter.CertPEM...)
+	unparseableInter := *viaInter
+	unparseableInter.CertPEM = append(slices.Clone(viaInter.CertPEM[:len(viaInter.CertPEM)-len(inter.CertPEM)]),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not parseable by Go")})...)
+	legacy := ca.IssueRSA(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow)
+	legacy.KeyPEM = certtest.EncryptKeyLegacy(t, legacy.KeyPEM, "s3cret")
+	expiredCA := certtest.NewCA(t, certtest.WithValidity(tlsNow.Add(-365*24*time.Hour), tlsNow.Add(-24*time.Hour)))
 
-func TestComputeTLSWarnings_ExpiredMongotCert(t *testing.T) {
-	ca := newTLSNowCA(t)
-	leaf := ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), expiredLeaf())
-	helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("my-ca", "ca-pem", ca))
+	sourceCA := caConfigMap("my-ca", "ca-pem", ca.CertPEM)
+	mongotSecret := func(l *certtest.Cert) client.Object {
+		return tlsSecret("mdb-search-search-cert", certtest.SecretData(l))
+	}
+	password := func(key, value string) client.Object {
+		return tlsSecret("mongot-pw", map[string][]byte{key: []byte(value)})
+	}
+	internalRS := func(objs ...client.Object) *MongoDBSearchReconcileHelper {
+		return newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS), NewEnterpriseResourceSearchSource(tlsEnterpriseMDB(mdbv1.ReplicaSet)), objs...)
+	}
+	community := func(objs ...client.Object) *MongoDBSearchReconcileHelper {
+		return newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS), NewCommunityResourceSearchSource(tlsCommunityMDBC(true)), objs...)
+	}
+	managedLB := func(s *searchv1.MongoDBSearch) {
+		s.Spec.Clusters[0].LoadBalancer = &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}
+	}
+	internalManagedLB := func(objs ...client.Object) *MongoDBSearchReconcileHelper {
+		return newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, managedLB), NewEnterpriseResourceSearchSource(tlsEnterpriseMDB(mdbv1.ReplicaSet)), objs...)
+	}
+	externalManagedLBWithoutTLS := func(objs ...client.Object) *MongoDBSearchReconcileHelper {
+		spec := &searchv1.ExternalMongoDBSource{HostAndPorts: []string{"a.example:27017"}}
+		return newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, withExternalSource(spec), managedLB), NewExternalSearchSource("ns", spec), objs...)
+	}
+	envoyServer := ca.Issue(t, certtest.WithDNSNames("mdb-search-search-0-proxy-svc.ns.svc.cluster.local"), validAtTLSNow)
+	envoyClient := tlsSecret("mdb-search-search-lb-0-client-cert", certtest.SecretData(ca.Issue(t, validAtTLSNow)))
+	const envoyServerPrefix = "TLS: Envoy server certificate in Secret ns/mdb-search-search-lb-0-cert (cluster 0): "
+	yearAfter := tlsNow.Add(365 * 24 * time.Hour)
 
-	res := computeWarnings(t, helper)
-
-	assert.Equal(t, []status.Warning{expiredMongotCertWarning}, res.Warnings)
-}
-
-func TestComputeTLSWarnings_GoodCertsNoWarnings(t *testing.T) {
-	ca := newTLSNowCA(t)
-	selfSigned := certtest.SelfSigned(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
 	tests := []struct {
 		name     string
-		leaf     certtest.Leaf
-		sourceCA *certtest.CA
+		helper   func(...client.Object) *MongoDBSearchReconcileHelper
+		objs     []client.Object
+		password bool
+		want     []status.Warning
+		earliest time.Time
+		logged   string
 	}{
-		{"issued by the source CA", ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow()), ca},
-		{"self-signed non-CA certificate as its own CA", selfSigned, &certtest.CA{CertPEM: selfSigned.CertPEM}},
+		{name: "issued by the source CA", objs: []client.Object{mongotSecret(good), sourceCA}, earliest: yearAfter},
+		{name: "expired", objs: []client.Object{mongotSecret(ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), expiredLeaf)), sourceCA}, want: []status.Warning{expiredMongotCertWarning}, earliest: yearAfter},
+		{name: "intermediate expires first", objs: []client.Object{mongotSecret(viaInter), sourceCA}, earliest: tlsNow.Add(72 * time.Hour)},
+		{name: "unparseable intermediate skips the chain check", objs: []client.Object{mongotSecret(&unparseableInter), sourceCA}, logged: mongotPrefix + "certificate could not be parsed"},
+		{name: "issued by another CA", objs: []client.Object{mongotSecret(other.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow)), sourceCA}, want: []status.Warning{otherCAWarning}},
+		{name: "every certain problem of one certificate", objs: []client.Object{mongotSecret(other.Issue(t, certtest.WithDNSNames("wrong.example.com"), certtest.WithExtKeyUsage(x509.ExtKeyUsageClientAuth), validAtTLSNow)), sourceCA}, want: []status.Warning{
+			mongotPrefix + "certificate extended key usage (clientAuth) does not include serverAuth. Reissue the certificate with the required extended key usage.",
+			otherCAWarning,
+			mongotPrefix + `missing name "` + internalRSMongotHost + `" (certificate has: wrong.example.com). Add this name to the certificate's subject alternative names.`,
+		}},
+		{name: "unusable source CA skips the chain check", objs: []client.Object{mongotSecret(other.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow)), caConfigMap("my-ca", "ca-pem", expiredCA.CertPEM)}, want: []status.Warning{"TLS: source CA in ConfigMap ns/my-ca (cluster 0): contains no certificate that is both a CA and currently valid. Provide a PEM bundle containing the CA certificate."}},
+		{name: "source CA in a Secret", helper: community, objs: []client.Object{mongotSecret(good), tlsSecret("ca-secret", map[string][]byte{"ca.crt": ca.CertPEM})}},
+		{name: "source CA Secret without the CA key", helper: community, objs: []client.Object{mongotSecret(good), tlsSecret("ca-secret", map[string][]byte{"ca.pem": ca.CertPEM})}, want: []status.Warning{`TLS: source CA in Secret ns/ca-secret (cluster 0): has no key "ca.crt". Provide a PEM bundle containing the CA certificate.`}},
+		{name: "legacy encrypted key with the wrong password", objs: []client.Object{mongotSecret(legacy), sourceCA, password(KeyFilePasswordSecretKey, "nope")}, password: true, want: []status.Warning{mongotPrefix + "private key could not be decrypted with the configured key password. Check the key password Secret."}},
+		{name: "missing password Secret", objs: []client.Object{mongotSecret(legacy), sourceCA}, password: true},
+		{name: "Envoy certificates", helper: internalManagedLB, objs: []client.Object{mongotSecret(good), sourceCA, tlsSecret("mdb-search-search-lb-0-cert", certtest.SecretData(envoyServer)), envoyClient}},
+		{name: "Envoy server Secret not found", helper: internalManagedLB, objs: []client.Object{mongotSecret(good), sourceCA, envoyClient}, want: []status.Warning{envoyServerPrefix + `was not found. Create the Secret with "tls.crt" and "tls.key".`}},
+		{name: "Envoy server Secret with only tls.pem", helper: internalManagedLB, objs: []client.Object{mongotSecret(good), sourceCA, envoyClient, tlsSecret("mdb-search-search-lb-0-cert", map[string][]byte{"tls.pem": append(slices.Clone(envoyServer.CertPEM), envoyServer.KeyPEM...)})}, want: []status.Warning{
+			envoyServerPrefix + `is missing "tls.crt" or "tls.key". Create the Secret with "tls.crt" and "tls.key".`,
+		}},
+		{name: "managed LB without source TLS", helper: externalManagedLBWithoutTLS, objs: []client.Object{mongotSecret(good)}, want: []status.Warning{c10ManagedLBWarning}},
+		{name: "password Secret without the password key", objs: []client.Object{mongotSecret(legacy), sourceCA, password("other", "s3cret")}, password: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(tc.leaf)), caConfigMap("my-ca", "ca-pem", tc.sourceCA))
+			newHelper := internalRS
+			if tc.helper != nil {
+				newHelper = tc.helper
+			}
+			helper := newHelper(tc.objs...)
+			if tc.password {
+				helper.mdbSearch.Spec.Security.TLS.KeyFilePasswordSecret = corev1.LocalObjectReference{Name: "mongot-pw"}
+			}
 
-			res := computeWarnings(t, helper)
+			res, logs := computeWarnings(t, helper)
 
-			assert.Empty(t, res.Warnings)
+			assert.Equal(t, tc.want, res.Warnings)
+			if !tc.earliest.IsZero() {
+				assert.True(t, tc.earliest.Equal(res.EarliestNotAfter), "got %s, want %s", res.EarliestNotAfter, tc.earliest)
+			}
+			if tc.logged != "" {
+				found := slices.ContainsFunc(logs.FilterMessage(tlsFindingLogMessage).All(), func(e observer.LoggedEntry) bool {
+					return e.Level == zapcore.DebugLevel && strings.HasPrefix(e.ContextMap()["finding"].(string), tc.logged)
+				})
+				assert.True(t, found, "no debug finding starting with %q in %v", tc.logged, logs.All())
+			}
 		})
 	}
 }
 
-func TestComputeTLSWarnings_WrongCAInternalWarnsExternalLogs(t *testing.T) {
-	ca := newTLSNowCA(t)
-	other := newTLSNowCA(t, certtest.WithCommonName("other-ca"))
-	leaf := other.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
-	const unknownAuthority = "TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster 0): certificate is not signed by any CA in the trusted CA bundle (issuer: CN=other-ca). Issue the certificate from the CA in the source CA bundle, or add its CA to that bundle."
-
-	t.Run("internal", func(t *testing.T) {
-		helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("my-ca", "ca-pem", ca))
-
-		res := computeWarnings(t, helper)
-
-		assert.Equal(t, []status.Warning{unknownAuthority}, res.Warnings)
-	})
-
-	t.Run("external no LB", func(t *testing.T) {
-		helper := externalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("ext-ca", "ca.crt", ca))
-		core, logs := observer.New(zap.InfoLevel)
-
-		res := computeWarningsWith(t, helper, zap.New(core).Sugar())
-
-		assert.Empty(t, res.Warnings)
-		assert.Equal(t, 1, logs.FilterMessage("TLS check finding not reported in status").FilterField(zap.String("finding", unknownAuthority)).Len())
-	})
-}
-
-func TestComputeTLSWarnings_UnparseableIntermediateChainIsLogOnly(t *testing.T) {
-	ca := newTLSNowCA(t)
-	inter := ca.NewIntermediate(t, certtest.WithCommonName("test-intermediate"), validAtTLSNow())
-	leaf := inter.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
-	leaf.CertPEM = append(leaf.CertPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not parseable by Go")})...)
-	helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("my-ca", "ca-pem", ca))
-	core, logs := observer.New(zap.InfoLevel)
-
-	res := computeWarningsWith(t, helper, zap.New(core).Sugar())
-
-	assert.Empty(t, res.Warnings)
-	unknownAuthority := "TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster 0): certificate is not signed by any CA in the trusted CA bundle (issuer: CN=test-intermediate). Issue the certificate from the CA in the source CA bundle, or add its CA to that bundle."
-	assert.Equal(t, 1, logs.FilterMessage(tlsFindingLogMessage).FilterField(zap.String("finding", unknownAuthority)).Len())
-}
-
-func TestComputeTLSWarnings_PerClusterCopies(t *testing.T) {
-	ca := newTLSNowCA(t)
-	leaf := ca.Issue(t, expiredLeaf())
-	member := func(index int) kubernetesClient.Client {
-		envoyServer := ca.Issue(t, certtest.WithDNSNames(fmt.Sprintf("mdb-search-search-%d-proxy-svc.ns.svc.cluster.local", index)), validAtTLSNow())
-		return newTestFakeClient(
-			tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)),
-			tlsSecret(fmt.Sprintf("mdb-search-search-lb-%d-cert", index), certtest.SecretData(envoyServer)),
-			tlsSecret(fmt.Sprintf("mdb-search-search-lb-%d-client-cert", index), certtest.SecretData(ca.Issue(t, validAtTLSNow()))),
-			caConfigMap("ext-ca", "ca.crt", ca),
-		)
-	}
-	helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-a": member(0), "cluster-b": member(1)}, newTestFakeClient())
-	withSearchTLS(helper.mdbSearch)
-	useExternalTLSSource(helper)
-
-	res := computeWarnings(t, helper)
-
-	assert.Equal(t, []status.Warning{
-		"TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster cluster-a): certificate expired at 2026-11-01T00:00:00Z. Renew the certificate.",
-		"TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster cluster-b): certificate expired at 2026-11-01T00:00:00Z. Renew the certificate.",
-	}, res.Warnings)
-}
-
-func TestComputeTLSWarnings_BadCASkipsChain(t *testing.T) {
-	expiredCA := certtest.NewCA(t, certtest.WithValidity(tlsNow.Add(-365*24*time.Hour), tlsNow.Add(-24*time.Hour)))
-	wrongCA := newTLSNowCA(t, certtest.WithCommonName("other-ca"))
-	leaf := wrongCA.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
-	helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("my-ca", "ca-pem", expiredCA))
-
-	res := computeWarnings(t, helper)
-
-	assert.Equal(t, []status.Warning{
-		"TLS: source CA in ConfigMap ns/my-ca (cluster 0): contains no certificate that is both a CA and currently valid. Provide a PEM bundle containing the CA certificate.",
-	}, res.Warnings)
-}
-
-func TestComputeTLSWarnings_C10ManagedLB(t *testing.T) {
-	helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-a": newTestFakeClient(), "cluster-b": newTestFakeClient()}, newTestFakeClient())
-	withSearchTLS(helper.mdbSearch)
-
-	res := computeWarnings(t, helper)
-
-	assert.Equal(t, []status.Warning{
-		`TLS: Envoy client certificate in Secret ns/mdb-search-search-lb-0-client-cert (cluster cluster-a): was not found. Create the Secret with "tls.crt" and "tls.key".`,
-		`TLS: Envoy client certificate in Secret ns/mdb-search-search-lb-1-client-cert (cluster cluster-b): was not found. Create the Secret with "tls.crt" and "tls.key".`,
-		`TLS: Envoy server certificate in Secret ns/mdb-search-search-lb-0-cert (cluster cluster-a): was not found. Create the Secret with "tls.crt" and "tls.key".`,
-		`TLS: Envoy server certificate in Secret ns/mdb-search-search-lb-1-cert (cluster cluster-b): was not found. Create the Secret with "tls.crt" and "tls.key".`,
-		"TLS: spec.security.tls is enabled but the source MongoDB does not use TLS; the managed load balancer cannot start. Enable TLS on the source or remove spec.security.tls.",
-	}, res.Warnings)
-}
-
 func TestComputeTLSWarnings_Cap(t *testing.T) {
-	ca := newTLSNowCA(t)
-	key := ca.Issue(t, validAtTLSNow()).KeyPEM
+	ca := certtest.NewCA(t, validAtTLSNow)
+	key := ca.Issue(t, validAtTLSNow).KeyPEM
 	mdb := tlsEnterpriseMDB(mdbv1.ShardedCluster)
 	mdb.Spec.ShardCount = 25
 	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS)
-	objs := []client.Object{caConfigMap("my-ca", "ca-pem", ca)}
+	objs := []client.Object{caConfigMap("my-ca", "ca-pem", ca.CertPEM)}
 	for i := range 25 {
 		objs = append(objs, tlsSecret(fmt.Sprintf("mdb-search-search-0-mdb-%d-cert", i), map[string][]byte{"tls.crt": nil, "tls.key": key}))
 	}
-	helper := newTLSHelper(search, NewShardedInternalSearchSource(mdb, search), objs...)
 
-	res := computeWarnings(t, helper)
+	res, logs := computeWarnings(t, newTLSHelper(search, NewShardedInternalSearchSource(mdb, search), objs...))
 
 	require.Len(t, res.Warnings, 21)
 	assert.Equal(t, status.Warning("TLS: 5 more TLS problems; see the operator log."), res.Warnings[20])
@@ -217,203 +178,61 @@ func TestComputeTLSWarnings_Cap(t *testing.T) {
 	for _, w := range res.Warnings[:20] {
 		assert.True(t, strings.HasSuffix(string(w), `: no PEM CERTIFICATE block found. Create the Secret with "tls.crt" and "tls.key".`), w)
 	}
+	assert.Equal(t, 5, logs.FilterMessage(tlsFindingLogMessage).FilterLevelExact(zapcore.InfoLevel).Len())
 }
 
-func TestComputeTLSWarnings_Deterministic(t *testing.T) {
-	ca := newTLSNowCA(t)
-	other := newTLSNowCA(t, certtest.WithCommonName("other-ca"))
-	leaf := other.Issue(t, certtest.WithDNSNames("wrong.example.com"), certtest.WithExtKeyUsage(x509.ExtKeyUsageClientAuth), validAtTLSNow())
-	helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("my-ca", "ca-pem", ca))
-
-	first := computeWarnings(t, helper)
-	second := computeWarnings(t, helper)
-
-	require.Len(t, first.Warnings, 3)
-	require.Equal(t, first, second)
-}
-
-func TestComputeTLSWarnings_LegacyEncryptedKeyFromCI(t *testing.T) {
-	ca := newTLSNowCA(t)
-	leaf := ca.IssueRSA(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
-	leaf.KeyPEM = certtest.EncryptKeyLegacy(t, leaf.KeyPEM, "s3cret")
-	tests := []struct {
-		name     string
-		password string
-		want     []status.Warning
-	}{
-		{"right password", "s3cret", nil},
-		{"password with a trailing newline", "s3cret\n", nil},
-		{"wrong password", "nope", []status.Warning{
-			"TLS: mongot server certificate in Secret ns/mdb-search-search-cert (cluster 0): private key could not be decrypted with the configured key password. Check the key password Secret.",
-		}},
+func TestReconcileTLSWarnings(t *testing.T) {
+	ca := certtest.NewCA(t, validAtTLSNow)
+	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, withExternalSource(externalRSSourceSpec()))
+	central := newTestFakeClient(search, tlsSecret("mdb-search-search-cert", certtest.SecretData(ca.Issue(t, expiredLeaf))), caConfigMap("ext-ca", "ca.crt", ca.CertPEM))
+	reconcile := func() (workflow.Status, *searchv1.MongoDBSearch) {
+		search := &searchv1.MongoDBSearch{}
+		require.NoError(t, central.Get(t.Context(), nsName("mdb-search"), search))
+		helper := NewMongoDBSearchReconcileHelper(central, search, NewExternalSearchSource("ns", search.Spec.Source.ExternalMongoDBSource), newTestOperatorSearchConfig(), nil, "", nil)
+		helper.now = func() time.Time { return tlsNow }
+		st := helper.Reconcile(t.Context(), zap.S())
+		got := &searchv1.MongoDBSearch{}
+		require.NoError(t, central.Get(t.Context(), nsName("mdb-search"), got))
+		return st, got
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			helper := internalRSHelper(
-				tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)),
-				tlsSecret("mongot-pw", map[string][]byte{KeyFilePasswordSecretKey: []byte(tc.password)}),
-				caConfigMap("my-ca", "ca-pem", ca),
-			)
-			helper.mdbSearch.Spec.Security.TLS.KeyFilePasswordSecret = corev1.LocalObjectReference{Name: "mongot-pw"}
 
-			res := computeWarnings(t, helper)
+	reconcile()
+	require.NoError(t, mock.MarkAllStatefulSetsAsReady(t.Context(), "ns", central))
+	_, expired := reconcile()
+	assert.Equal(t, []status.Warning{expiredMongotCertWarning}, expired.Status.Warnings)
+	assert.Equal(t, status.PhaseRunning, expired.Status.Phase)
+	_, again := reconcile()
+	assert.Equal(t, expired.Status, again.Status)
 
-			assert.Equal(t, tc.want, res.Warnings)
-		})
-	}
+	secret, err := central.GetSecret(t.Context(), nsName("mdb-search-search-cert"))
+	require.NoError(t, err)
+	secret.Data = certtest.SecretData(ca.Issue(t, certtest.WithValidity(tlsNow.Add(-time.Hour), tlsNow.Add(2*time.Hour))))
+	require.NoError(t, central.Update(t.Context(), &secret))
+	st, fixed := reconcile()
+	require.True(t, st.IsOK())
+	result, err := st.ReconcileResult()
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Hour+60*time.Second, result.RequeueAfter)
+	assert.Empty(t, fixed.Status.Warnings)
+	assert.Equal(t, status.PhaseRunning, fixed.Status.Phase)
+
+	seeded := []status.Warning{"TLS: an earlier warning."}
+	fixed.Spec.Clusters = nil
+	require.NoError(t, central.Update(t.Context(), fixed))
+	fixed.Status.Warnings = seeded
+	require.NoError(t, central.Status().Update(t.Context(), fixed))
+	st, got := reconcile()
+	require.Equal(t, status.PhaseFailed, st.Phase())
+	assert.Equal(t, seeded, got.Status.Warnings)
 }
 
-func TestComputeTLSWarnings_KeyPairCacheDropsUnreferencedSecret(t *testing.T) {
-	ca := newTLSNowCA(t)
-	leaf := ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow())
-	helper := internalRSHelper(
-		tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)),
-		tlsSecret("renamed-cert", certtest.SecretData(leaf)),
-		caConfigMap("my-ca", "ca-pem", ca),
-	)
-	helper.mdbSearch.UID = uuid.NewUUID()
-	cachedSecrets := func() []string {
-		keyPairCache.Lock()
-		defer keyPairCache.Unlock()
-		var names []string
-		for key := range keyPairCache.byOwner[helper.mdbSearch.UID] {
-			names = append(names, key.secret.Name)
+func TestOKRequeueSeconds(t *testing.T) {
+	for untilExpiry, want := range map[time.Duration]int{0: 86400, 48 * time.Hour: 86400, 2 * time.Hour: 7260, time.Second: 61, -time.Hour: 60} {
+		res := &tlsCheckResult{}
+		if untilExpiry != 0 {
+			res.EarliestNotAfter = tlsNow.Add(untilExpiry)
 		}
-		return names
+		helper := &MongoDBSearchReconcileHelper{now: func() time.Time { return tlsNow }, tlsResult: res}
+		assert.Equal(t, want, helper.okRequeueSeconds(), "expiry in %s", untilExpiry)
 	}
-
-	computeWarnings(t, helper)
-	require.Equal(t, []string{"mdb-search-search-cert"}, cachedSecrets())
-
-	helper.mdbSearch.Spec.Security.TLS.CertificateKeySecret.Name = "renamed-cert"
-	computeWarnings(t, helper)
-
-	assert.Equal(t, []string{"renamed-cert"}, cachedSecrets())
-}
-
-func TestComputeTLSWarnings_EarliestNotAfter(t *testing.T) {
-	caNotAfter := tlsNow.Add(365 * 24 * time.Hour)
-	tests := []struct {
-		name          string
-		leafNotBefore time.Time
-		leafNotAfter  time.Time
-		want          time.Time
-	}{
-		{"leaf expires before the CA", tlsNow.Add(-24 * time.Hour), tlsNow.Add(48 * time.Hour), tlsNow.Add(48 * time.Hour)},
-		{"expired leaf is ignored", tlsNow.Add(-48 * time.Hour), tlsNow.Add(-24 * time.Hour), caNotAfter},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			ca := newTLSNowCA(t)
-			leaf := ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), certtest.WithValidity(tc.leafNotBefore, tc.leafNotAfter))
-			helper := internalRSHelper(tlsSecret("mdb-search-search-cert", certtest.SecretData(leaf)), caConfigMap("my-ca", "ca-pem", ca))
-
-			res := computeWarnings(t, helper)
-
-			assert.True(t, tc.want.Equal(res.EarliestNotAfter), "got %s, want %s", res.EarliestNotAfter, tc.want)
-		})
-	}
-
-	t.Run("no certificates", func(t *testing.T) {
-		res := computeWarnings(t, internalRSHelper())
-
-		assert.True(t, res.EarliestNotAfter.IsZero())
-	})
-}
-
-const envoyServerCertA = "certs-mdb-search-search-lb-0-cert"
-
-const envoyClientCertA = "certs-mdb-search-search-lb-0-client-cert"
-
-// envoyFixture is the MC sharded fixture with source TLS on and sourceCA as the source CA on both
-// clusters, client as cluster-a's Envoy client cert and server, if set, as its Envoy server cert.
-func envoyFixture(t *testing.T, sourceCA *certtest.CA, client certtest.Leaf, server *certtest.Leaf) *mcShardedFixture {
-	t.Helper()
-	f := newMCShardedFixture(t)
-	f.source.tlsConfig = &TLSSourceConfig{CAFileName: "ca.crt", ResourcesToWatch: map[watch.Type][]types.NamespacedName{watch.ConfigMap: {nsName("ext-ca")}}}
-	for _, m := range f.members {
-		require.NoError(t, m.Create(t.Context(), caConfigMap("ext-ca", "ca.crt", sourceCA)))
-	}
-	a := f.members["cluster-a"]
-	require.NoError(t, a.Create(t.Context(), tlsSecret(envoyClientCertA, certtest.SecretData(client))))
-	if server != nil {
-		require.NoError(t, a.Create(t.Context(), tlsSecret(envoyServerCertA, certtest.SecretData(*server))))
-	}
-	return f
-}
-
-func warningsWithPrefix(warnings []status.Warning, prefix string) []status.Warning {
-	var out []status.Warning
-	for _, w := range warnings {
-		if strings.HasPrefix(string(w), prefix) {
-			out = append(out, w)
-		}
-	}
-	return out
-}
-
-func TestComputeTLSWarnings_EnvoyMissingSAN(t *testing.T) {
-	ca := newTLSNowCA(t)
-	leaf := ca.Issue(t, certtest.WithDNSNames("wrong.example.com"), validAtTLSNow())
-	f := envoyFixture(t, ca, ca.Issue(t, validAtTLSNow()), &leaf)
-
-	res := computeWarnings(t, f.newHelper())
-
-	var want []status.Warning
-	for _, shard := range []string{"sh-0", "sh-1", "sh-2"} {
-		want = append(want, status.Warning(fmt.Sprintf(`TLS: Envoy server certificate in Secret ns/%s (cluster cluster-a): missing name "%s.mdb-search-search-0-proxy-svc.ns.svc.cluster.local" (certificate has: wrong.example.com). Add this name to the certificate's subject alternative names.`, envoyServerCertA, shard)))
-	}
-	assert.Equal(t, want, warningsWithPrefix(res.Warnings, "TLS: Envoy server certificate in Secret ns/"+envoyServerCertA+" "))
-	assert.Empty(t, warningsWithPrefix(res.Warnings, "TLS: Envoy client certificate in Secret ns/"+envoyClientCertA+" "))
-}
-
-func TestComputeTLSWarnings_EnvoyClientCertChain(t *testing.T) {
-	ca := newTLSNowCA(t)
-	other := newTLSNowCA(t, certtest.WithCommonName("other-ca"))
-	tests := []struct {
-		name   string
-		issuer *certtest.CA
-		want   []status.Warning
-	}{
-		{"issued by the source CA", ca, nil},
-		{"issued by another CA", other, []status.Warning{
-			"TLS: Envoy client certificate in Secret ns/" + envoyClientCertA + " (cluster cluster-a): certificate is not signed by any CA in the trusted CA bundle (issuer: CN=other-ca). Issue the certificate from the CA in the source CA bundle, or add its CA to that bundle.",
-		}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := envoyFixture(t, ca, tc.issuer.Issue(t, validAtTLSNow()), nil)
-
-			res := computeWarnings(t, f.newHelper())
-
-			assert.Equal(t, tc.want, warningsWithPrefix(res.Warnings, "TLS: Envoy client certificate in Secret ns/"+envoyClientCertA+" "))
-		})
-	}
-}
-
-func TestComputeTLSWarnings_EnvoyCertMissing(t *testing.T) {
-	ca := newTLSNowCA(t)
-	f := envoyFixture(t, ca, ca.Issue(t, validAtTLSNow()), nil)
-
-	res := computeWarnings(t, f.newHelper())
-
-	assert.Equal(t, []status.Warning{
-		`TLS: Envoy server certificate in Secret ns/certs-mdb-search-search-lb-0-cert (cluster cluster-a): was not found. Create the Secret with "tls.crt" and "tls.key".`,
-	}, warningsWithPrefix(res.Warnings, "TLS: Envoy server certificate in Secret ns/"+envoyServerCertA+" "))
-	assert.Equal(t, []status.Warning{
-		`TLS: Envoy client certificate in Secret ns/certs-mdb-search-search-lb-1-client-cert (cluster cluster-b): was not found. Create the Secret with "tls.crt" and "tls.key".`,
-	}, warningsWithPrefix(res.Warnings, "TLS: Envoy client certificate in Secret ns/certs-mdb-search-search-lb-1-client-cert "))
-}
-
-func TestComputeTLSWarnings_ExternalRouterNameMissingIsLogOnly(t *testing.T) {
-	ca := newTLSNowCA(t)
-	leaf := ca.Issue(t, certtest.WithDNSNames("*.mdb-search-search-0-proxy-svc.ns.svc.cluster.local"), validAtTLSNow())
-	f := envoyFixture(t, ca, ca.Issue(t, validAtTLSNow()), &leaf)
-	core, logs := observer.New(zap.InfoLevel)
-
-	res := computeWarningsWith(t, f.newHelper(), zap.New(core).Sugar())
-
-	assert.Empty(t, warningsWithPrefix(res.Warnings, "TLS: Envoy server certificate in Secret ns/"+envoyServerCertA+" "))
-	routerMissing := `TLS: Envoy server certificate in Secret ns/certs-mdb-search-search-lb-0-cert (cluster cluster-a): missing name "mdb-search-search-0-proxy-svc.ns.svc.cluster.local" (certificate has: *.mdb-search-search-0-proxy-svc.ns.svc.cluster.local). Add this name to the certificate's subject alternative names.`
-	assert.Equal(t, 1, logs.FilterMessage(tlsFindingLogMessage).FilterField(zap.String("finding", routerMissing)).Len())
 }

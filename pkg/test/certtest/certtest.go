@@ -1,9 +1,8 @@
 // Package certtest generates throwaway certificate chains for tests.
-// It deliberately imports only the standard library and youmark/pkcs8 so that
-// any test package can use it without creating an import cycle.
 package certtest
 
 import (
+	"cmp"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -17,159 +16,97 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/youmark/pkcs8"
 )
 
-// CertOption mutates a certificate template before signing.
 type CertOption func(*x509.Certificate)
 
 func WithDNSNames(names ...string) CertOption {
 	return func(c *x509.Certificate) { c.DNSNames = names }
 }
 
-// WithExtKeyUsage sets the extended key usages. Called with no arguments the
-// certificate carries no EKU extension.
+// WithExtKeyUsage with no arguments leaves out the EKU extension.
 func WithExtKeyUsage(u ...x509.ExtKeyUsage) CertOption {
 	return func(c *x509.Certificate) { c.ExtKeyUsage = u }
 }
 
 func WithValidity(notBefore, notAfter time.Time) CertOption {
-	return func(c *x509.Certificate) {
-		c.NotBefore = notBefore
-		c.NotAfter = notAfter
-	}
+	return func(c *x509.Certificate) { c.NotBefore, c.NotAfter = notBefore, notAfter }
 }
 
 func WithCommonName(cn string) CertOption {
 	return func(c *x509.Certificate) { c.Subject.CommonName = cn }
 }
 
-// CA is a certificate authority (root or intermediate).
-type CA struct {
+type Cert struct {
 	Cert    *x509.Certificate
 	Key     crypto.Signer
-	CertPEM []byte
-}
-
-// Leaf is an issued end-entity certificate and its private key.
-type Leaf struct {
-	Cert    *x509.Certificate
 	CertPEM []byte
 	KeyPEM  []byte
 }
 
-func newTemplate(t testing.TB, cn string, notBefore, notAfter time.Time, opts []CertOption) *x509.Certificate {
+func asCA(c *x509.Certificate) {
+	c.Subject.CommonName, c.NotAfter, c.DNSNames, c.ExtKeyUsage = "test-ca", c.NotBefore.Add(10*365*24*time.Hour), nil, nil
+	c.IsCA, c.BasicConstraintsValid, c.KeyUsage = true, true, x509.KeyUsageCertSign|x509.KeyUsageCRLSign
+}
+
+// NewCA returns a self-signed CA. Options apply last, so they can also make it a non-CA.
+func NewCA(t testing.TB, opts ...CertOption) *Cert {
+	return issue(t, nil, ecKey(t), append([]CertOption{asCA}, opts...))
+}
+
+func (ca *Cert) NewIntermediate(t testing.TB, opts ...CertOption) *Cert {
+	return issue(t, ca, ecKey(t), append([]CertOption{asCA}, opts...))
+}
+
+// Issue signs a leaf with an ECDSA key in an "EC PRIVATE KEY" block.
+func (ca *Cert) Issue(t testing.TB, opts ...CertOption) *Cert {
+	return issue(t, ca, ecKey(t), opts)
+}
+
+// IssueRSA signs a leaf with an RSA key in a PKCS#1 "RSA PRIVATE KEY" block.
+func (ca *Cert) IssueRSA(t testing.TB, opts ...CertOption) *Cert {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	return issue(t, ca, key, opts)
+}
+
+func issue(t testing.TB, parent *Cert, key crypto.Signer, opts []CertOption) *Cert {
 	t.Helper()
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
 	require.NoError(t, err)
+	now := time.Now()
 	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: cn},
-		NotBefore:    notBefore,
-		NotAfter:     notAfter,
+		SerialNumber: serial, Subject: pkix.Name{CommonName: "leaf"}, DNSNames: []string{"leaf.example.com"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(365 * 24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}
 	for _, o := range opts {
 		o(tmpl)
 	}
-	return tmpl
-}
-
-func newCA(t testing.TB, parent *CA, opts []CertOption) *CA {
-	t.Helper()
-	now := time.Now()
-	tmpl := newTemplate(t, "test-ca", now.Add(-time.Hour), now.Add(10*365*24*time.Hour), opts)
-	tmpl.IsCA = true
-	tmpl.BasicConstraintsValid = true
-	tmpl.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
-
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-
-	signerCert, signerKey := tmpl, crypto.Signer(key)
-	if parent != nil {
-		signerCert, signerKey = parent.Cert, parent.Key
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, signerCert, &key.PublicKey, signerKey)
+	parent = cmp.Or(parent, &Cert{Cert: tmpl, Key: key})
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent.Cert, key.Public(), parent.Key)
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
-	return &CA{Cert: cert, Key: key, CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+	keyBlock := &pem.Block{Type: "RSA PRIVATE KEY"}
+	if ec, ok := key.(*ecdsa.PrivateKey); ok {
+		keyBlock.Type = "EC PRIVATE KEY"
+		keyBlock.Bytes, err = x509.MarshalECPrivateKey(ec)
+		require.NoError(t, err)
+	} else {
+		keyBlock.Bytes = x509.MarshalPKCS1PrivateKey(key.(*rsa.PrivateKey))
+	}
+	return &Cert{Cert: cert, Key: key, CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), KeyPEM: pem.EncodeToMemory(keyBlock)}
 }
 
-func NewCA(t testing.TB, opts ...CertOption) *CA {
-	t.Helper()
-	return newCA(t, nil, opts)
-}
-
-func (ca *CA) NewIntermediate(t testing.TB, opts ...CertOption) *CA {
-	t.Helper()
-	return newCA(t, ca, opts)
-}
-
-func (ca *CA) issue(t testing.TB, pub crypto.PublicKey, keyPEM []byte, opts []CertOption) Leaf {
-	t.Helper()
-	return signLeaf(t, pub, keyPEM, opts, func(*x509.Certificate) (*x509.Certificate, crypto.Signer) { return ca.Cert, ca.Key })
-}
-
-// SelfSigned returns an ECDSA P-256 leaf that is signed by its own key and is not a CA.
-func SelfSigned(t testing.TB, opts ...CertOption) Leaf {
-	t.Helper()
+func ecKey(t testing.TB) crypto.Signer {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	der, err := x509.MarshalECPrivateKey(key)
-	require.NoError(t, err)
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
-	return signLeaf(t, &key.PublicKey, keyPEM, opts, func(tmpl *x509.Certificate) (*x509.Certificate, crypto.Signer) {
-		tmpl.BasicConstraintsValid = true
-		return tmpl, key
-	})
-}
-
-// signLeaf builds a leaf template, applies opts and signs it with the parent that signer
-// returns for the final template.
-func signLeaf(t testing.TB, pub crypto.PublicKey, keyPEM []byte, opts []CertOption, signer func(*x509.Certificate) (*x509.Certificate, crypto.Signer)) Leaf {
-	t.Helper()
-	now := time.Now()
-	tmpl := newTemplate(t, "leaf", now.Add(-time.Hour), now.Add(365*24*time.Hour), nil)
-	tmpl.DNSNames = []string{"leaf.example.com"}
-	tmpl.KeyUsage = x509.KeyUsageDigitalSignature
-	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
-	for _, o := range opts {
-		o(tmpl)
-	}
-	parent, parentKey := signer(tmpl)
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, parentKey)
-	require.NoError(t, err)
-	cert, err := x509.ParseCertificate(der)
-	require.NoError(t, err)
-	return Leaf{
-		Cert:    cert,
-		CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		KeyPEM:  keyPEM,
-	}
-}
-
-// Issue signs an ECDSA P-256 leaf with an "EC PRIVATE KEY" key.
-func (ca *CA) Issue(t testing.TB, opts ...CertOption) Leaf {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	der, err := x509.MarshalECPrivateKey(key)
-	require.NoError(t, err)
-	return ca.issue(t, &key.PublicKey, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), opts)
-}
-
-// IssueRSA signs an RSA 2048 leaf with a PKCS#1 "RSA PRIVATE KEY" key.
-func (ca *CA) IssueRSA(t testing.TB, opts ...CertOption) Leaf {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	return ca.issue(t, &key.PublicKey, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), opts)
+	return key
 }
 
 // EncryptKeyLegacy encrypts a PEM key with the legacy OpenSSL scheme (AES-256-CBC).
 func EncryptKeyLegacy(t testing.TB, keyPEM []byte, password string) []byte {
-	t.Helper()
 	block, _ := pem.Decode(keyPEM)
 	require.NotNil(t, block, "invalid key PEM")
 	enc, err := x509.EncryptPEMBlock(rand.Reader, block.Type, block.Bytes, []byte(password), x509.PEMCipherAES256) //nolint:staticcheck // SA1019: legacy OpenSSL PEM encryption is still used by customers and CI
@@ -177,35 +114,6 @@ func EncryptKeyLegacy(t testing.TB, keyPEM []byte, password string) []byte {
 	return pem.EncodeToMemory(enc)
 }
 
-// EncryptKeyPKCS8 re-encodes a PEM key as an "ENCRYPTED PRIVATE KEY" PKCS#8 block.
-func EncryptKeyPKCS8(t testing.TB, keyPEM []byte, password string) []byte {
-	t.Helper()
-	return EncryptKeyPKCS8WithOpts(t, keyPEM, password, nil)
-}
-
-// EncryptKeyPKCS8WithOpts is EncryptKeyPKCS8 with explicit cipher and key-derivation options;
-// nil uses the youmark/pkcs8 defaults.
-func EncryptKeyPKCS8WithOpts(t testing.TB, keyPEM []byte, password string, opts *pkcs8.Opts) []byte {
-	t.Helper()
-	block, _ := pem.Decode(keyPEM)
-	require.NotNil(t, block, "invalid key PEM")
-	var key any
-	var err error
-	switch block.Type {
-	case "EC PRIVATE KEY":
-		key, err = x509.ParseECPrivateKey(block.Bytes)
-	case "RSA PRIVATE KEY":
-		key, err = x509.ParsePKCS1PrivateKey(block.Bytes)
-	default:
-		t.Fatalf("unsupported key PEM type %q", block.Type)
-	}
-	require.NoError(t, err)
-	der, err := pkcs8.MarshalPrivateKey(key, []byte(password), opts)
-	require.NoError(t, err)
-	return pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: der})
-}
-
-// SecretData returns the Secret data map for a TLS secret holding the leaf.
-func SecretData(l Leaf) map[string][]byte {
-	return map[string][]byte{"tls.crt": l.CertPEM, "tls.key": l.KeyPEM}
+func SecretData(c *Cert) map[string][]byte {
+	return map[string][]byte{"tls.crt": c.CertPEM, "tls.key": c.KeyPEM}
 }

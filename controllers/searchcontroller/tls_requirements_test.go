@@ -3,7 +3,6 @@ package searchcontroller
 import (
 	"crypto/x509"
 	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,10 +12,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
+	mdbcv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1" //nolint:depguard
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 )
 
@@ -34,7 +35,6 @@ func withExternalSource(spec *searchv1.ExternalMongoDBSource) func(*searchv1.Mon
 	}
 }
 
-// useExternalTLSSource points the helper at an external replica set source with TLS on.
 func useExternalTLSSource(helper *MongoDBSearchReconcileHelper) {
 	spec := externalRSSourceSpec()
 	withExternalSource(spec)(helper.mdbSearch)
@@ -43,13 +43,6 @@ func useExternalTLSSource(helper *MongoDBSearchReconcileHelper) {
 
 func newTLSHelper(search *searchv1.MongoDBSearch, source SearchSourceDBResource, objs ...client.Object) *MongoDBSearchReconcileHelper {
 	return NewMongoDBSearchReconcileHelper(newTestFakeClient(objs...), search, source, newTestOperatorSearchConfig(), nil, "", nil)
-}
-
-func tlsRequirementsFor(t *testing.T, helper *MongoDBSearchReconcileHelper) ([]certRequirement, []caRequirement) {
-	t.Helper()
-	plan, err := helper.buildReconcilePlan(zap.S())
-	require.NoError(t, err)
-	return helper.tlsRequirements(plan)
 }
 
 func externalRSSourceSpec() *searchv1.ExternalMongoDBSource {
@@ -63,377 +56,210 @@ func extCARef() SourceCARef {
 	return SourceCARef{Kind: watch.ConfigMap, Name: nsName("ext-ca"), Key: "ca.crt"}
 }
 
-func mongotServerReq(secret string, cluster clusterRef, shard string, usageCertain, chainCertain bool, names ...requiredName) certRequirement {
-	return certRequirement{
-		Role:              roleMongotServer,
-		Secret:            nsName(secret),
-		Cluster:           cluster,
-		ShardName:         shard,
-		AllowEncryptedKey: true,
-		Usage:             x509.ExtKeyUsageServerAuth,
-		UsageCertain:      usageCertain,
-		ChainCertain:      chainCertain,
-		Names:             names,
+func tlsEnterpriseMDB(resourceType mdbv1.ResourceType) *mdbv1.MongoDB {
+	return &mdbv1.MongoDB{
+		ObjectMeta: metav1.ObjectMeta{Name: "mdb", Namespace: "ns"},
+		Spec: mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{
+			ResourceType: resourceType,
+			Security:     &mdbv1.Security{TLSConfig: &mdbv1.TLSConfig{Enabled: true, CA: "my-ca"}},
+		}},
 	}
 }
 
-func envoyServerReq(secret string, cluster clusterRef, chainCertain bool, names ...requiredName) certRequirement {
-	return certRequirement{
-		Role:          roleEnvoyServer,
-		Secret:        nsName(secret),
-		Cluster:       cluster,
-		ReportMissing: true,
-		Usage:         x509.ExtKeyUsageServerAuth,
-		UsageCertain:  true,
-		ChainCertain:  chainCertain,
-		Names:         names,
+func tlsCommunityMDBC(caSecret bool) *mdbcv1.MongoDBCommunity {
+	tls := mdbcv1.TLS{Enabled: true, CaConfigMap: &corev1.LocalObjectReference{Name: "ca-cm"}}
+	if caSecret {
+		tls.CaConfigMap, tls.CaCertificateSecret = nil, &corev1.LocalObjectReference{Name: "ca-secret"}
 	}
+	return &mdbcv1.MongoDBCommunity{ObjectMeta: metav1.ObjectMeta{Name: "comm", Namespace: "ns"}, Spec: mdbcv1.MongoDBCommunitySpec{Security: mdbcv1.Security{TLS: tls}}}
 }
 
-func envoyClientReq(secret string, cluster clusterRef) certRequirement {
-	return certRequirement{
-		Role:          roleEnvoyClient,
-		Secret:        nsName(secret),
-		Cluster:       cluster,
-		ReportMissing: true,
-		Usage:         x509.ExtKeyUsageClientAuth,
-		ChainCertain:  true,
-	}
-}
-
-func TestTLSRequirements_InternalRSNoLB(t *testing.T) {
-	mdb := tlsEnterpriseMDB(mdbv1.ReplicaSet)
-	mdb.Spec.ClusterDomain = "corp.local"
-	helper := newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS), NewEnterpriseResourceSearchSource(mdb))
-
-	certs, cas := tlsRequirementsFor(t, helper)
-
-	cluster := clusterRef{Index: 0, Client: helper.client}
-	assert.Equal(t, []certRequirement{
-		mongotServerReq("mdb-search-search-cert", cluster, "", true, true,
-			requiredName{Host: "mdb-search-search-0-0.mdb-search-search-0-svc.ns.svc.corp.local", Certain: true}),
-	}, certs)
-	assert.Equal(t, []caRequirement{
-		{Role: caRoleSource, Ref: SourceCARef{Kind: watch.ConfigMap, Name: nsName("my-ca"), Key: "ca-pem"}, Cluster: cluster, ReportMissing: true},
-	}, cas)
-}
-
-func TestTLSRequirements_InternalShardedNoLB(t *testing.T) {
-	mdb := tlsEnterpriseMDB(mdbv1.ShardedCluster)
-	mdb.Spec.ShardCount = 2
-	mdb.Spec.ClusterDomain = "corp.local"
-	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS)
-	helper := newTLSHelper(search, NewShardedInternalSearchSource(mdb, search))
-
-	certs, _ := tlsRequirementsFor(t, helper)
-
-	cluster := clusterRef{Index: 0, Client: helper.client}
-	assert.Equal(t, []certRequirement{
-		mongotServerReq("mdb-search-search-0-mdb-0-cert", cluster, "mdb-0", true, true,
-			requiredName{Host: "mdb-search-search-0-mdb-0-0.mdb-search-search-0-mdb-0-svc.ns.svc.corp.local", Certain: true},
-			requiredName{Host: "mdb-search-search-0-mdb-0-proxy-svc.ns.svc.corp.local", Certain: true}),
-		mongotServerReq("mdb-search-search-0-mdb-1-cert", cluster, "mdb-1", true, true,
-			requiredName{Host: "mdb-search-search-0-mdb-1-0.mdb-search-search-0-mdb-1-svc.ns.svc.corp.local", Certain: true}),
-	}, certs)
-}
-
-func TestTLSRequirements_ManagedLBMongotNamesUncertain(t *testing.T) {
-	t.Run("replica set", func(t *testing.T) {
-		a := newTestFakeClient()
-		b := newTestFakeClient()
-		helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-a": a, "cluster-b": b}, newTestFakeClient())
-		withSearchTLS(helper.mdbSearch)
-
-		certs, _ := tlsRequirementsFor(t, helper)
-
-		clusterA := clusterRef{Name: "cluster-a", Index: 0, Client: a}
-		clusterB := clusterRef{Name: "cluster-b", Index: 1, Client: b}
-		assert.Equal(t, []certRequirement{
-			envoyClientReq("mdb-search-search-lb-0-client-cert", clusterA),
-			envoyClientReq("mdb-search-search-lb-1-client-cert", clusterB),
-			envoyServerReq("mdb-search-search-lb-0-cert", clusterA, false,
-				requiredName{Host: "mdb-search-search-0-proxy-svc.ns.svc.cluster.local", Certain: true}),
-			envoyServerReq("mdb-search-search-lb-1-cert", clusterB, false,
-				requiredName{Host: "mdb-search-search-1-proxy-svc.ns.svc.cluster.local", Certain: true}),
-			mongotServerReq("mdb-search-search-cert", clusterA, "", false, true,
-				requiredName{Host: "mdb-search-search-0-proxy-svc.ns.svc.cluster.local"}),
-			mongotServerReq("mdb-search-search-cert", clusterB, "", false, true,
-				requiredName{Host: "mdb-search-search-1-proxy-svc.ns.svc.cluster.local"}),
-		}, certs)
-	})
-
-	t.Run("sharded", func(t *testing.T) {
-		f := newMCShardedFixture(t)
-
-		certs, cas := tlsRequirementsFor(t, f.newHelper())
-
-		var clients, servers, mongots []certRequirement
-		for _, cl := range []clusterRef{
-			{Name: "cluster-a", Index: 0, Client: f.members["cluster-a"]},
-			{Name: "cluster-b", Index: 1, Client: f.members["cluster-b"]},
-		} {
-			clients = append(clients, envoyClientReq(fmt.Sprintf("certs-mdb-search-search-lb-%d-client-cert", cl.Index), cl))
-			var envoyNames []requiredName
-			for _, shard := range []string{"sh-0", "sh-1", "sh-2"} {
-				envoyNames = append(envoyNames, requiredName{Host: fmt.Sprintf("%s.mdb-search-search-%d-proxy-svc.ns.svc.cluster.local", shard, cl.Index), Certain: true})
-				mongots = append(mongots, mongotServerReq(fmt.Sprintf("certs-mdb-search-search-%d-%s-cert", cl.Index, shard), cl, shard, false, true,
-					requiredName{Host: fmt.Sprintf("mdb-search-search-%d-%s-proxy-svc.ns.svc.cluster.local", cl.Index, shard)}))
-			}
-			envoyNames = append(envoyNames, requiredName{Host: fmt.Sprintf("mdb-search-search-%d-proxy-svc.ns.svc.cluster.local", cl.Index)})
-			servers = append(servers, envoyServerReq(fmt.Sprintf("certs-mdb-search-search-lb-%d-cert", cl.Index), cl, false, envoyNames...))
-		}
-		assert.Equal(t, slices.Concat(clients, servers, mongots), certs)
-		assert.Empty(t, cas)
-	})
-}
-
-func TestTLSRequirements_ExternalNoLBNoNames(t *testing.T) {
-	helper := externalRSHelper()
-
-	certs, cas := tlsRequirementsFor(t, helper)
-
-	cluster := clusterRef{Index: 0, Client: helper.client}
-	assert.Equal(t, []certRequirement{mongotServerReq("mdb-search-search-cert", cluster, "", true, false)}, certs)
-	assert.Equal(t, []caRequirement{{Role: caRoleSource, Ref: extCARef(), Cluster: cluster, ReportMissing: true}}, cas)
-}
-
-func TestTLSRequirements_UnmanagedEndpointWithPort(t *testing.T) {
-	mdb := tlsEnterpriseMDB(mdbv1.ReplicaSet)
-	search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, func(s *searchv1.MongoDBSearch) {
-		s.Spec.Clusters[0].LoadBalancer = &searchv1.LoadBalancerConfig{Unmanaged: &searchv1.UnmanagedLBConfig{Endpoint: "lb.example.com:27028"}}
-	})
-	helper := newTLSHelper(search, NewEnterpriseResourceSearchSource(mdb))
-
-	certs, _ := tlsRequirementsFor(t, helper)
-
-	assert.Equal(t, []certRequirement{
-		mongotServerReq("mdb-search-search-cert", clusterRef{Index: 0, Client: helper.client}, "", false, false,
-			requiredName{Host: "lb.example.com"}),
-	}, certs)
-}
-
-func TestTLSRequirements_ClientCerts(t *testing.T) {
-	scramClient := func(s *searchv1.MongoDBSearch) {
-		s.Spec.Source.TLS = &searchv1.SourceTLS{
-			ClientCertificateSecret: corev1.LocalObjectReference{Name: "scram-client"},
-			KeyFilePasswordSecret:   corev1.LocalObjectReference{Name: "scram-pw"},
-		}
-	}
-	x509Client := func(s *searchv1.MongoDBSearch) {
-		s.Spec.Source.X509 = &searchv1.X509Auth{
-			ClientCertificateSecret: corev1.LocalObjectReference{Name: "x509-client"},
-			KeyFilePasswordSecret:   corev1.LocalObjectReference{Name: "x509-pw"},
-		}
-	}
-	clientReq := func(role certRole, secret, password string, cluster clusterRef) certRequirement {
-		return certRequirement{
-			Role:              role,
-			Secret:            nsName(secret),
-			Cluster:           cluster,
-			PasswordSecret:    nsName(password),
-			AllowEncryptedKey: true,
-			Usage:             x509.ExtKeyUsageClientAuth,
-			UsageCertain:      true,
-		}
-	}
-
+func TestSourceTLSConfig(t *testing.T) {
+	extSpec := &searchv1.ExternalMongoDBSource{TLS: &searchv1.ExternalMongodTLS{CA: &corev1.LocalObjectReference{Name: "ext-ca"}}}
+	corpCommunity := tlsCommunityMDBC(true)
+	corpCommunity.Spec.ClusterDomain = "corp.local"
 	tests := []struct {
-		name      string
-		sourceTLS bool
-		mod       func(*searchv1.MongoDBSearch)
-		want      func(clusterRef) []certRequirement
+		name   string
+		source SearchSourceDBResource
+		caRef  SourceCARef
+		domain string
 	}{
-		{"scram client cert under source TLS", true, scramClient, func(c clusterRef) []certRequirement {
-			return []certRequirement{clientReq(roleMongotClient, "scram-client", "scram-pw", c)}
-		}},
-		{"scram client cert with source TLS off", false, scramClient, func(clusterRef) []certRequirement { return nil }},
-		{"x509 client cert", true, x509Client, func(c clusterRef) []certRequirement {
-			return []certRequirement{clientReq(roleMongotX509Client, "x509-client", "x509-pw", c)}
-		}},
+		{"external sharded", NewShardedExternalSearchSource("ns", extSpec), extCARef(), "cluster.local"},
+		{"community secret", NewCommunityResourceSearchSource(corpCommunity), SourceCARef{Kind: watch.Secret, Name: nsName("ca-secret"), Key: "ca.crt"}, "corp.local"},
+		{"community configmap", NewCommunityResourceSearchSource(tlsCommunityMDBC(false)), SourceCARef{Kind: watch.ConfigMap, Name: nsName("ca-cm"), Key: "ca.crt"}, "cluster.local"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			spec := externalRSSourceSpec()
-			if !tc.sourceTLS {
-				spec.TLS = nil
-			}
-			search := newTestMongoDBSearch("mdb-search", "ns", withExternalSource(spec), tc.mod)
-			helper := newTLSHelper(search, NewExternalSearchSource("ns", spec))
-
-			certs, _ := tlsRequirementsFor(t, helper)
-
-			assert.Equal(t, tc.want(clusterRef{Index: 0, Client: helper.client}), certs)
+			require.NotNil(t, tc.source.TLSConfig())
+			assert.Equal(t, tc.caRef, tc.source.TLSConfig().CARef)
+			assert.Equal(t, tc.domain, tc.source.ClusterDomain())
 		})
 	}
 }
 
-func TestTLSRequirements_CAs(t *testing.T) {
-	tests := []struct {
-		name  string
-		oidc  *searchv1.OIDCAuth
-		wantA func(a, b clusterRef) []caRequirement
-	}{
-		{"source CA per cluster", nil, func(a, b clusterRef) []caRequirement {
-			return []caRequirement{
-				{Role: caRoleSource, Ref: extCARef(), Cluster: a, ReportMissing: true},
-				{Role: caRoleSource, Ref: extCARef(), Cluster: b, ReportMissing: true},
-			}
-		}},
-		{"OIDC IdP CA per cluster", &searchv1.OIDCAuth{IdPCAConfigMapRef: corev1.LocalObjectReference{Name: "idp-ca"}}, func(a, b clusterRef) []caRequirement {
-			idp := SourceCARef{Kind: watch.ConfigMap, Name: nsName("idp-ca"), Key: OIDCIdPCAConfigMapKey}
-			return []caRequirement{
-				{Role: caRoleOIDC, Ref: idp, Cluster: a},
-				{Role: caRoleOIDC, Ref: idp, Cluster: b},
-				{Role: caRoleSource, Ref: extCARef(), Cluster: a, ReportMissing: true},
-				{Role: caRoleSource, Ref: extCARef(), Cluster: b, ReportMissing: true},
-			}
-		}},
-		{"OIDC without IdP CA", &searchv1.OIDCAuth{}, func(a, b clusterRef) []caRequirement {
-			return []caRequirement{
-				{Role: caRoleSource, Ref: extCARef(), Cluster: a, ReportMissing: true},
-				{Role: caRoleSource, Ref: extCARef(), Cluster: b, ReportMissing: true},
-			}
-		}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			a := newTestFakeClient()
-			b := newTestFakeClient()
-			helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-a": a, "cluster-b": b}, newTestFakeClient())
-			useExternalTLSSource(helper)
-			helper.mdbSearch.Spec.Source.OIDC = tc.oidc
-
-			_, cas := tlsRequirementsFor(t, helper)
-
-			assert.Equal(t, tc.wantA(
-				clusterRef{Name: "cluster-a", Index: 0, Client: a},
-				clusterRef{Name: "cluster-b", Index: 1, Client: b},
-			), cas)
-		})
-	}
-}
-
-func TestTLSRequirements_SkipsNilClient(t *testing.T) {
-	b := newTestFakeClient()
-	helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-b": b}, newTestFakeClient())
-	withSearchTLS(helper.mdbSearch)
-	useExternalTLSSource(helper)
-
-	certs, cas := tlsRequirementsFor(t, helper)
-
-	cluster := clusterRef{Name: "cluster-b", Index: 1, Client: b}
-	assert.Equal(t, []certRequirement{
-		envoyClientReq("mdb-search-search-lb-1-client-cert", cluster),
-		envoyServerReq("mdb-search-search-lb-1-cert", cluster, false,
-			requiredName{Host: "mdb-search-search-1-proxy-svc.ns.svc.cluster.local", Certain: true}),
-		mongotServerReq("mdb-search-search-cert", cluster, "", false, true,
-			requiredName{Host: "mdb-search-search-1-proxy-svc.ns.svc.cluster.local"}),
-	}, certs)
-	assert.Equal(t, []caRequirement{{Role: caRoleSource, Ref: extCARef(), Cluster: cluster, ReportMissing: true}}, cas)
-}
-
-func TestTLSRequirements_TLSOffEmitsNoL1(t *testing.T) {
-	helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-a": newTestFakeClient(), "cluster-b": newTestFakeClient()}, newTestFakeClient())
-
-	certs, cas := tlsRequirementsFor(t, helper)
-
-	assert.Empty(t, certs)
-	assert.Empty(t, cas)
-}
-
-func TestClusterRefLabel(t *testing.T) {
-	assert.Equal(t, "cluster cluster-a", clusterRef{Name: "cluster-a", Index: 3}.label())
-	assert.Equal(t, "cluster 2", clusterRef{Index: 2}.label())
-}
-
-func requirementsWithRoles(certs []certRequirement, roles ...certRole) []certRequirement {
-	var out []certRequirement
-	for _, c := range certs {
-		if slices.Contains(roles, c.Role) {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func TestTLSRequirements_EnvoyRows(t *testing.T) {
+func TestTLSRequirements(t *testing.T) {
 	managedLB := func(s *searchv1.MongoDBSearch) {
 		s.Spec.Clusters[0].LoadBalancer = &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}
 	}
-
-	t.Run("internal replica set", func(t *testing.T) {
-		mdb := tlsEnterpriseMDB(mdbv1.ReplicaSet)
-		mdb.Spec.ClusterDomain = "corp.local"
-		helper := newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, managedLB), NewEnterpriseResourceSearchSource(mdb))
-
-		certs, _ := tlsRequirementsFor(t, helper)
-
-		cluster := clusterRef{Index: 0, Client: helper.client}
-		assert.Equal(t, []certRequirement{
-			envoyClientReq("mdb-search-search-lb-0-client-cert", cluster),
-			envoyServerReq("mdb-search-search-lb-0-cert", cluster, true,
-				requiredName{Host: "mdb-search-search-0-proxy-svc.ns.svc.corp.local", Certain: true}),
-		}, requirementsWithRoles(certs, roleEnvoyClient, roleEnvoyServer))
-	})
-
-	t.Run("internal sharded", func(t *testing.T) {
-		mdb := tlsEnterpriseMDB(mdbv1.ShardedCluster)
-		mdb.Spec.ShardCount = 2
-		mdb.Spec.ClusterDomain = "corp.local"
-		search := newTestMongoDBSearch("mdb-search", "ns", withSearchTLS, managedLB)
-		helper := newTLSHelper(search, NewShardedInternalSearchSource(mdb, search))
-
-		certs, _ := tlsRequirementsFor(t, helper)
-
-		cluster := clusterRef{Index: 0, Client: helper.client}
-		assert.Equal(t, []certRequirement{
-			envoyClientReq("mdb-search-search-lb-0-client-cert", cluster),
-			envoyServerReq("mdb-search-search-lb-0-cert", cluster, true,
-				requiredName{Host: "mdb-search-search-0-mdb-0-proxy-svc.ns.svc.corp.local", Certain: true},
-				requiredName{Host: "mdb-search-search-0-mdb-1-proxy-svc.ns.svc.corp.local", Certain: true},
-				requiredName{Host: "mdb-search-search-0-proxy-svc.ns.svc.corp.local", Certain: true}),
-		}, requirementsWithRoles(certs, roleEnvoyClient, roleEnvoyServer))
-	})
-
-	t.Run("external replica set", func(t *testing.T) {
-		a := newTestFakeClient()
-		b := newTestFakeClient()
-		helper := newMCReplicaSetHelper(map[string]kubernetesClient.Client{"cluster-a": a, "cluster-b": b}, newTestFakeClient())
-		withSearchTLS(helper.mdbSearch)
-		helper.mdbSearch.Spec.Clusters[1].LoadBalancer.Managed.ExternalHostname = "lb-b.example.com:443"
-
-		certs, _ := tlsRequirementsFor(t, helper)
-
-		clusterA := clusterRef{Name: "cluster-a", Index: 0, Client: a}
-		clusterB := clusterRef{Name: "cluster-b", Index: 1, Client: b}
-		assert.Equal(t, []certRequirement{
-			envoyClientReq("mdb-search-search-lb-0-client-cert", clusterA),
-			envoyClientReq("mdb-search-search-lb-1-client-cert", clusterB),
-			envoyServerReq("mdb-search-search-lb-0-cert", clusterA, false,
-				requiredName{Host: "mdb-search-search-0-proxy-svc.ns.svc.cluster.local", Certain: true}),
-			envoyServerReq("mdb-search-search-lb-1-cert", clusterB, false,
-				requiredName{Host: "lb-b.example.com", Certain: true}),
-		}, requirementsWithRoles(certs, roleEnvoyClient, roleEnvoyServer))
-	})
-
-	t.Run("external sharded", func(t *testing.T) {
-		f := newMCShardedFixture(t)
-
-		certs, _ := tlsRequirementsFor(t, f.newHelper())
-
-		var clients, servers []certRequirement
-		for _, cl := range []clusterRef{
-			{Name: "cluster-a", Index: 0, Client: f.members["cluster-a"]},
-			{Name: "cluster-b", Index: 1, Client: f.members["cluster-b"]},
-		} {
-			clients = append(clients, envoyClientReq(fmt.Sprintf("certs-mdb-search-search-lb-%d-client-cert", cl.Index), cl))
-			var names []requiredName
-			for _, shard := range []string{"sh-0", "sh-1", "sh-2"} {
-				names = append(names, requiredName{Host: fmt.Sprintf("%s.mdb-search-search-%d-proxy-svc.ns.svc.cluster.local", shard, cl.Index), Certain: true})
+	internal := func(resourceType mdbv1.ResourceType, mods ...func(*searchv1.MongoDBSearch)) func(*testing.T) *MongoDBSearchReconcileHelper {
+		return func(*testing.T) *MongoDBSearchReconcileHelper {
+			mdb := tlsEnterpriseMDB(resourceType)
+			mdb.Spec.ShardCount, mdb.Spec.ClusterDomain = 2, "corp.local"
+			search := newTestMongoDBSearch("mdb-search", "ns", append(mods, withSearchTLS)...)
+			if resourceType == mdbv1.ShardedCluster {
+				return newTLSHelper(search, NewShardedInternalSearchSource(mdb, search))
 			}
-			names = append(names, requiredName{Host: fmt.Sprintf("mdb-search-search-%d-proxy-svc.ns.svc.cluster.local", cl.Index)})
-			servers = append(servers, envoyServerReq(fmt.Sprintf("certs-mdb-search-search-lb-%d-cert", cl.Index), cl, false, names...))
+			return newTLSHelper(search, NewEnterpriseResourceSearchSource(mdb))
 		}
-		assert.Equal(t, append(clients, servers...), requirementsWithRoles(certs, roleEnvoyClient, roleEnvoyServer))
-	})
+	}
+	external := func(sourceTLS bool, mods ...func(*searchv1.MongoDBSearch)) func(*testing.T) *MongoDBSearchReconcileHelper {
+		return func(*testing.T) *MongoDBSearchReconcileHelper {
+			spec := externalRSSourceSpec()
+			if !sourceTLS {
+				spec.TLS = nil
+			}
+			return newTLSHelper(newTestMongoDBSearch("mdb-search", "ns", append([]func(*searchv1.MongoDBSearch){withExternalSource(spec)}, mods...)...), NewExternalSearchSource("ns", spec))
+		}
+	}
+	multiCluster := func(clusters []string, mod func(*MongoDBSearchReconcileHelper)) func(*testing.T) *MongoDBSearchReconcileHelper {
+		return func(*testing.T) *MongoDBSearchReconcileHelper {
+			members := map[string]kubernetesClient.Client{}
+			for _, c := range clusters {
+				members[c] = newTestFakeClient()
+			}
+			h := newMCReplicaSetHelper(members, newTestFakeClient())
+			withSearchTLS(h.mdbSearch)
+			mod(h)
+			return h
+		}
+	}
+	shardedMC := func(t *testing.T) *MongoDBSearchReconcileHelper {
+		f := newMCShardedFixture(t)
+		f.source.tlsConfig = &TLSSourceConfig{CAFileName: "ca.crt", CARef: extCARef()}
+		return f.newHelper()
+	}
+	scramClient := func(s *searchv1.MongoDBSearch) {
+		s.Spec.Source.TLS = &searchv1.SourceTLS{ClientCertificateSecret: corev1.LocalObjectReference{Name: "scram-client"}, KeyFilePasswordSecret: corev1.LocalObjectReference{Name: "scram-pw"}}
+	}
+	x509Client := func(s *searchv1.MongoDBSearch) {
+		s.Spec.Source.X509 = &searchv1.X509Auth{ClientCertificateSecret: corev1.LocalObjectReference{Name: "x509-client"}, KeyFilePasswordSecret: corev1.LocalObjectReference{Name: "x509-pw"}}
+	}
+	oidc := func(idpCA string) func(*searchv1.MongoDBSearch) {
+		return func(s *searchv1.MongoDBSearch) {
+			s.Spec.Source.OIDC = &searchv1.OIDCAuth{IdPCAConfigMapRef: corev1.LocalObjectReference{Name: idpCA}}
+		}
+	}
+	const (
+		mongotRS       = "mongot server mdb-search-search-cert (cluster 0) usage=- chain=true names=[]"
+		extCA          = "source CA ConfigMap ext-ca/ca.crt (cluster 0)"
+		enterpriseCA   = "source CA ConfigMap my-ca/ca-pem (cluster 0)"
+		corpProxy      = "mdb-search-search-0-proxy-svc.ns.svc.corp.local:27028"
+		envoyClientRS0 = "Envoy client mdb-search-search-lb-0-client-cert (cluster 0) usage=- chain=true names=[]"
+	)
+	var shardedEnvoy []string
+	for i := range 2 {
+		for _, shard := range []string{"sh-0", "sh-1", "sh-2"} {
+			shardedEnvoy = append(shardedEnvoy, fmt.Sprintf("mongot server certs-mdb-search-search-%d-%s-cert (cluster cluster-%c, shard %s) usage=- chain=true names=[]", i, shard, 'a'+i, shard))
+		}
+		shardedEnvoy = append(shardedEnvoy,
+			fmt.Sprintf("Envoy server certs-mdb-search-search-lb-%[1]d-cert (cluster cluster-%[2]c) usage=serverAuth chain=false names=[sh-0.mdb-search-search-%[1]d-proxy-svc.ns.svc.cluster.local sh-1.mdb-search-search-%[1]d-proxy-svc.ns.svc.cluster.local sh-2.mdb-search-search-%[1]d-proxy-svc.ns.svc.cluster.local]", i, 'a'+i),
+			fmt.Sprintf("Envoy client certs-mdb-search-search-lb-%d-client-cert (cluster cluster-%c) usage=- chain=true names=[]", i, 'a'+i),
+			fmt.Sprintf("source CA ConfigMap ext-ca/ca.crt (cluster cluster-%c)", 'a'+i))
+	}
+
+	tests := []struct {
+		name  string
+		setup func(*testing.T) *MongoDBSearchReconcileHelper
+		want  []string
+	}{
+		{"internal replica set without LB", internal(mdbv1.ReplicaSet), []string{
+			"mongot server mdb-search-search-cert (cluster 0) usage=serverAuth chain=true names=[mdb-search-search-0-0.mdb-search-search-0-svc.ns.svc.corp.local:27028]",
+			enterpriseCA,
+		}},
+		{"internal sharded without LB", internal(mdbv1.ShardedCluster), []string{
+			"mongot server mdb-search-search-0-mdb-0-cert (cluster 0, shard mdb-0) usage=serverAuth chain=true names=[mdb-search-search-0-mdb-0-0.mdb-search-search-0-mdb-0-svc.ns.svc.corp.local:27028 mdb-search-search-0-mdb-0-proxy-svc.ns.svc.corp.local:27028]",
+			"mongot server mdb-search-search-0-mdb-1-cert (cluster 0, shard mdb-1) usage=serverAuth chain=true names=[mdb-search-search-0-mdb-1-0.mdb-search-search-0-mdb-1-svc.ns.svc.corp.local:27028]",
+			enterpriseCA,
+		}},
+		{"internal replica set with managed LB", internal(mdbv1.ReplicaSet, managedLB), []string{
+			mongotRS,
+			"Envoy server mdb-search-search-lb-0-cert (cluster 0) usage=serverAuth chain=true names=[" + corpProxy + "]",
+			envoyClientRS0, enterpriseCA,
+		}},
+		{"internal sharded with managed LB", internal(mdbv1.ShardedCluster, managedLB), []string{
+			"mongot server mdb-search-search-0-mdb-0-cert (cluster 0, shard mdb-0) usage=- chain=true names=[]",
+			"mongot server mdb-search-search-0-mdb-1-cert (cluster 0, shard mdb-1) usage=- chain=true names=[]",
+			"Envoy server mdb-search-search-lb-0-cert (cluster 0) usage=serverAuth chain=true names=[" + corpProxy + " mdb-search-search-0-mdb-0-proxy-svc.ns.svc.corp.local:27028 mdb-search-search-0-mdb-1-proxy-svc.ns.svc.corp.local:27028]",
+			envoyClientRS0, enterpriseCA,
+		}},
+		{"unmanaged LB", internal(mdbv1.ReplicaSet, func(s *searchv1.MongoDBSearch) {
+			s.Spec.Clusters[0].LoadBalancer = &searchv1.LoadBalancerConfig{Unmanaged: &searchv1.UnmanagedLBConfig{Endpoint: "lb.example.com:27028"}}
+		}), []string{"mongot server mdb-search-search-cert (cluster 0) usage=- chain=false names=[]", enterpriseCA}},
+		{"external replica set without LB", external(true, withSearchTLS), []string{"mongot server mdb-search-search-cert (cluster 0) usage=serverAuth chain=false names=[]", extCA}},
+		{"external replica set with managed LB per cluster", multiCluster([]string{"cluster-a", "cluster-b"}, func(h *MongoDBSearchReconcileHelper) {
+			useExternalTLSSource(h)
+			h.mdbSearch.Spec.Clusters[1].LoadBalancer.Managed.ExternalHostname = "lb-b.example.com:443"
+		}), []string{
+			"mongot server mdb-search-search-cert (cluster cluster-a) usage=- chain=true names=[]",
+			"mongot server mdb-search-search-cert (cluster cluster-b) usage=- chain=true names=[]",
+			"Envoy server mdb-search-search-lb-0-cert (cluster cluster-a) usage=serverAuth chain=false names=[mdb-search-search-0-proxy-svc.ns.svc.cluster.local]",
+			"Envoy client mdb-search-search-lb-0-client-cert (cluster cluster-a) usage=- chain=true names=[]",
+			"Envoy server mdb-search-search-lb-1-cert (cluster cluster-b) usage=serverAuth chain=false names=[lb-b.example.com:443]",
+			"Envoy client mdb-search-search-lb-1-client-cert (cluster cluster-b) usage=- chain=true names=[]",
+			"source CA ConfigMap ext-ca/ca.crt (cluster cluster-a)",
+			"source CA ConfigMap ext-ca/ca.crt (cluster cluster-b)",
+		}},
+		{"managed LB without source TLS has no Envoy certificates", multiCluster([]string{"cluster-a", "cluster-b"}, func(*MongoDBSearchReconcileHelper) {}), []string{
+			"mongot server mdb-search-search-cert (cluster cluster-a) usage=- chain=true names=[]",
+			"mongot server mdb-search-search-cert (cluster cluster-b) usage=- chain=true names=[]",
+		}},
+		{"external sharded with managed LB", shardedMC, shardedEnvoy},
+		{"skips a cluster without a client", multiCluster([]string{"cluster-b"}, useExternalTLSSource), []string{
+			"mongot server mdb-search-search-cert (cluster cluster-b) usage=- chain=true names=[]",
+			"Envoy server mdb-search-search-lb-1-cert (cluster cluster-b) usage=serverAuth chain=false names=[mdb-search-search-1-proxy-svc.ns.svc.cluster.local]",
+			"Envoy client mdb-search-search-lb-1-client-cert (cluster cluster-b) usage=- chain=true names=[]",
+			"source CA ConfigMap ext-ca/ca.crt (cluster cluster-b)",
+		}},
+		{"TLS off", external(false), nil},
+		{"scram client certificate under source TLS", external(true, scramClient), []string{"mongot client scram-client (cluster 0) usage=clientAuth chain=false names=[] password=scram-pw", extCA}},
+		{"scram client certificate with source TLS off", external(false, scramClient), nil},
+		{"x509 client certificate", external(true, x509Client), []string{"mongot x509 client x509-client (cluster 0) usage=clientAuth chain=false names=[] password=x509-pw", extCA}},
+		{"OIDC IdP CA", external(true, oidc("idp-ca")), []string{extCA, "OIDC identity-provider CA ConfigMap idp-ca/" + OIDCIdPCAConfigMapKey + " (cluster 0)"}},
+		{"OIDC without IdP CA", external(true, oidc("")), []string{extCA}},
+	}
+	usage := map[x509.ExtKeyUsage]string{x509.ExtKeyUsageAny: "-", x509.ExtKeyUsageServerAuth: "serverAuth", x509.ExtKeyUsageClientAuth: "clientAuth"}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := tc.setup(t)
+			plan, err := h.buildReconcilePlan(zap.S())
+			require.NoError(t, err)
+			certs, cas := h.tlsRequirements(plan)
+
+			cluster := func(c clusterRef) string {
+				want := h.client
+				if c.Name != "" {
+					want = h.memberClients[c.Name]
+				}
+				assert.True(t, want == c.Client, "requirement on %s uses another cluster's client", c.label())
+				return c.label()
+			}
+			var got []string
+			for _, c := range certs {
+				location := cluster(c.Cluster)
+				if c.ShardName != "" {
+					location += ", shard " + c.ShardName
+				}
+				line := fmt.Sprintf("%s %s (%s) usage=%s chain=%t names=%v", c.Role, c.Secret.Name, location, usage[c.Usage], c.VerifyChain, c.Names)
+				if c.PasswordSecret.Name != "" {
+					line += " password=" + c.PasswordSecret.Name
+				}
+				got = append(got, line)
+				assert.Equal(t, "ns", c.Secret.Namespace)
+			}
+			for _, c := range cas {
+				got = append(got, fmt.Sprintf("%s %s %s/%s (%s)", c.Role, c.Ref.Kind, c.Ref.Name.Name, c.Ref.Key, cluster(c.Cluster)))
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
 }

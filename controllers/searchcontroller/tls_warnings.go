@@ -5,11 +5,9 @@ import (
 	"crypto/x509"
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 
 	"go.uber.org/zap"
-	"k8s.io/apimachinery/pkg/types"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,105 +17,75 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/tls"
 )
 
-const maxTLSWarnings = 20
-
 const (
+	maxTLSWarnings       = 20
 	tlsFindingLogMessage = "TLS check finding not reported in status"
 	c10ManagedLBWarning  = "TLS: spec.security.tls is enabled but the source MongoDB does not use TLS; the managed load balancer cannot start. Enable TLS on the source or remove spec.security.tls."
+	fixRenew             = "Renew the certificate"
+	fixPassword          = "Check the key password Secret" // #nosec G101 -- remediation text, not a credential
+	fixCABundle          = "Provide a PEM bundle containing the CA certificate"
+	fixSecretKeys        = `Create the Secret with "tls.crt" and "tls.key"` // #nosec G101 -- remediation text, not a credential
 )
 
-const (
-	fixRenew    = "Renew the certificate"
-	fixPassword = "Check the key password Secret" // #nosec G101 -- remediation text, not a credential
-	fixCABundle = "Provide a PEM bundle containing the CA certificate"
-)
-
-var fixSecretKeys = fmt.Sprintf("Create the Secret with %q and %q", corev1.TLSCertKey, corev1.TLSPrivateKeyKey)
-
-// problemPolicy is how a problem is rendered: the fix appended to its text, and whether it is
-// only logged because it never certainly breaks the deployment.
-type problemPolicy struct {
-	fix     string
-	logOnly bool
+// tlsProblemFixes is the fix for each problem that certainly breaks Search; others are only logged.
+var tlsProblemFixes = map[tls.ProblemCode]string{
+	tls.ProblemExpired:                 fixRenew,
+	tls.ProblemNotYetValid:             fixRenew,
+	tls.ProblemUnknownAuthority:        "Issue the certificate from the CA in the source CA bundle, or add its CA to that bundle",
+	tls.ProblemMissingName:             "Add this name to the certificate's subject alternative names",
+	tls.ProblemMissingEKU:              "Reissue the certificate with the required extended key usage",
+	tls.ProblemKeyMismatch:             "Put the private key that belongs to this certificate in the Secret",
+	tls.ProblemWrongPassword:           fixPassword,
+	tls.ProblemEncryptedKeyNoPassword:  fixPassword,
+	tls.ProblemEncryptedKeyUnsupported: "Use an unencrypted private key",
+	tls.ProblemNoCertificate:           fixSecretKeys,
+	tls.ProblemNoPrivateKey:            fixSecretKeys,
+	tls.ProblemCANoCertificate:         fixCABundle,
+	tls.ProblemCANoUsable:              fixCABundle,
+	tls.ProblemCAContainsPrivateKey:    "Remove the private key from the CA bundle",
 }
 
-var tlsProblemPolicies = map[tls.ProblemCode]problemPolicy{
-	tls.ProblemExpired:                 {fix: fixRenew},
-	tls.ProblemNotYetValid:             {fix: fixRenew},
-	tls.ProblemUnknownAuthority:        {fix: "Issue the certificate from the CA in the source CA bundle, or add its CA to that bundle"},
-	tls.ProblemMissingName:             {fix: "Add this name to the certificate's subject alternative names"},
-	tls.ProblemMissingEKU:              {fix: "Reissue the certificate with the required extended key usage"},
-	tls.ProblemKeyMismatch:             {fix: "Put the private key that belongs to this certificate in the Secret"},
-	tls.ProblemWrongPassword:           {fix: fixPassword},
-	tls.ProblemEncryptedKeyNoPassword:  {fix: fixPassword},
-	tls.ProblemEncryptedKeyUnsupported: {fix: "Use an unencrypted private key"},
-	tls.ProblemNoCertificate:           {fix: fixSecretKeys},
-	tls.ProblemNoPrivateKey:            {fix: fixSecretKeys},
-	tls.ProblemCANoCertificate:         {fix: fixCABundle},
-	tls.ProblemCANoUsable:              {fix: fixCABundle},
-	tls.ProblemCAContainsPrivateKey:    {fix: "Remove the private key from the CA bundle"},
-	tls.ProblemCertUnparseable:         {logOnly: true},
-	tls.ProblemKeyUnparseable:          {logOnly: true},
-	tls.ProblemUnknownKeyEncryption:    {logOnly: true},
-	tls.ProblemPasswordTrailingNewline: {logOnly: true},
-	tls.ProblemEmptyKeyPassword:        {logOnly: true},
-	tls.ProblemChainOther:              {logOnly: true},
-	tls.ProblemNoDNSNames:              {logOnly: true},
-	tls.ProblemCAIgnoredCert:           {logOnly: true},
-}
-
-// tlsCheckResult holds the rendered status warnings. EarliestNotAfter is the earliest future
-// NotAfter over the checked leaves and usable CA certs, zero if none.
+// tlsCheckResult's EarliestNotAfter is the earliest future NotAfter of the checked certificates.
 type tlsCheckResult struct {
 	Warnings         []status.Warning
 	EarliestNotAfter time.Time
 }
 
-// tlsFindings accumulates rendered findings for one computeTLSWarnings call.
 type tlsFindings struct {
 	now              time.Time
-	keyPairs         *keyPairPass
-	warnings         []string
+	warnings         []status.Warning
 	logOnly          []string
 	earliestNotAfter time.Time
 }
 
-// add renders each problem after prefix. certain is false when the verifier may not enforce the
-// checked property, which makes every problem log-only. It returns whether any became a warning.
-func (f *tlsFindings) add(prefix string, problems []tls.Problem, certain bool) bool {
+// add returns whether any problem became a warning.
+func (f *tlsFindings) add(prefix string, problems []tls.Problem) bool {
 	warned := false
 	for _, p := range problems {
-		policy := tlsProblemPolicies[p.Code]
-		text := prefix + p.Detail + "."
-		if policy.fix != "" {
-			text += " " + policy.fix + "."
+		fix, ok := tlsProblemFixes[p.Code]
+		if !ok {
+			f.logOnly = append(f.logOnly, prefix+p.Detail+".")
+			continue
 		}
-		if certain && !policy.logOnly {
-			f.warnings = append(f.warnings, text)
-			warned = true
-		} else {
-			f.logOnly = append(f.logOnly, text)
-		}
+		f.warnings = append(f.warnings, status.Warning(prefix+p.Detail+". "+fix+"."))
+		warned = true
 	}
 	return warned
 }
 
-// missing reports a missing object or key, which always breaks the deployment.
-func (f *tlsFindings) missing(prefix, detail, fix string) {
-	f.warnings = append(f.warnings, prefix+detail+". "+fix+".")
-}
-
-func (f *tlsFindings) observeNotAfter(t time.Time) {
-	if t.After(f.now) && (f.earliestNotAfter.IsZero() || t.Before(f.earliestNotAfter)) {
-		f.earliestNotAfter = t
+func (f *tlsFindings) observeNotAfter(certs ...*x509.Certificate) {
+	for _, c := range certs {
+		if c.NotAfter.After(f.now) && (f.earliestNotAfter.IsZero() || c.NotAfter.Before(f.earliestNotAfter)) {
+			f.earliestNotAfter = c.NotAfter
+		}
 	}
 }
 
-// computeTLSWarnings reads the TLS Secrets and CA bundles the plan mounts, on each member cluster,
-// and reports the problems that will certainly break Search. Everything else is only logged.
+// computeTLSWarnings warns about the problems in the plan's TLS Secrets and CA bundles that will
+// certainly break Search, on each member cluster. Everything else is only logged.
 func (r *MongoDBSearchReconcileHelper) computeTLSWarnings(ctx context.Context, log *zap.SugaredLogger, plan reconcilePlan, now time.Time) tlsCheckResult {
 	certs, cas := r.tlsRequirements(plan)
-	f := &tlsFindings{now: now, keyPairs: startKeyPairPass(r.mdbSearch.UID)}
+	f := &tlsFindings{now: now}
 
 	sourceRoots := map[int]*x509.CertPool{}
 	for _, req := range cas {
@@ -128,86 +96,83 @@ func (r *MongoDBSearchReconcileHelper) computeTLSWarnings(ctx context.Context, l
 	for _, req := range certs {
 		f.checkCert(ctx, log, req, sourceRoots[req.Cluster.Index])
 	}
-	r.checkTLSCrossConfig(f)
-	f.keyPairs.finish()
+	if r.mdbSearch.IsTLSConfigured() && r.mdbSearch.IsLBModeManaged() && r.db.TLSConfig() == nil {
+		f.warnings = append(f.warnings, c10ManagedLBWarning)
+	}
 
 	warnings := slices.Compact(slices.Sorted(slices.Values(f.warnings)))
 	if extra := len(warnings) - maxTLSWarnings; extra > 0 {
-		f.logOnly = append(f.logOnly, warnings[maxTLSWarnings:]...)
-		warnings = append(warnings[:maxTLSWarnings], fmt.Sprintf("TLS: %d more TLS problems; see the operator log.", extra))
+		for _, w := range warnings[maxTLSWarnings:] {
+			log.Infow(tlsFindingLogMessage, "finding", string(w))
+		}
+		warnings = append(warnings[:maxTLSWarnings], status.Warning(fmt.Sprintf("TLS: %d more TLS problems; see the operator log.", extra)))
 	}
 	for _, text := range slices.Compact(slices.Sorted(slices.Values(f.logOnly))) {
-		log.Infow(tlsFindingLogMessage, "finding", text)
+		log.Debugw(tlsFindingLogMessage, "finding", text)
 	}
 
-	res := tlsCheckResult{EarliestNotAfter: f.earliestNotAfter}
-	for _, w := range warnings {
-		res.Warnings = append(res.Warnings, status.Warning(w))
-	}
-	return res
+	return tlsCheckResult{Warnings: warnings, EarliestNotAfter: f.earliestNotAfter}
 }
 
-// checkCA checks one CA bundle and returns its pool, or nil when it is missing or has a
-// warning-level problem, so chains are not checked against it.
+// checkCA returns the usable CAs, or nil when the bundle is missing, has a warning or has no usable
+// CA, so that no chain is checked against it. The reconcile reports a missing OIDC CA.
 func (f *tlsFindings) checkCA(ctx context.Context, log *zap.SugaredLogger, req caRequirement) *x509.CertPool {
 	prefix := fmt.Sprintf("TLS: %s in %s %s (%s): ", req.Role, req.Ref.Kind, req.Ref.Name, req.Cluster.label())
-	data, found, err := readCABundle(ctx, req)
+	var data []byte
+	var found bool
+	var err error
+	if req.Ref.Kind == watch.Secret {
+		var s corev1.Secret
+		s, err = req.Cluster.Client.GetSecret(ctx, req.Ref.Name)
+		data, found = s.Data[req.Ref.Key]
+	} else {
+		var cm corev1.ConfigMap
+		cm, err = req.Cluster.Client.GetConfigMap(ctx, req.Ref.Name)
+		var text string
+		text, found = cm.Data[req.Ref.Key]
+		data = []byte(text)
+	}
 	switch {
-	case apierrors.IsNotFound(err):
-		if req.ReportMissing {
-			f.missing(prefix, "was not found", fixCABundle)
-		}
-		return nil
-	case err != nil:
+	case err != nil && !apierrors.IsNotFound(err):
 		log.Debugw("Skipping TLS check of CA bundle", "ref", req.Ref.Name, "error", err)
 		return nil
 	case !found:
-		if req.ReportMissing {
-			f.missing(prefix, fmt.Sprintf("has no key %q", req.Ref.Key), fixCABundle)
+		if req.Role == caRoleSource {
+			detail := fmt.Sprintf("has no key %q", req.Ref.Key)
+			if err != nil {
+				detail = "was not found"
+			}
+			f.warnings = append(f.warnings, status.Warning(prefix+detail+". "+fixCABundle+"."))
 		}
 		return nil
 	}
 
-	bundle, problems := tls.CheckCABundle(data, f.now)
-	for _, c := range bundle.Usable {
-		f.observeNotAfter(c.NotAfter)
-	}
-	if f.add(prefix, problems, true) {
+	usable, problems := tls.CheckCABundle(data, f.now)
+	f.observeNotAfter(usable...)
+	if f.add(prefix, problems) || len(usable) == 0 {
 		return nil
 	}
-	return bundle.Pool
+	pool := x509.NewCertPool()
+	for _, c := range usable {
+		pool.AddCert(c)
+	}
+	return pool
 }
 
-func readCABundle(ctx context.Context, req caRequirement) ([]byte, bool, error) {
-	if req.Ref.Kind == watch.Secret {
-		s, err := req.Cluster.Client.GetSecret(ctx, req.Ref.Name)
-		if err != nil {
-			return nil, false, err
-		}
-		data, ok := s.Data[req.Ref.Key]
-		return data, ok, nil
-	}
-	cm, err := req.Cluster.Client.GetConfigMap(ctx, req.Ref.Name)
-	if err != nil {
-		return nil, false, err
-	}
-	data, ok := cm.Data[req.Ref.Key]
-	return []byte(data), ok, nil
-}
-
-// checkCert checks one cert Secret on its cluster. roots is that cluster's usable source CA
-// pool; nil skips the chain check.
 func (f *tlsFindings) checkCert(ctx context.Context, log *zap.SugaredLogger, req certRequirement, roots *x509.CertPool) {
 	location := req.Cluster.label()
 	if req.ShardName != "" {
 		location += ", shard " + req.ShardName
 	}
 	prefix := fmt.Sprintf("TLS: %s certificate in Secret %s (%s): ", req.Role, req.Secret, location)
+	// Envoy mounts tls.crt and tls.key directly, and nothing else reports its missing Secret. The
+	// reconcile reports missing mongot Secrets, which may hold a combined tls.pem instead.
+	envoy := req.Role == roleEnvoyServer || req.Role == roleEnvoyClient
 
 	s, err := req.Cluster.Client.GetSecret(ctx, req.Secret)
 	if apierrors.IsNotFound(err) {
-		if req.ReportMissing {
-			f.missing(prefix, "was not found", fixSecretKeys)
+		if envoy {
+			f.warnings = append(f.warnings, status.Warning(prefix+"was not found. "+fixSecretKeys+"."))
 		}
 		return
 	}
@@ -219,132 +184,43 @@ func (f *tlsFindings) checkCert(ctx context.Context, log *zap.SugaredLogger, req
 	certPEM, hasCrt := s.Data[corev1.TLSCertKey]
 	keyPEM, hasKey := s.Data[corev1.TLSPrivateKeyKey]
 	if !hasCrt || !hasKey {
-		pem, ok := s.Data[tls.TLSSecretPemName]
-		if !ok {
-			if req.ReportMissing {
-				f.missing(prefix, fmt.Sprintf("has neither %q/%q nor %q", corev1.TLSCertKey, corev1.TLSPrivateKeyKey, tls.TLSSecretPemName), fixSecretKeys)
+		pem, hasPEM := s.Data["tls.pem"]
+		if envoy || !hasPEM {
+			if envoy {
+				f.warnings = append(f.warnings, status.Warning(fmt.Sprintf("%sis missing %q or %q. %s.", prefix, corev1.TLSCertKey, corev1.TLSPrivateKeyKey, fixSecretKeys)))
 			}
 			return
 		}
 		certPEM, keyPEM = pem, pem
 	}
 
-	opts := tls.KeyPairOptions{AllowEncryptedKey: req.AllowEncryptedKey}
-	passwordVersion := ""
+	opts := tls.KeyPairOptions{AllowEncryptedKey: !envoy}
 	if req.PasswordSecret.Name != "" {
 		// A missing password Secret or key is already reported by the reconcile.
 		pw, err := req.Cluster.Client.GetSecret(ctx, req.PasswordSecret)
-		if err != nil {
-			return
-		}
 		password, ok := pw.Data[KeyFilePasswordSecretKey]
-		if !ok {
+		if err != nil || !ok {
 			return
 		}
-		opts.Password, opts.HasPassword, passwordVersion = password, true, pw.ResourceVersion
+		opts.Password, opts.HasPassword = password, true
 	}
 
-	kp, problems := f.keyPairs.check(req.Cluster.Index, s, passwordVersion, certPEM, keyPEM, opts)
-	f.add(prefix, problems, true)
+	kp, problems := tls.CheckKeyPair(certPEM, keyPEM, opts)
+	f.add(prefix, problems)
 	if kp == nil {
 		return
 	}
-	f.observeNotAfter(kp.Leaf.NotAfter)
-	f.add(prefix, tls.CheckValidity(kp.Leaf, f.now), true)
-	if roots != nil {
-		// Go drops a certificate it cannot parse, but the verifier may still chain through it.
-		chainCertain := req.ChainCertain && !slices.ContainsFunc(problems, func(p tls.Problem) bool { return p.Code == tls.ProblemCertUnparseable })
-		f.add(prefix, tls.CheckChain(kp, roots, f.now), chainCertain)
+	f.observeNotAfter(kp.Leaf)
+	f.observeNotAfter(kp.Intermediates...)
+	f.add(prefix, tls.CheckValidity(kp.Leaf, f.now))
+	// Go drops a certificate it cannot parse, but the verifier may still chain through it.
+	if req.VerifyChain && roots != nil && !slices.ContainsFunc(problems, func(p tls.Problem) bool { return p.Code == tls.ProblemCertUnparseable }) {
+		f.add(prefix, tls.CheckChain(kp, roots, f.now))
 	}
-	f.add(prefix, tls.CheckExtKeyUsage(kp.Leaf, req.Usage), req.UsageCertain)
+	if req.Usage != x509.ExtKeyUsageAny {
+		f.add(prefix, tls.CheckExtKeyUsage(kp.Leaf, req.Usage))
+	}
 	for _, name := range req.Names {
-		f.add(prefix, tls.CheckHostname(kp.Leaf, name.Host), name.Certain)
+		f.add(prefix, tls.CheckHostname(kp.Leaf, name))
 	}
-}
-
-// checkTLSCrossConfig reports search and source TLS settings that contradict each other.
-func (r *MongoDBSearchReconcileHelper) checkTLSCrossConfig(f *tlsFindings) {
-	search := r.mdbSearch
-	sourceTLS := r.db.TLSConfig() != nil
-	if search.IsTLSConfigured() && !sourceTLS {
-		if search.IsLBModeManaged() {
-			f.warnings = append(f.warnings, c10ManagedLBWarning)
-		} else {
-			f.logOnly = append(f.logOnly, "TLS: spec.security.tls is enabled but the source MongoDB does not use TLS.")
-		}
-	}
-	if search.HasScramClientCert() && !sourceTLS {
-		f.logOnly = append(f.logOnly, "TLS: spec.source.tls.clientCertificateSecretRef is set but the source MongoDB does not use TLS, so the client certificate is not used.")
-	}
-	if search.IsExternalMongoDBSource() && sourceTLS && !search.HasScramClientCert() && !search.IsX509Auth() {
-		f.logOnly = append(f.logOnly, "TLS: the external source uses TLS but mongot has no client certificate configured.")
-	}
-}
-
-type keyPairCacheKey struct {
-	clusterIndex      int
-	secret            types.NamespacedName
-	allowEncryptedKey bool
-}
-
-type keyPairCacheEntry struct {
-	uid             types.UID
-	resourceVersion string
-	passwordVersion string
-	keyPair         *tls.KeyPair
-	problems        []tls.Problem
-}
-
-// keyPairCache keeps CheckKeyPair results across reconciles, per MongoDBSearch UID. Each pass
-// replaces the resource's entries with the ones it used, so Secrets it no longer references are
-// dropped. The lock is held only to swap a resource's entries: decrypting a key can be slow and
-// must not block reconciles of other resources.
-var keyPairCache = struct {
-	sync.Mutex
-	byOwner map[types.UID]map[keyPairCacheKey]keyPairCacheEntry
-}{byOwner: map[types.UID]map[keyPairCacheKey]keyPairCacheEntry{}}
-
-// keyPairPass is one computeTLSWarnings call's view of keyPairCache: the entries the resource's
-// previous pass stored, and the ones this pass used. A stored map is never modified.
-type keyPairPass struct {
-	owner    types.UID
-	previous map[keyPairCacheKey]keyPairCacheEntry
-	used     map[keyPairCacheKey]keyPairCacheEntry
-}
-
-func startKeyPairPass(owner types.UID) *keyPairPass {
-	keyPairCache.Lock()
-	defer keyPairCache.Unlock()
-	return &keyPairPass{owner: owner, previous: keyPairCache.byOwner[owner], used: map[keyPairCacheKey]keyPairCacheEntry{}}
-}
-
-// finish stores the entries this pass used as the resource's entries.
-func (p *keyPairPass) finish() {
-	keyPairCache.Lock()
-	defer keyPairCache.Unlock()
-	if len(p.used) == 0 {
-		delete(keyPairCache.byOwner, p.owner)
-		return
-	}
-	keyPairCache.byOwner[p.owner] = p.used
-}
-
-// check returns the CheckKeyPair result, reusing a cached one while the Secret and its password
-// Secret are unchanged.
-func (p *keyPairPass) check(clusterIndex int, s corev1.Secret, passwordVersion string, certPEM, keyPEM []byte, opts tls.KeyPairOptions) (*tls.KeyPair, []tls.Problem) {
-	// An object without a UID was never persisted, so its ResourceVersion does not identify its content.
-	if s.UID == "" {
-		return tls.CheckKeyPair(certPEM, keyPEM, opts)
-	}
-	key := keyPairCacheKey{clusterIndex: clusterIndex, secret: types.NamespacedName{Namespace: s.Namespace, Name: s.Name}, allowEncryptedKey: opts.AllowEncryptedKey}
-	e, ok := p.used[key]
-	if !ok {
-		e, ok = p.previous[key]
-	}
-	if !ok || e.uid != s.UID || e.resourceVersion != s.ResourceVersion || e.passwordVersion != passwordVersion {
-		kp, problems := tls.CheckKeyPair(certPEM, keyPEM, opts)
-		e = keyPairCacheEntry{uid: s.UID, resourceVersion: s.ResourceVersion, passwordVersion: passwordVersion, keyPair: kp, problems: problems}
-	}
-	p.used[key] = e
-	return e.keyPair, e.problems
 }

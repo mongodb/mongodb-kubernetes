@@ -19,7 +19,7 @@ const (
 
 	tlsSecretCertName = "tls.crt"
 	tlsSecretKeyName  = "tls.key"
-	TLSSecretPemName  = "tls.pem"
+	tlsSecretPemName  = "tls.pem"
 )
 
 type TLSConfigurableResource interface {
@@ -67,7 +67,7 @@ func getCertAndKey(ctx context.Context, getter secret.Getter, secretName types.N
 
 // getPem will fetch the pem from the user-provided secret
 func getPem(ctx context.Context, getter secret.Getter, secretName types.NamespacedName) string {
-	pem, err := secret.ReadKey(ctx, getter, TLSSecretPemName, secretName)
+	pem, err := secret.ReadKey(ctx, getter, tlsSecretPemName, secretName)
 	if err != nil {
 		return ""
 	}
@@ -88,7 +88,7 @@ func getPemOrConcatenatedCrtAndKey(ctx context.Context, getter secret.Getter, se
 	certKey := getCertAndKey(ctx, getter, secretName)
 	pem := getPem(ctx, getter, secretName)
 	if certKey == "" && pem == "" {
-		return "", fmt.Errorf(`neither "%s" nor the pair "%s"/"%s" were present in the TLS secret`, TLSSecretPemName, tlsSecretCertName, tlsSecretKeyName)
+		return "", fmt.Errorf(`neither "%s" nor the pair "%s"/"%s" were present in the TLS secret`, tlsSecretPemName, tlsSecretCertName, tlsSecretKeyName)
 	}
 	if certKey == "" {
 		return pem, nil
@@ -97,7 +97,7 @@ func getPemOrConcatenatedCrtAndKey(ctx context.Context, getter secret.Getter, se
 		return certKey, nil
 	}
 	if certKey != pem {
-		return "", fmt.Errorf(`if all of "%s", "%s" and "%s" are present in the secret, the entry for "%s" must be equal to the concatenation of "%s" with "%s"`, tlsSecretCertName, tlsSecretKeyName, TLSSecretPemName, TLSSecretPemName, tlsSecretCertName, tlsSecretKeyName)
+		return "", fmt.Errorf(`if all of "%s", "%s" and "%s" are present in the secret, the entry for "%s" must be equal to the concatenation of "%s" with "%s"`, tlsSecretCertName, tlsSecretKeyName, tlsSecretPemName, tlsSecretPemName, tlsSecretCertName, tlsSecretKeyName)
 	}
 	return certKey, nil
 }

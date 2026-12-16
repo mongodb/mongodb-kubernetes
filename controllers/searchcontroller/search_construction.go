@@ -121,23 +121,13 @@ type SourceCARef struct {
 	Key  string
 }
 
-// defaultClusterDomain is the cluster domain of sources that do not declare one.
 const defaultClusterDomain = "cluster.local"
 
 type TLSSourceConfig struct {
 	CAFileName       string
 	CAVolume         corev1.Volume
+	CARef            SourceCARef
 	ResourcesToWatch map[watch.Type][]types.NamespacedName
-}
-
-// CARef returns the CA bundle's location: the one object in ResourcesToWatch, read at CAFileName.
-func (c *TLSSourceConfig) CARef() SourceCARef {
-	for kind, names := range c.ResourcesToWatch {
-		if len(names) > 0 {
-			return SourceCARef{Kind: kind, Name: names[0], Key: c.CAFileName}
-		}
-	}
-	return SourceCARef{Key: c.CAFileName}
 }
 
 // CreateSearchStatefulSetFunc returns a statefulset.Modification that configures a mongot StatefulSet.

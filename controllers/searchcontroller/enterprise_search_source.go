@@ -44,6 +44,7 @@ func (r EnterpriseResourceSearchSource) TLSConfig() *TLSSourceConfig {
 	return &TLSSourceConfig{
 		CAFileName: "ca-pem",
 		CAVolume:   statefulset.CreateVolumeFromConfigMap("ca", r.Spec.Security.TLSConfig.CA),
+		CARef:      SourceCARef{Kind: watch.ConfigMap, Name: types.NamespacedName{Namespace: r.Namespace, Name: r.Spec.Security.TLSConfig.CA}, Key: "ca-pem"},
 		ResourcesToWatch: map[watch.Type][]types.NamespacedName{
 			watch.ConfigMap: {
 				{Namespace: r.Namespace, Name: r.Spec.Security.TLSConfig.CA},
