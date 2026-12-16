@@ -38,6 +38,7 @@ const (
 	voyageRouterInboundTLSPath    = "/etc/voyage-router/inbound-tls"
 	voyageRouterUpstreamTLSPath   = "/etc/voyage-router/upstream-ca"
 	voyageRouterInternalHeader    = "x-mongodb-voyage-router-cluster"
+	voyageRouterModelHeader       = "x-voyage-model"
 	voyageRouterMetadataNamespace = "envoy.filters.http.json_to_metadata"
 	voyageRouterListenerPort      = 8080
 	voyageRouterUpstreamCAFile    = "ca.crt"
@@ -64,6 +65,7 @@ type voyageRouterLuaTemplateData struct {
 	Models            []voyageRouterLuaTemplateModel
 	Paths             []string
 	InternalHeader    string
+	ModelHeader       string
 	MetadataNamespace string
 }
 
@@ -415,6 +417,7 @@ func buildVoyageRouterLua(models []voyageRouterModel) (string, error) {
 		Models:            templateModels,
 		Paths:             voyageRouterAPIPaths,
 		InternalHeader:    voyageRouterInternalHeader,
+		ModelHeader:       voyageRouterModelHeader,
 		MetadataNamespace: voyageRouterMetadataNamespace,
 	}); err != nil {
 		return "", err
