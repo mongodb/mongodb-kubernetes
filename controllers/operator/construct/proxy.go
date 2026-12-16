@@ -25,14 +25,18 @@ var ProxyEnvNames = []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"}
 // variables from the running environment and returns a slice of corev1 EnvVar
 // containing upper and lower case versions of those variables.
 func ReadDatabaseProxyVarsFromEnv() []corev1.EnvVar {
-	propagateProxyVar, _ := os.LookupEnv(PropagateProxyEnv) // nolint:forbidigo
+	return readDatabaseProxyVarsFromEnv(os.LookupEnv) // nolint:forbidigo
+}
+
+func readDatabaseProxyVarsFromEnv(lookupEnv func(string) (string, bool)) []corev1.EnvVar {
+	propagateProxyVar, _ := lookupEnv(PropagateProxyEnv)
 	propagateProxy, _ := strconv.ParseBool(propagateProxyVar)
 	if !propagateProxy {
 		return nil
 	}
 	var envVars []corev1.EnvVar
 	for _, s := range ProxyEnvNames {
-		value, isSet := os.LookupEnv(s) // nolint:forbidigo
+		value, isSet := lookupEnv(s)
 		if isSet {
 			envVars = append(envVars, corev1.EnvVar{
 				Name:  s,
