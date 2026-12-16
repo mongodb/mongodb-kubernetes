@@ -35,6 +35,7 @@ from tests.common.search.connectivity import (
     paging_baseline_and_fault,
     wait_for_all_pods_replaced,
     wait_for_mongot_statefulset_drained,
+    wait_for_oneshot_search_serving,
     wait_for_pods_by_label_replaced,
 )
 from tests.common.search.rs_search_helper import rs_search_tester, rs_search_tester_for_member
@@ -335,7 +336,7 @@ class TestSearchConnectivityTool:
         )
 
         _wait_for_search_serving(primary_tool)
-        _wait_for_search_serving(secondary_tool, read_only=True)
+        wait_for_oneshot_search_serving(secondary_tool)
 
         primary_cursor = primary_tool.paging_cursor_open(batch_size=10)
         secondary_cursor = secondary_tool.paging_cursor_open(batch_size=10)
@@ -519,33 +520,7 @@ class TestSearchConnectivityBackgroundTester:
 # Module-level helpers
 
 
-def _wait_for_search_serving(
-    tool: SearchConnectivityTool,
-    *,
-    timeout: float = 300.0,
-    read_only: bool = False,
-) -> None:
-    """Block until mongot has indexed + served a freshly-inserted sentinel.
-
-    A sentinel hit proves mongot picked up THIS doc and answered the query.
-    ``read_only=True`` polls a $search instead — required for direct-secondary
-    clients that can't accept writes.
-    """
-    if read_only:
-
-        def search_returns():
-            try:
-                result = tool.oneshot_search(limit=1)
-                if result.success:
-                    return True, f"oneshot ok (returned={result.returned_count})"
-                return False, "oneshot returned success=False"
-            except Exception as exc:
-                return False, f"{type(exc).__name__}: {exc}"
-
-        run_periodically(
-            search_returns, timeout=timeout, sleep_time=1.0, msg="secondary mongod→envoy→mongot path to serve $search"
-        )
-        return
+def _wait_for_search_serving(tool: SearchConnectivityTool, timeout: float = 300.0) -> None:
     tool.wait_for_sentinel_indexed(timeout=timeout)
 
 
