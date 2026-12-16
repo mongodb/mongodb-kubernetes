@@ -450,7 +450,11 @@ func buildShardRoutes(search *searchv1.MongoDBSearch, shardNames []string, clust
 	// Cluster-level route: mongos in this cluster uses this single SNI chain to reach
 	// all local shard mongot pools. SNI is the cluster-level proxy Service FQDN unless
 	// the user supplied a managed-LB routerHostname (used verbatim; required for external sharded).
-	clusterLevelSNI := searchcontroller.EnvoyClusterLevelRouteSNI(search, clusterIndex, clusterName)
+	clusterLevelSvcName := search.ProxyServiceNamespacedNameForCluster(clusterIndex).Name
+	clusterLevelSNI := fmt.Sprintf("%s.%s.svc.cluster.local", clusterLevelSvcName, namespace)
+	if endpoint := search.GetRouterHostnameForCluster(clusterName); endpoint != "" {
+		clusterLevelSNI = endpoint
+	}
 
 	routes = append(routes, envoyRoute{
 		Name:          "cluster-level",

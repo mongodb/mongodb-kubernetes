@@ -2770,6 +2770,26 @@ func proxyServiceHostAndPortForShard(search *searchv1.MongoDBSearch, clusterInde
 	return fmt.Sprintf("%s.%s.svc.%s:%d", proxyName.Name, proxyName.Namespace, clusterDomain, port)
 }
 
+// EnvoyReplicaSetRouteSNI returns the SNI hostname the Envoy replica-set route matches.
+func EnvoyReplicaSetRouteSNI(search *searchv1.MongoDBSearch, clusterIndex int, clusterName string) string {
+	if endpoint := search.GetManagedLBEndpointForCluster(clusterName); endpoint != "" {
+		return endpoint
+	}
+	return envoyProxyServiceFQDN(search.ProxyServiceNamespacedNameForCluster(clusterIndex))
+}
+
+// EnvoyShardRouteSNI returns the SNI hostname the Envoy per-shard route matches.
+func EnvoyShardRouteSNI(search *searchv1.MongoDBSearch, clusterIndex int, clusterName, shardName string) string {
+	if endpoint := search.GetManagedLBEndpointForClusterShard(clusterName, shardName); endpoint != "" {
+		return endpoint
+	}
+	return envoyProxyServiceFQDN(search.ProxyServiceNameForClusterShard(clusterIndex, shardName))
+}
+
+func envoyProxyServiceFQDN(svc types.NamespacedName) string {
+	return fmt.Sprintf("%s.%s.svc.cluster.local", svc.Name, svc.Namespace)
+}
+
 func (r *MongoDBSearchReconcileHelper) ValidateSingleMongoDBSearchForSearchSource(ctx context.Context) error {
 	if r.mdbSearch.Spec.Source != nil && r.mdbSearch.Spec.Source.ExternalMongoDBSource != nil {
 		return nil
