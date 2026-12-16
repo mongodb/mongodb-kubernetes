@@ -45,6 +45,17 @@ type restartMember struct {
 	UpdateRevision string
 }
 
+// restartStateGetter returns the agent state of the member pods the restart decision is based on. Headless
+// deployments, which have no Ops Manager, can read it from the pods instead.
+type restartStateGetter func(ctx context.Context, members []restartMember) (agents.MongoDBClusterStateInOM, error)
+
+// omRestartState reads the agent state from Ops Manager.
+func omRestartState(conn om.Connection) restartStateGetter {
+	return func(ctx context.Context, _ []restartMember) (agents.MongoDBClusterStateInOM, error) {
+		return agents.GetMongoDBClusterState(ctx, conn)
+	}
+}
+
 // restartTarget is one StatefulSet of the resource, with the client of the cluster it lives in.
 type restartTarget struct {
 	client             kubernetesClient.Client
@@ -129,7 +140,7 @@ func podIsReady(pod *corev1.Pod) bool {
 // for the replacement. Until every member runs the update revision the reconcile reports progress and requeues.
 func (r *ReplicaSetReconcilerHelper) coordinateRestarts(ctx context.Context, conn om.Connection, expectedGeneration int64) workflow.Status {
 	target := restartTarget{client: r.reconciler.client, key: r.resource.ObjectKey(), expectedGeneration: expectedGeneration}
-	rollout, status := coordinateRestarts(ctx, conn, r.resource.Name, []restartTarget{target}, r.log)
+	rollout, status := coordinateRestarts(ctx, omRestartState(conn), r.resource.Name, []restartTarget{target}, r.log)
 	r.rolloutStatus = rollout
 	return status
 }
@@ -137,7 +148,7 @@ func (r *ReplicaSetReconcilerHelper) coordinateRestarts(ctx context.Context, con
 // coordinateRestarts runs one restart pass over the StatefulSets of a resource, which may live in different clusters.
 // rollout is the non-blocking progress status (nil when no StatefulSet is rolling out); status is what the reconcile
 // must return now.
-func coordinateRestarts(ctx context.Context, conn om.Connection, resourceName string, targets []restartTarget, log *zap.SugaredLogger) (rollout workflow.Status, status workflow.Status) {
+func coordinateRestarts(ctx context.Context, getState restartStateGetter, resourceName string, targets []restartTarget, log *zap.SugaredLogger) (rollout workflow.Status, status workflow.Status) {
 	var members []restartMember
 	var memberClients []kubernetesClient.Client
 	var revisions []string
@@ -171,7 +182,7 @@ func coordinateRestarts(ctx context.Context, conn om.Connection, resourceName st
 		expectedPods += int(*sts.Spec.Replicas)
 	}
 
-	cluster, err := agents.GetMongoDBClusterState(ctx, conn)
+	cluster, err := getState(ctx, members)
 	if err != nil {
 		return nil, workflow.Failed(err)
 	}
