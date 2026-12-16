@@ -5,7 +5,7 @@ import os
 import time
 
 from kubernetes.client.rest import ApiException
-from kubetester.kubetester import KubernetesTester
+from kubetester.kubetester import KubernetesTester, run_periodically
 
 PROXY_SOCKET = "/var/run/mongodb-proxy/proxy.sock"
 PROXY_ADDRESS = f"unix://{PROXY_SOCKET}"
@@ -62,6 +62,33 @@ def query_proxy(pod: str, namespace: str, api_client=None) -> dict:
     payload, _, status = out.rpartition("\n")
     assert status == "200", f"{pod}: the proxy answered {status}: {payload}"
     return json.loads(payload)
+
+
+def wait_for_sharded_proxies(mdb, namespace: str, member_clients) -> None:
+    targets = []
+    for member in member_clients:
+        pods = [
+            mdb.shard_pod_name(shard_idx, member_idx, member.cluster_index)
+            for shard_idx in range(mdb["spec"]["shardCount"])
+            for member_idx in range(mdb.shard_members_in_cluster(member.cluster_name))
+        ]
+        pods += [
+            mdb.config_srv_pod_name(member_idx, member.cluster_index)
+            for member_idx in range(mdb.config_srv_members_in_cluster(member.cluster_name))
+        ]
+        targets.extend((pod, member.api_client) for pod in pods)
+    wait_for_proxies(namespace, targets)
+
+
+def wait_for_proxies(namespace: str, targets) -> None:
+    def serving():
+        for pod, api_client in targets:
+            status = query_proxy(pod, namespace, api_client=api_client)
+            if status.get("state") != "running" or status.get("role") != "main":
+                return False, f"{pod} {status}"
+        return True
+
+    run_periodically(serving, sleep_time=3, timeout=600, msg="every proxy to serve mongod")
 
 
 def mongod_identity(pod: str, namespace: str) -> str:

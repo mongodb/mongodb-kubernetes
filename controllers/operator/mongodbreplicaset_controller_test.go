@@ -395,8 +395,6 @@ func buildReplicaSetWithCustomProjectName(rsName string) (*mdbv1.MongoDB, *corev
 		mock.GetProjectConfigMap(configMapName, projectName, ""), projectName
 }
 
-// TestReplicaSetStaticToStaticGAMigration covers a resource that starts on legacy static and moves to
-// static-ga. The variant default never selects this pair, so the annotation is set explicitly.
 func TestReplicaSetStaticToStaticGAMigration(t *testing.T) {
 	ctx := context.Background()
 	imageURLs := images.ImageUrls{
@@ -417,6 +415,13 @@ func TestReplicaSetStaticToStaticGAMigration(t *testing.T) {
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, kubeClient.Get(ctx, kube.ObjectKey(rs.Namespace, rs.Name), sts))
 	assert.Nil(t, findVolumeByName(sts.Spec.Template.Spec.Volumes, "mongodb-proxy"))
+	var agentEnv []corev1.EnvVar
+	for _, container := range sts.Spec.Template.Spec.Containers {
+		if container.Name == util.AgentContainerName {
+			agentEnv = container.Env
+		}
+	}
+	assert.Contains(t, agentEnv, corev1.EnvVar{Name: construct.StaticContainersArchitectureEnv, Value: "true"})
 
 	rs.SetAnnotations(map[string]string{architectures.ArchitectureAnnotation: string(architectures.StaticGA)})
 	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
