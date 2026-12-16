@@ -71,6 +71,13 @@ class TestSampleData(SearchSampleDataAndIndexTests):
     def user_tester(self, namespace: str):
         return mc_rs_search_tester(MDBS_NAME, namespace, MDB.user_name, MDB.user_password)
 
+    def wait_for_search_serving(self, namespace: str) -> None:
+        # Each cluster has its own mongot, so index readiness on the source doesn't
+        # prove every cluster finished its initial sync.
+        _wait_for_all_clusters_serving(
+            namespace, get_member_cluster_clients(), timeout=300, context="after index ready"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Connectivity-tool tests.

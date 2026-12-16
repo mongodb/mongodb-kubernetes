@@ -427,6 +427,9 @@ class SearchSampleDataAndIndexTests:
     def tools_pod_api_client(self):
         return None
 
+    def wait_for_search_serving(self, namespace: str) -> None:
+        return None
+
     @fixture(scope="module")
     def search_tools_pod(self, namespace: str, custom_mdb_version: str) -> mongodb_tools_pod.ToolsPod:
         return get_tools_pod(namespace, custom_mdb_version, api_client=self.tools_pod_api_client())
@@ -472,6 +475,7 @@ class SearchSampleDataAndIndexTests:
         else:
             tester.create_search_index(db, coll)
         tester.wait_for_search_indexes_ready(db, coll, timeout=300)
+        self.wait_for_search_serving(namespace)
 
     def test_smoke_search_query_succeeds(self, namespace: str):
         tester = self.user_tester(namespace)
