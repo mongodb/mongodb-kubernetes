@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"golang.org/x/xerrors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -768,7 +769,7 @@ func TestCoordinateRestartsAcrossStatefulSets(t *testing.T) {
 				{client: clientB, key: kube.ObjectKey(mock.TestNamespace, stsB.Name), expectedGeneration: 0},
 			}
 
-			rollout, st := coordinateRestarts(ctx, restartTestOMConnection(tt.processes...), "temple", targets, zap.S())
+			rollout, st := coordinateRestarts(ctx, omRestartState(restartTestOMConnection(tt.processes...)), "temple", targets, zap.S())
 
 			assert.Equal(t, tt.expectedPhase, st.Phase())
 			if tt.expectedMessage != "" {
@@ -815,11 +816,30 @@ func TestCoordinateRestartsReplacesLowestOrdinalFirst(t *testing.T) {
 	}
 	targets := []restartTarget{{client: c, key: kube.ObjectKey(mock.TestNamespace, sts.Name)}}
 
-	_, st := coordinateRestarts(ctx, restartTestOMConnection(processes...), "temple", targets, zap.S())
+	_, st := coordinateRestarts(ctx, omRestartState(restartTestOMConnection(processes...)), "temple", targets, zap.S())
 
 	assert.Equal(t, status.PhaseRunning, st.Phase())
 	restartTestAssertPodPresence(ctx, t, c, "temple-2", "temple-2")
 	restartTestAssertPodPresence(ctx, t, c, "temple-10", "temple-2")
+}
+
+// TestCoordinateRestartsStateError checks that no pod is deleted when the agent state cannot be read.
+func TestCoordinateRestartsStateError(t *testing.T) {
+	ctx := context.Background()
+	sts := restartTestClusterStatefulSet("temple", 1)
+	pod := restartTestMemberPod(&sts, 0, restartTestOldRevision, true)
+	c, _ := mock.NewDefaultFakeClient(&sts, &pod)
+	targets := []restartTarget{{client: c, key: kube.ObjectKey(mock.TestNamespace, sts.Name)}}
+	failingState := func(context.Context, []restartMember) (agents.MongoDBClusterStateInOM, error) {
+		return agents.MongoDBClusterStateInOM{}, xerrors.New("state unavailable")
+	}
+
+	rollout, st := coordinateRestarts(ctx, failingState, "temple", targets, zap.S())
+
+	assert.Nil(t, rollout)
+	assert.Equal(t, status.PhaseFailed, st.Phase())
+	assert.Equal(t, "state unavailable", statusMessage(st))
+	restartTestAssertPodPresence(ctx, t, c, "temple-0", "")
 }
 
 // restartTestClusterObjects returns a StatefulSet with one member pod on the update revision and one on the old revision.
