@@ -151,8 +151,8 @@ func parsePrivateKey(data []byte, opts KeyPairOptions) (crypto.Signer, []Problem
 	if !opts.HasPassword {
 		return nil, []Problem{{ProblemEncryptedKeyNoPassword, "private key is encrypted but no key password is configured"}}
 	}
-	if !legacy && !kdfWithinLimits(block.Bytes) {
-		return nil, []Problem{unknownKeyEncryption("key derivation cost is above the operator's limits")}
+	if reason := pbes2Unreadable(block.Bytes); !legacy && reason != "" {
+		return nil, []Problem{unknownKeyEncryption(reason)}
 	}
 
 	key, problems := decryptKey(block, legacy, opts.Password)
@@ -215,39 +215,41 @@ const (
 )
 
 var (
+	oidPBES2  = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 13}
 	oidPBKDF2 = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 12}
 	oidScrypt = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11591, 4, 11}
+	// cbcCiphers are the PBES2 ciphers youmark/pkcs8 decrypts correctly. It decrypts AES-GCM as CBC.
+	cbcCiphers = []asn1.ObjectIdentifier{{2, 16, 840, 1, 101, 3, 4, 1, 2}, {2, 16, 840, 1, 101, 3, 4, 1, 22}, {2, 16, 840, 1, 101, 3, 4, 1, 42}, {1, 2, 840, 113549, 3, 7}}
 )
 
-// kdfWithinLimits reads only the PBES2 key-derivation parameters; youmark/pkcs8 rejects the rest.
-func kdfWithinLimits(der []byte) bool {
+// pbes2Unreadable returns why youmark/pkcs8 cannot be trusted to decrypt a PBES2 key, or "". It reads
+// only the cipher and the key-derivation parameters; youmark/pkcs8 rejects the rest.
+func pbes2Unreadable(der []byte) string {
 	var info struct {
 		Algorithm struct {
 			OID    asn1.ObjectIdentifier
-			Params struct{ KDF pkix.AlgorithmIdentifier }
+			Params struct{ KDF, Cipher pkix.AlgorithmIdentifier }
 		}
 	}
-	if _, err := asn1.Unmarshal(der, &info); err != nil {
-		return true
+	if _, err := asn1.Unmarshal(der, &info); err != nil || !info.Algorithm.OID.Equal(oidPBES2) {
+		return ""
 	}
+	if cipher := info.Algorithm.Params.Cipher.Algorithm; !slices.ContainsFunc(cbcCiphers, cipher.Equal) {
+		return "unsupported cipher " + cipher.String()
+	}
+	// PBKDF2 parameters are salt, iterations and optional fields; scrypt's are salt, N, r, p.
 	kdf := info.Algorithm.Params.KDF
-	switch {
-	case kdf.Algorithm.Equal(oidPBKDF2):
-		var p struct {
-			Salt       []byte
-			Iterations int
-		}
-		_, err := asn1.Unmarshal(kdf.Parameters.FullBytes, &p)
-		return err != nil || (p.Iterations >= 1 && p.Iterations <= maxPBKDF2Iterations)
-	case kdf.Algorithm.Equal(oidScrypt):
-		var p struct {
-			Salt    []byte
-			N, R, P int
-		}
-		_, err := asn1.Unmarshal(kdf.Parameters.FullBytes, &p)
-		return err != nil || scryptWithinLimits(p.N, p.R, p.P)
+	var p struct {
+		Salt    []byte
+		N, R, P int `asn1:"optional"`
 	}
-	return true
+	_, err := asn1.Unmarshal(kdf.Parameters.FullBytes, &p)
+	switch {
+	case kdf.Algorithm.Equal(oidPBKDF2) && (err != nil || p.N < 1 || p.N > maxPBKDF2Iterations),
+		kdf.Algorithm.Equal(oidScrypt) && (err != nil || !scryptWithinLimits(p.N, p.R, p.P)):
+		return "key derivation cost is above the operator's limits"
+	}
+	return ""
 }
 
 // scryptWithinLimits bounds N*r*p and scrypt's buffers (V: 128*N*r, B: 128*r*p, XY: 256*r bytes).

@@ -55,6 +55,8 @@ func TestCheckKeyPair(t *testing.T) {
 	rsa := ca.IssueRSA(t)
 	legacy := certtest.EncryptKeyLegacy(t, rsa.KeyPEM, "secret")
 	pk8 := encryptPKCS8(t, ec.KeyPEM, nil)
+	gcmBlock, _ := pem.Decode(pk8)
+	gcmBlock.Bytes = bytes.Replace(gcmBlock.Bytes, []byte{0x65, 0x03, 0x04, 0x01, 0x2a}, []byte{0x65, 0x03, 0x04, 0x01, 0x2e}, 1) // AES-256-CBC to AES-256-GCM
 	//nolint:staticcheck // SA1019: legacy OpenSSL PEM encryption is still used by customers and CI
 	notAKey, err := x509.EncryptPEMBlock(rand.Reader, "RSA PRIVATE KEY", []byte("not a private key"), []byte("secret"), x509.PEMCipherAES256)
 	require.NoError(t, err)
@@ -98,6 +100,7 @@ func TestCheckKeyPair(t *testing.T) {
 		{name: "pkcs8 wrong password with trailing newline", cert: ec.CertPEM, key: pk8, opts: encrypted("nope\n"), codes: []ProblemCode{ProblemWrongPassword}},
 		{name: "pkcs8 empty password", cert: ec.CertPEM, key: pk8, opts: encrypted(""), codes: []ProblemCode{ProblemUnknownKeyEncryption}},
 		{name: "pkcs8 password that is only a newline", cert: ec.CertPEM, key: pk8, opts: encrypted("\n"), codes: []ProblemCode{ProblemUnknownKeyEncryption}},
+		{name: "pkcs8 AES-GCM, which youmark/pkcs8 decrypts as CBC", cert: ec.CertPEM, key: pem.EncodeToMemory(gcmBlock), opts: encrypted("secret"), codes: []ProblemCode{ProblemUnknownKeyEncryption}},
 		{
 			name: "pkcs8 scrypt OpenSSL defaults", cert: ec.CertPEM, opts: encrypted("secret"),
 			key: encryptPKCS8(t, ec.KeyPEM, &pkcs8.Opts{Cipher: pkcs8.AES256CBC, KDFOpts: pkcs8.ScryptOpts{SaltSize: 16, CostParameter: 16384, BlockSize: 8, ParallelizationParameter: 1}}),
