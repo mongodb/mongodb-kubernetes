@@ -14,7 +14,7 @@ jobs:
   bump:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     name: Bump Search third-party images if newer tags exist
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       pull-requests: write
@@ -33,7 +33,7 @@ jobs:
       - name: Setup host
         uses: ./.github/actions/setup-ubuntu-host
         with:
-          python-version: '${{ vars.PYTHON_VERSION }}'
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install helm
         uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0

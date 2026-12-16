@@ -34,7 +34,7 @@ on:
 jobs:
   create_tag_and_draft_release:
     name: Create Draft Release & Push Tag
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -43,10 +43,16 @@ jobs:
         with:
           fetch-depth: '0'
 
+      - name: Switch to root context
+        id: switch_context
+        uses: ./.github/actions/switch-context
+        with:
+          context-name: 'root-context'
+
       - name: Setup host
         uses: ./.github/actions/setup-ubuntu-host
         with:
-          python-version: '${{ vars.PYTHON_VERSION }}'
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Validate commit SHA and version
         env:
@@ -105,7 +111,7 @@ jobs:
 
   wait_for_evergreen:
     name: Wait for Evergreen
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: create_tag_and_draft_release
     environment: ${{ inputs.dry_run && 'dry-run' || 'production' }} # manual gate in production
     permissions:
@@ -130,7 +136,7 @@ jobs:
   publish_release:
     name: Publish Release
     environment: ${{ inputs.dry_run && 'dry-run' || 'production' }} # Manual gate in production
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: wait_for_evergreen
     permissions:
       contents: write
