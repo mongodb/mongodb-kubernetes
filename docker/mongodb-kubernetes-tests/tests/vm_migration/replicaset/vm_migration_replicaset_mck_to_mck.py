@@ -168,11 +168,10 @@ def scram_opts() -> list[dict]:
 @fixture(scope="module")
 def target_operator(target_namespace: str) -> Operator:
     # Distinct operator.name (and Helm release name) so the target operator's
-    # cluster-scoped resources -- notably the "{operator.name}-cluster-telemetry"
-    # ClusterRole, whose name carries no namespace -- do not collide with the still-present
-    # source operator's Helm-owned cluster resources. The runtime webhook config
-    # (mdbpolicy.mongodb.com) is a shared singleton with failurePolicy=Ignore that the
-    # running operator takes over, so a distinct name here is safe.
+    # resources do not collide with the still-present source operator's Helm-owned
+    # resources. The runtime webhook config (mdbpolicy.mongodb.com) is a shared singleton
+    # with failurePolicy=Ignore that the running operator takes over, so a distinct name
+    # here is safe.
     helm_args = get_operator_installation_config(target_namespace).copy()
     helm_args["operator.watchNamespace"] = target_namespace
     helm_args["operator.name"] = TARGET_OPERATOR_NAME

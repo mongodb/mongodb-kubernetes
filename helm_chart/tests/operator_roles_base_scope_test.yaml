@@ -113,3 +113,76 @@ tests:
             resources: [statefulsets, deployments]
             verbs: [deletecollection]
         documentIndex: 0
+
+  - it: namespaced Role and RoleBinding names do not include the namespace
+    set:
+      operator.namespace: ns-a
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mongodb-kubernetes-operator
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mongodb-kubernetes-operator
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mongodb-kubernetes-operator
+        documentIndex: 1
+
+  # Cluster-scoped names must differ between releases in different namespaces.
+  - it: cluster-wide ClusterRole and binding names include the operator namespace (ns-a)
+    set:
+      operator.namespace: ns-a
+      operator.watchNamespace: "*"
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mongodb-kubernetes-operator-role-ns-a
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mongodb-kubernetes-operator-role-ns-a
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mongodb-kubernetes-operator-role-ns-a
+        documentIndex: 1
+
+  - it: cluster-wide ClusterRole and binding names include the operator namespace (ns-b)
+    set:
+      operator.namespace: ns-b
+      operator.watchNamespace: "*"
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mongodb-kubernetes-operator-role-ns-b
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mongodb-kubernetes-operator-role-ns-b
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mongodb-kubernetes-operator-role-ns-b
+        documentIndex: 1
+
+  - it: custom operator.name is combined with the operator namespace for the cluster-wide ClusterRole
+    set:
+      operator.name: my-operator
+      operator.namespace: ns-a
+      operator.watchNamespace: "*"
+    asserts:
+      - equal:
+          path: metadata.name
+          value: my-operator-role-ns-a
+        documentIndex: 0
+      - equal:
+          path: roleRef.name
+          value: my-operator-role-ns-a
+        documentIndex: 1
+      - equal:
+          path: subjects[0].name
+          value: my-operator
+        documentIndex: 1

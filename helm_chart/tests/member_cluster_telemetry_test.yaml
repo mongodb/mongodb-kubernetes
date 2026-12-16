@@ -44,16 +44,43 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: base installation names are unchanged
+  - it: base installation names contain the operator namespace
     set:
       operator.name: mongodb-kubernetes-operator
       operator.namespace: custom-ns
     asserts:
       - equal:
           path: metadata.name
-          value: mongodb-kubernetes-operator-cluster-telemetry
+          value: mongodb-kubernetes-operator-telemetry-custom-ns
         documentIndex: 0
       - equal:
+          path: metadata.name
+          value: mongodb-kubernetes-operator-telemetry-custom-ns
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mongodb-kubernetes-operator-telemetry-custom-ns
+        documentIndex: 1
+
+  - it: base installation names differ between operator namespaces
+    set:
+      operator.namespace: other-ns
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mongodb-kubernetes-operator-telemetry-other-ns
+        documentIndex: 0
+      - equal:
+          path: roleRef.name
+          value: mongodb-kubernetes-operator-telemetry-other-ns
+        documentIndex: 1
+
+  # roleRef is immutable: upgrading from a release that bound the old role needs a new binding name.
+  - it: base installation binding does not reuse the previous binding name
+    set:
+      operator.namespace: custom-ns
+    asserts:
+      - notEqual:
           path: metadata.name
           value: mongodb-kubernetes-operator-custom-ns-cluster-telemetry-binding
         documentIndex: 1

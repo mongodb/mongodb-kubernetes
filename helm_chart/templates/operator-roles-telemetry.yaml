@@ -7,8 +7,8 @@ Template used directly by Helm and by kubectl plugin when rendering RBAC for mem
 {{- $telemetry := default dict .Values.operator.telemetry }}
 {{- $operatorNamespace := include "mongodb-kubernetes-operator.namespace" . }}
 
-{{- $clusterRoleName := printf "%s-cluster-telemetry" .Values.operator.name }}
-{{- $bindingName := printf "%s-%s-cluster-telemetry-binding" .Values.operator.name $operatorNamespace }}
+{{- $clusterRoleName := printf "%s-telemetry-%s" .Values.operator.name $operatorNamespace }}
+{{- $bindingName := $clusterRoleName }}
 {{- $saName := .Values.operator.name }}
 {{- if $memberMode }}
     {{- /*

@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/engine"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -468,6 +470,57 @@ func TestRender_ClusterScopedNamesDoNotCollide(t *testing.T) {
 		}
 	}
 	assert.Positive(t, clusterScoped, "no cluster-scoped objects were rendered, the check would be vacuous")
+}
+
+// TestBaseInstallClusterScopedNamesDoNotCollide renders the base chart (non-member) for a namespace
+// that looks like a purpose suffix of another install's names and asserts that no ClusterRole or
+// ClusterRoleBinding name is rendered twice.
+func TestBaseInstallClusterScopedNamesDoNotCollide(t *testing.T) {
+	chrt, err := loadEmbeddedChart()
+	require.NoError(t, err)
+
+	installs := []struct {
+		namespace      string
+		watchNamespace string
+	}{
+		{namespace: "mongodb"},
+		{namespace: "mongodb-cluster-telemetry", watchNamespace: "*"},
+	}
+
+	seen := map[string]string{}
+	for _, install := range installs {
+		values := map[string]any{
+			"operator": map[string]any{
+				"namespace":      install.namespace,
+				"watchNamespace": install.watchNamespace,
+				"telemetry":      map[string]any{"installClusterRole": true},
+			},
+		}
+		renderValues, err := chartutil.ToRenderValues(chrt, values, chartutil.ReleaseOptions{Namespace: install.namespace}, chartutil.DefaultCapabilities)
+		require.NoError(t, err)
+		rendered, err := engine.Render(chrt, renderValues)
+		require.NoError(t, err)
+
+		for tmpl, content := range rendered {
+			// Webhook names are intentionally not covered: they keep their own naming scheme.
+			if strings.HasSuffix(tmpl, "operator-roles-webhook.yaml") {
+				continue
+			}
+			for _, r := range parseResources(t, content) {
+				if r.GetKind() != "ClusterRole" && r.GetKind() != "ClusterRoleBinding" {
+					continue
+				}
+				key := r.GetKind() + "/" + r.GetName()
+				if prev, dup := seen[key]; dup && prev != install.namespace {
+					assert.Failf(t, "duplicate object", "%s rendered for namespaces %q and %q", key, prev, install.namespace)
+				}
+				seen[key] = install.namespace
+			}
+		}
+	}
+	assert.NotEmpty(t, seen, "no cluster-scoped objects were rendered, the check would be vacuous")
+	assert.Contains(t, seen, "ClusterRole/mongodb-kubernetes-operator-role-mongodb-cluster-telemetry", "cluster-wide operator ClusterRole not rendered")
+	assert.Contains(t, seen, "ClusterRole/mongodb-kubernetes-operator-telemetry-mongodb", "telemetry ClusterRole not rendered")
 }
 
 // TestRender_ImagePullSecrets asserts that a non-empty imagePullSecrets argument is set on
