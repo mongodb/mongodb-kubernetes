@@ -9,7 +9,6 @@ source "${script_dir}/root-context"
 
 export ops_manager_version="cloud_qa"
 export MDB_DEFAULT_ARCHITECTURE=static
-export MDB_STATIC_GA_INTERNAL=true
 
 # This is required to be able to rebuild the om image and use that image which has been rebuilt
 export OPS_MANAGER_REGISTRY="${REGISTRY}"
@@ -20,4 +19,3 @@ export CUSTOM_MDB_PREV_VERSION=6.0.16
 export CUSTOM_MDB_VERSION=7.0.5
 
 source "${script_dir}/variables/mongodb_search_dev"
-source "${script_dir}/variables/static_ga_agent"
