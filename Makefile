@@ -299,6 +299,14 @@ mongodb-proxy-image:
 	docker buildx build --load --platform linux/$(TARGETARCH) --progress plain \
 		-f docker/mongodb-kubernetes-mongodb-proxy/Dockerfile -t $(PROXY_IMAGE) .
 
+# Build the mongodb-reporter image locally (the sidecar that publishes the agent state on its Pod in headless deployments).
+.PHONY: mongodb-reporter-image
+mongodb-reporter-image: REPORTER_IMAGE ?= mongodb-kubernetes-mongodb-reporter:dev
+mongodb-reporter-image: TARGETARCH ?= amd64
+mongodb-reporter-image:
+	docker buildx build --load --platform linux/$(TARGETARCH) --progress plain \
+		-f docker/mongodb-kubernetes-mongodb-reporter/Dockerfile -t $(REPORTER_IMAGE) .
+
 # Run against the configured Kubernetes cluster in ~/.kube/config
 run: generate fmt vet manifests
 	go run ./main.go

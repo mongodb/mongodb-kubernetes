@@ -49,12 +49,14 @@ type MmsDirectorStatus struct {
 }
 
 type PlanStatus struct {
-	Moves     []*MoveStatus `json:"moves"`
-	Started   *time.Time    `json:"started"`
-	Completed *time.Time    `json:"completed"`
+	AutomationConfigVersion int64         `json:"automationConfigVersion"`
+	Moves                   []*MoveStatus `json:"moves"`
+	Started                 *time.Time    `json:"started"`
+	Completed               *time.Time    `json:"completed"`
 }
 
 type MoveStatus struct {
+	Move  string        `json:"move"`
 	Steps []*StepStatus `json:"steps"`
 }
 type StepStatus struct {
