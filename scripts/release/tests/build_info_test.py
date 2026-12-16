@@ -33,6 +33,11 @@ def test_load_build_info_development():
                 platforms=["linux/arm64", "linux/amd64", "linux/s390x", "linux/ppc64le"],
                 dockerfile_path="docker/mongodb-kubernetes-mongodb-proxy/Dockerfile",
             ),
+            "mongodb-reporter": ImageInfo(
+                repository="268558157000.dkr.ecr.us-east-1.amazonaws.com/dev/mongodb-kubernetes-mongodb-reporter",
+                platforms=["linux/arm64", "linux/amd64", "linux/s390x", "linux/ppc64le"],
+                dockerfile_path="docker/mongodb-kubernetes-mongodb-reporter/Dockerfile",
+            ),
             "init-ops-manager": ImageInfo(
                 repository="268558157000.dkr.ecr.us-east-1.amazonaws.com/dev/mongodb-kubernetes-init-ops-manager",
                 platforms=["linux/amd64"],
@@ -137,6 +142,11 @@ def test_load_build_info_patch():
                 repository="268558157000.dkr.ecr.us-east-1.amazonaws.com/dev/mongodb-kubernetes-mongodb-proxy",
                 platforms=["linux/arm64", "linux/amd64", "linux/s390x", "linux/ppc64le"],
                 dockerfile_path="docker/mongodb-kubernetes-mongodb-proxy/Dockerfile",
+            ),
+            "mongodb-reporter": ImageInfo(
+                repository="268558157000.dkr.ecr.us-east-1.amazonaws.com/dev/mongodb-kubernetes-mongodb-reporter",
+                platforms=["linux/arm64", "linux/amd64", "linux/s390x", "linux/ppc64le"],
+                dockerfile_path="docker/mongodb-kubernetes-mongodb-reporter/Dockerfile",
             ),
             "init-ops-manager": ImageInfo(
                 repository="268558157000.dkr.ecr.us-east-1.amazonaws.com/dev/mongodb-kubernetes-init-ops-manager",
@@ -250,6 +260,13 @@ def test_load_build_info_staging():
                 repository="268558157000.dkr.ecr.us-east-1.amazonaws.com/staging/mongodb-kubernetes-mongodb-proxy",
                 platforms=["linux/arm64", "linux/amd64", "linux/s390x", "linux/ppc64le"],
                 dockerfile_path="docker/mongodb-kubernetes-mongodb-proxy/Dockerfile",
+                latest_tag=True,
+                sign=True,
+            ),
+            "mongodb-reporter": ImageInfo(
+                repository="268558157000.dkr.ecr.us-east-1.amazonaws.com/staging/mongodb-kubernetes-mongodb-reporter",
+                platforms=["linux/arm64", "linux/amd64", "linux/s390x", "linux/ppc64le"],
+                dockerfile_path="docker/mongodb-kubernetes-mongodb-reporter/Dockerfile",
                 latest_tag=True,
                 sign=True,
             ),

@@ -756,6 +756,17 @@ tasks:
         vars:
           image_name: mongodb-proxy
 
+  # The sidecar that publishes the agent state on its Pod in headless deployments. Builds push it only to the
+  # dev and staging registries. It is not part of a release yet (KUBE-783).
+  - name: build_mongodb_reporter_image
+    commands:
+      - func: clone
+      - func: setup_building_host
+      - func: quay_staging_login
+      - func: pipeline
+        vars:
+          image_name: mongodb-reporter
+
   - name: publish_helm_chart
     commands:
       - func: clone
@@ -2613,6 +2624,7 @@ buildvariants:
       - name: build_readiness_probe_image
       - name: build_version_upgrade_hook_image
       - name: build_mongodb_proxy_image
+      - name: build_mongodb_reporter_image
       - name: build_kubectl_mongodb_plugin
       - name: prepare_aws
       - name: publish_helm_chart
