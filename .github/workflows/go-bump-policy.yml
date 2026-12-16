@@ -15,7 +15,7 @@ on:
 jobs:
   check-and-bump:
     name: Check and bump Go version if due
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       pull-requests: write
