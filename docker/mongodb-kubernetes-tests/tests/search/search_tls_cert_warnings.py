@@ -183,7 +183,7 @@ def test_tls_warnings_reported(namespace: str, mdbs: MongoDBSearch):
             f"Envoy server certificate in Secret {namespace}/{envoy_secret}" in w and f'missing name "{envoy_sni}"' in w
             for w in warnings
         )
-        return mongot and envoy
+        return mongot and envoy and len(warnings) == 2
 
     mdbs.wait_for(has_expected_warnings, timeout=600, should_raise=True, name="tls_warnings_reported")
 
