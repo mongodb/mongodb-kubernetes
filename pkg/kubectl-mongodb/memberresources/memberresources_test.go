@@ -14,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/engine"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -463,6 +465,71 @@ func TestRender_ClusterScopedNamesDoNotCollide(t *testing.T) {
 		}
 	}
 	assert.Positive(t, clusterScoped, "no cluster-scoped objects were rendered, the check would be vacuous")
+}
+
+// TestBaseInstallClusterScopedNamesDoNotCollide renders the base chart (non-member) for installs whose
+// operator names and namespaces can be concatenated into the same string, and asserts that no
+// Role, RoleBinding, ClusterRole or ClusterRoleBinding is rendered twice.
+func TestBaseInstallClusterScopedNamesDoNotCollide(t *testing.T) {
+	chrt, err := loadEmbeddedChart()
+	require.NoError(t, err)
+
+	installs := []struct {
+		operatorName   string
+		namespace      string
+		watchNamespace string
+	}{
+		{namespace: "mongodb"},
+		{namespace: "mongodb-cluster-telemetry", watchNamespace: "*"},
+		// "<name>-telemetry-<namespace>" and "<name>-role-<namespace>" are both
+		// "team-telemetry-east-role-prod" when joined with hyphens.
+		{operatorName: "team", namespace: "east-role-prod"},
+		{operatorName: "team-telemetry-east", namespace: "prod", watchNamespace: "*"},
+		// Differs from the "team"/"east-role-prod" install only in where the namespace ends
+		// and the operator name begins, so it guards the ':' separator between them.
+		{operatorName: "role-prod-team", namespace: "east"},
+	}
+
+	seen := map[string]string{}
+	for _, install := range installs {
+		operatorValues := map[string]any{
+			"namespace":      install.namespace,
+			"watchNamespace": install.watchNamespace,
+			"telemetry":      map[string]any{"installClusterRole": true},
+		}
+		if install.operatorName != "" {
+			operatorValues["name"] = install.operatorName
+		}
+		renderValues, err := chartutil.ToRenderValues(chrt, map[string]any{"operator": operatorValues}, chartutil.ReleaseOptions{Namespace: install.namespace}, chartutil.DefaultCapabilities)
+		require.NoError(t, err)
+		rendered, err := engine.Render(chrt, renderValues)
+		require.NoError(t, err)
+
+		owner := install.operatorName + "/" + install.namespace
+		for tmpl, content := range rendered {
+			// Webhook names are intentionally not covered: they keep their own naming scheme.
+			if strings.HasSuffix(tmpl, "operator-roles-webhook.yaml") {
+				continue
+			}
+			for _, r := range parseResources(t, content) {
+				switch r.GetKind() {
+				case "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding":
+				default:
+					continue
+				}
+				key := r.GetKind() + "/" + r.GetNamespace() + "/" + r.GetName()
+				if prev, dup := seen[key]; dup && prev != owner {
+					assert.Failf(t, "duplicate object", "%s rendered for installs %q and %q", key, prev, owner)
+				}
+				seen[key] = owner
+			}
+		}
+	}
+	assert.NotEmpty(t, seen, "no RBAC objects were rendered, the check would be vacuous")
+	assert.Contains(t, seen, "ClusterRole//mck:base:operator:mongodb-cluster-telemetry:mongodb-kubernetes-operator", "cluster-wide operator ClusterRole not rendered")
+	assert.Contains(t, seen, "ClusterRole//mck:base:telemetry:mongodb:mongodb-kubernetes-operator", "telemetry ClusterRole not rendered")
+	assert.Contains(t, seen, "ClusterRole//mck:base:telemetry:east-role-prod:team", "telemetry ClusterRole not rendered")
+	assert.Contains(t, seen, "ClusterRole//mck:base:operator:prod:team-telemetry-east", "cluster-wide operator ClusterRole not rendered")
 }
 
 // TestRender_ImagePullSecrets asserts that a non-empty imagePullSecrets argument is set on
