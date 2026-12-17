@@ -1,18 +1,25 @@
 package generateregistration
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
+	"io"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -63,6 +70,57 @@ func TestParseFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStrayPositionalArgsRejectedBeforeClientIO(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, nil)
+	}))
+	defer server.Close()
+
+	kubeconfig := writeTestFile(t, t.TempDir(), "kubeconfig", fmt.Appendf(nil, `apiVersion: v1
+kind: Config
+current-context: east-ctx
+clusters:
+- name: east
+  cluster:
+    server: %s
+contexts:
+- name: east-ctx
+  context:
+    cluster: east
+    user: east
+users:
+- name: east
+  user:
+    token: test
+`, server.URL))
+	t.Setenv("KUBECONFIG", kubeconfig)
+
+	reset := func() {
+		GenerateRegistrationCmd.Flags().VisitAll(func(f *pflag.Flag) {
+			require.NoError(t, f.Value.Set(f.DefValue))
+			f.Changed = false
+		})
+	}
+	reset()
+	t.Cleanup(reset)
+
+	var stdout bytes.Buffer
+	GenerateRegistrationCmd.SilenceUsage = true
+	t.Cleanup(func() { GenerateRegistrationCmd.SilenceUsage = false })
+	GenerateRegistrationCmd.SetOut(&stdout)
+	GenerateRegistrationCmd.SetErr(io.Discard)
+	GenerateRegistrationCmd.SetArgs([]string{"--member-cluster=cluster-east", "--member-cluster-context=east-ctx", "--operator-namespace=mongodb", "extra"})
+
+	err := GenerateRegistrationCmd.Execute()
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unexpected arguments ["extra"]`)
+	assert.Empty(t, stdout.String(), "no YAML must be written")
+	assert.Zero(t, requests.Load(), "the member cluster must not be contacted")
 }
 
 func TestLoadMemberClusterApiServerCA(t *testing.T) {
