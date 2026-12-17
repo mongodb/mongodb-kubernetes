@@ -2,7 +2,6 @@ package generateresources
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -33,7 +32,7 @@ func init() {
 	// path). Namespaced-only member RBAC therefore cannot serve an operator watching all
 	// namespaces.
 	GenerateResourcesCmd.Flags().BoolVar(&flags.operatorClusterScoped, "operator-cluster-scoped", false, "Grant the operator access to all namespaces on this member cluster. Use when the operator is installed cluster-wide (watches all namespaces). Without this flag, the rendered operator permissions are namespaced Roles bound in each workload namespace. [optional]")
-	GenerateResourcesCmd.Flags().BoolVar(&flags.operatorTelemetry, "operator-telemetry", true, "Allow the operator to collect cluster-level telemetry on this member cluster. Set to false to opt out. [optional]")
+	GenerateResourcesCmd.Flags().BoolVar(&flags.operatorTelemetry, "operator-telemetry", true, "Allow the operator to collect cluster-level telemetry on this member cluster. Pass --operator-telemetry=false to opt out. [optional]")
 	GenerateResourcesCmd.Flags().BoolVar(&flags.operatorClusterMongoDBRole, "operator-clustermongodbrole", false, "Grant the operator permissions to use ClusterMongoDBRole resources. [optional]")
 	GenerateResourcesCmd.Flags().StringVar(&flags.workloadImagePullSecrets, "workload-image-pull-secrets", "", "Name of an existing image pull Secret to set on the member-cluster workload ServiceAccounts, for pulling images from a private registry. The Secret must already exist in the workload namespace on the member cluster. [optional]")
 }
@@ -61,7 +60,13 @@ Example (cluster-wide operator with workloads in two namespaces):
 
 kubectl-mongodb cluster generate-resources --member-cluster=cluster-east --operator-namespace=mongodb --operator-cluster-scoped --workload-namespaces=om,mdb | kubectl apply --context=east-ctx -f -
 `,
-	RunE: func(_ *cobra.Command, _ []string) error {
+	Args: func(_ *cobra.Command, args []string) error {
+		if len(args) > 0 {
+			return xerrors.Errorf("unexpected arguments %q: this command takes flags only; to attach a value, use --flag=value (for example, --operator-telemetry=false)", args)
+		}
+		return nil
+	},
+	RunE: func(cmd *cobra.Command, _ []string) error {
 		memberClusterName, workloadNamespaces, err := parseFlags()
 		if err != nil {
 			return err
@@ -71,7 +76,7 @@ kubectl-mongodb cluster generate-resources --member-cluster=cluster-east --opera
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprint(os.Stdout, out)
+		_, err = fmt.Fprint(cmd.OutOrStdout(), out)
 		return err
 	},
 }
