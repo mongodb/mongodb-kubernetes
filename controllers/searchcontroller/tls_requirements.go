@@ -93,7 +93,8 @@ func (r *MongoDBSearchReconcileHelper) tlsRequirements(plan reconcilePlan) ([]ce
 				PasswordSecret: search.GrpcKeyFilePasswordSecret(),
 				VerifyChain:    managedLB || (internal && noLB),
 			}
-			if noLB {
+			// mongod and Envoy both verify mongot with the TLS server purpose.
+			if !search.IsLBModeUnmanaged() {
 				req.Usage = x509.ExtKeyUsageServerAuth
 			}
 			// Behind an LB the client dials the LB, and an external source's mongotHost is customer-set.
@@ -148,7 +149,8 @@ func (r *MongoDBSearchReconcileHelper) tlsRequirements(plan reconcilePlan) ([]ce
 			}
 			certs = append(certs,
 				certRequirement{Role: roleEnvoyServer, Secret: search.LoadBalancerServerCert(cluster.Index), Cluster: cluster, Usage: x509.ExtKeyUsageServerAuth, VerifyChain: internal, Names: names},
-				certRequirement{Role: roleEnvoyClient, Secret: search.LoadBalancerClientCert(cluster.Index), Cluster: cluster, VerifyChain: true},
+				// mongot verifies Envoy's client certificate: its gRPC server runs mTLS when the source uses TLS.
+				certRequirement{Role: roleEnvoyClient, Secret: search.LoadBalancerClientCert(cluster.Index), Cluster: cluster, Usage: x509.ExtKeyUsageClientAuth, VerifyChain: true},
 			)
 		}
 	}

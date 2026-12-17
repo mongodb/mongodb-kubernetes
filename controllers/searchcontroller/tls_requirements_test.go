@@ -150,20 +150,20 @@ func TestTLSRequirements(t *testing.T) {
 		}
 	}
 	const (
-		mongotRS       = "mongot server mdb-search-search-cert (cluster 0) usage=- chain=true names=[]"
+		mongotRS       = "mongot server mdb-search-search-cert (cluster 0) usage=serverAuth chain=true names=[]"
 		extCA          = "source CA ConfigMap ext-ca/ca.crt (cluster 0)"
 		enterpriseCA   = "source CA ConfigMap my-ca/ca-pem (cluster 0)"
 		corpProxy      = "mdb-search-search-0-proxy-svc.ns.svc.corp.local:27028"
-		envoyClientRS0 = "Envoy client mdb-search-search-lb-0-client-cert (cluster 0) usage=- chain=true names=[]"
+		envoyClientRS0 = "Envoy client mdb-search-search-lb-0-client-cert (cluster 0) usage=clientAuth chain=true names=[]"
 	)
 	var shardedEnvoy []string
 	for i := range 2 {
 		for _, shard := range []string{"sh-0", "sh-1", "sh-2"} {
-			shardedEnvoy = append(shardedEnvoy, fmt.Sprintf("mongot server certs-mdb-search-search-%d-%s-cert (cluster cluster-%c, shard %s) usage=- chain=true names=[]", i, shard, 'a'+i, shard))
+			shardedEnvoy = append(shardedEnvoy, fmt.Sprintf("mongot server certs-mdb-search-search-%d-%s-cert (cluster cluster-%c, shard %s) usage=serverAuth chain=true names=[]", i, shard, 'a'+i, shard))
 		}
 		shardedEnvoy = append(shardedEnvoy,
 			fmt.Sprintf("Envoy server certs-mdb-search-search-lb-%[1]d-cert (cluster cluster-%[2]c) usage=serverAuth chain=false names=[sh-0.mdb-search-search-%[1]d-proxy-svc.ns.svc.cluster.local sh-1.mdb-search-search-%[1]d-proxy-svc.ns.svc.cluster.local sh-2.mdb-search-search-%[1]d-proxy-svc.ns.svc.cluster.local]", i, 'a'+i),
-			fmt.Sprintf("Envoy client certs-mdb-search-search-lb-%d-client-cert (cluster cluster-%c) usage=- chain=true names=[]", i, 'a'+i),
+			fmt.Sprintf("Envoy client certs-mdb-search-search-lb-%d-client-cert (cluster cluster-%c) usage=clientAuth chain=true names=[]", i, 'a'+i),
 			fmt.Sprintf("source CA ConfigMap ext-ca/ca.crt (cluster cluster-%c)", 'a'+i))
 	}
 
@@ -187,8 +187,8 @@ func TestTLSRequirements(t *testing.T) {
 			envoyClientRS0, enterpriseCA,
 		}},
 		{"internal sharded with managed LB", internal(mdbv1.ShardedCluster, managedLB), []string{
-			"mongot server mdb-search-search-0-mdb-0-cert (cluster 0, shard mdb-0) usage=- chain=true names=[]",
-			"mongot server mdb-search-search-0-mdb-1-cert (cluster 0, shard mdb-1) usage=- chain=true names=[]",
+			"mongot server mdb-search-search-0-mdb-0-cert (cluster 0, shard mdb-0) usage=serverAuth chain=true names=[]",
+			"mongot server mdb-search-search-0-mdb-1-cert (cluster 0, shard mdb-1) usage=serverAuth chain=true names=[]",
 			"Envoy server mdb-search-search-lb-0-cert (cluster 0) usage=serverAuth chain=true names=[" + corpProxy + " mdb-search-search-0-mdb-0-proxy-svc.ns.svc.corp.local:27028 mdb-search-search-0-mdb-1-proxy-svc.ns.svc.corp.local:27028]",
 			envoyClientRS0, enterpriseCA,
 		}},
@@ -200,24 +200,24 @@ func TestTLSRequirements(t *testing.T) {
 			useExternalTLSSource(h)
 			h.mdbSearch.Spec.Clusters[1].LoadBalancer.Managed.ExternalHostname = "lb-b.example.com:443"
 		}), []string{
-			"mongot server mdb-search-search-cert (cluster cluster-a) usage=- chain=true names=[]",
-			"mongot server mdb-search-search-cert (cluster cluster-b) usage=- chain=true names=[]",
+			"mongot server mdb-search-search-cert (cluster cluster-a) usage=serverAuth chain=true names=[]",
+			"mongot server mdb-search-search-cert (cluster cluster-b) usage=serverAuth chain=true names=[]",
 			"Envoy server mdb-search-search-lb-0-cert (cluster cluster-a) usage=serverAuth chain=false names=[mdb-search-search-0-proxy-svc.ns.svc.cluster.local]",
-			"Envoy client mdb-search-search-lb-0-client-cert (cluster cluster-a) usage=- chain=true names=[]",
+			"Envoy client mdb-search-search-lb-0-client-cert (cluster cluster-a) usage=clientAuth chain=true names=[]",
 			"Envoy server mdb-search-search-lb-1-cert (cluster cluster-b) usage=serverAuth chain=false names=[lb-b.example.com:443]",
-			"Envoy client mdb-search-search-lb-1-client-cert (cluster cluster-b) usage=- chain=true names=[]",
+			"Envoy client mdb-search-search-lb-1-client-cert (cluster cluster-b) usage=clientAuth chain=true names=[]",
 			"source CA ConfigMap ext-ca/ca.crt (cluster cluster-a)",
 			"source CA ConfigMap ext-ca/ca.crt (cluster cluster-b)",
 		}},
 		{"managed LB without source TLS has no Envoy certificates", multiCluster([]string{"cluster-a", "cluster-b"}, func(*MongoDBSearchReconcileHelper) {}), []string{
-			"mongot server mdb-search-search-cert (cluster cluster-a) usage=- chain=true names=[]",
-			"mongot server mdb-search-search-cert (cluster cluster-b) usage=- chain=true names=[]",
+			"mongot server mdb-search-search-cert (cluster cluster-a) usage=serverAuth chain=true names=[]",
+			"mongot server mdb-search-search-cert (cluster cluster-b) usage=serverAuth chain=true names=[]",
 		}},
 		{"external sharded with managed LB", shardedMC, shardedEnvoy},
 		{"skips a cluster without a client", multiCluster([]string{"cluster-b"}, useExternalTLSSource), []string{
-			"mongot server mdb-search-search-cert (cluster cluster-b) usage=- chain=true names=[]",
+			"mongot server mdb-search-search-cert (cluster cluster-b) usage=serverAuth chain=true names=[]",
 			"Envoy server mdb-search-search-lb-1-cert (cluster cluster-b) usage=serverAuth chain=false names=[mdb-search-search-1-proxy-svc.ns.svc.cluster.local]",
-			"Envoy client mdb-search-search-lb-1-client-cert (cluster cluster-b) usage=- chain=true names=[]",
+			"Envoy client mdb-search-search-lb-1-client-cert (cluster cluster-b) usage=clientAuth chain=true names=[]",
 			"source CA ConfigMap ext-ca/ca.crt (cluster cluster-b)",
 		}},
 		{"TLS off", external(false), nil},
