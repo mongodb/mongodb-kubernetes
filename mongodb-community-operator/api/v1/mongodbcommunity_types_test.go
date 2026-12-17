@@ -312,7 +312,7 @@ func TestGetConnectionStringSecretName(t *testing.T) {
 				DB:                         "admin",
 				ScramCredentialsSecretName: "scram-credential-secret-name-0",
 			},
-			"replica-set-admin-mdb-0",
+			"replica-set-admin-mdb-0-22bb2d1e21f0036e",
 		},
 		{
 			MongoDBUser{
@@ -320,7 +320,7 @@ func TestGetConnectionStringSecretName(t *testing.T) {
 				DB:                         "admin",
 				ScramCredentialsSecretName: "scram-credential-secret-name-0",
 			},
-			"replica-set-admin-normalize-username-with-no-allowed-chars-only",
+			"replica-set-admin-normalize-username-with-no-allowed-chars-only-0cdd9569150173e9",
 		},
 		{
 			MongoDBUser{
@@ -328,7 +328,7 @@ func TestGetConnectionStringSecretName(t *testing.T) {
 				DB:                         "Administrators",
 				ScramCredentialsSecretName: "scram-credential-secret-name-0",
 			},
-			"replica-set-administrators-appuser",
+			"replica-set-administrators-appuser-733fe8f85ccbd956",
 		},
 		{
 			MongoDBUser{
@@ -352,7 +352,7 @@ func TestGetConnectionStringSecretName(t *testing.T) {
 	}
 
 	for _, tt := range testusers {
-		assert.Equal(t, tt.exp, tt.in.GetConnectionStringSecretName("replica-set"))
+		assert.Equal(t, tt.exp, tt.in.GetConnectionStringSecretName("replica-set", "replica-set"))
 	}
 }
 
@@ -561,7 +561,7 @@ func TestMongoDBCommunity_GetAuthUsers(t *testing.T) {
 		PasswordSecretKey:               "password",
 		PasswordSecretName:              "my-user-password",
 		ScramCredentialsSecretName:      "my-scram-scram-credentials",
-		ConnectionStringSecretName:      "mdb-admin-my-user",
+		ConnectionStringSecretName:      "mdb-admin-my-user-6e7020d5ee863699",
 		ConnectionStringSecretNamespace: mdb.Namespace,
 		ConnectionStringOptions:         nil,
 	}, authUsers[0])
@@ -575,7 +575,7 @@ func TestMongoDBCommunity_GetAuthUsers(t *testing.T) {
 		PasswordSecretKey:               "",
 		PasswordSecretName:              "",
 		ScramCredentialsSecretName:      "",
-		ConnectionStringSecretName:      "mdb-external-cn-my-x509-authenticated-user-ou-organizationalunit-o-organization",
+		ConnectionStringSecretName:      "mdb-external-cn-my-x509-authenticated-user-ou-organizationalunit-o-organization-4f1fdf1f8ef8a8df",
 		ConnectionStringSecretNamespace: mdb.Namespace,
 		ConnectionStringOptions:         nil,
 	}, authUsers[1])

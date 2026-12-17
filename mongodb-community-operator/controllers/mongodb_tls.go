@@ -200,7 +200,7 @@ func ensureCASecret(ctx context.Context, cmGetter configmap.Getter, secretGetter
 		SetOwnerReferences(mdb.GetOwnerReferences()).
 		Build()
 
-	return secret.CreateOrUpdate(ctx, getUpdateCreator, operatorSecret)
+	return secret.CreateOrUpdateIfOwned(ctx, getUpdateCreator, operatorSecret, mdb.GetOwnerReferences())
 }
 
 // ensureTLSSecret will create or update the operator-managed Secret containing
@@ -220,7 +220,7 @@ func ensureTLSSecret(ctx context.Context, getUpdateCreator secret.GetUpdateCreat
 		SetOwnerReferences(mdb.GetOwnerReferences()).
 		Build()
 
-	return secret.CreateOrUpdate(ctx, getUpdateCreator, operatorSecret)
+	return secret.CreateOrUpdateIfOwned(ctx, getUpdateCreator, operatorSecret, mdb.GetOwnerReferences())
 }
 
 func ensureAgentCertSecret(ctx context.Context, getUpdateCreator secret.GetUpdateCreator, mdb mdbv1.MongoDBCommunity) error {
@@ -240,7 +240,7 @@ func ensureAgentCertSecret(ctx context.Context, getUpdateCreator secret.GetUpdat
 		SetOwnerReferences(mdb.GetOwnerReferences()).
 		Build()
 
-	return secret.CreateOrUpdate(ctx, getUpdateCreator, agentCertSecret)
+	return secret.CreateOrUpdateIfOwned(ctx, getUpdateCreator, agentCertSecret, mdb.GetOwnerReferences())
 }
 
 // ensurePrometheusTLSSecret will create or update the operator-managed Secret containing
@@ -260,7 +260,7 @@ func ensurePrometheusTLSSecret(ctx context.Context, getUpdateCreator secret.GetU
 		SetOwnerReferences(mdb.GetOwnerReferences()).
 		Build()
 
-	return secret.CreateOrUpdate(ctx, getUpdateCreator, operatorSecret)
+	return secret.CreateOrUpdateIfOwned(ctx, getUpdateCreator, operatorSecret, mdb.GetOwnerReferences())
 }
 
 // tlsOperatorSecretFileName calculates the file name to use for the mounted
