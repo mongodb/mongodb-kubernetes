@@ -1,10 +1,11 @@
 // Package resourcenames centralises the names of resources used for MCK multi-cluster
 // configuration. These names form a contract shared by the kubectl plugin and the operator.
 //
-// Member-side RBAC names (mck-member-*) are fixed: one render is applied to every member
-// cluster. Central-side per-cluster names (MemberCluster CR metadata.name and the credential
-// Secret derived from it via MemberClusterCredentialSecretName) use the RFC 1123 member
-// cluster name, not the logical spec.clusterName.
+// Member-side RBAC names use the mck-member prefix; the operator's permission objects also
+// include the operator namespace. Central-side per-cluster names (MemberCluster CR
+// metadata.name and the credential Secret derived from it via
+// MemberClusterCredentialSecretName) use the RFC 1123 member cluster name, not the logical
+// spec.clusterName.
 package resourcenames
 
 import (
@@ -13,8 +14,7 @@ import (
 
 const (
 	// memberClusterResourceName is the fixed base name (mck-member) shared by the
-	// member-cluster RBAC resources on every member cluster; individual resources append a
-	// suffix (-sa, -token, -role-base, -role-multicluster, ...).
+	// member-cluster RBAC resources; individual resources append a suffix (-sa, -token, ...).
 	memberClusterResourceName = "mck-member"
 
 	// MemberClusterIdentityConfigMapName is the name of the ConfigMap rendered onto each
