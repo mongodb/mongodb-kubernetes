@@ -98,8 +98,8 @@ func TestCheckKeyPair(t *testing.T) {
 		{name: "pkcs8 wrong password", cert: ec.CertPEM, key: pk8, opts: encrypted("nope"), codes: []ProblemCode{ProblemWrongPassword}},
 		{name: "pkcs8 password with trailing CRLF", cert: ec.CertPEM, key: pk8, opts: encrypted("secret\r\n")},
 		{name: "pkcs8 wrong password with trailing newline", cert: ec.CertPEM, key: pk8, opts: encrypted("nope\n"), codes: []ProblemCode{ProblemWrongPassword}},
-		{name: "pkcs8 empty password", cert: ec.CertPEM, key: pk8, opts: encrypted(""), codes: []ProblemCode{ProblemUnknownKeyEncryption}},
-		{name: "pkcs8 password that is only a newline", cert: ec.CertPEM, key: pk8, opts: encrypted("\n"), codes: []ProblemCode{ProblemUnknownKeyEncryption}},
+		{name: "pkcs8 empty password", cert: ec.CertPEM, key: pk8, opts: encrypted(""), codes: []ProblemCode{ProblemWrongPassword}},
+		{name: "pkcs8 password that is only a newline", cert: ec.CertPEM, key: pk8, opts: encrypted("\n"), codes: []ProblemCode{ProblemWrongPassword}},
 		{name: "pkcs8 AES-GCM, which youmark/pkcs8 decrypts as CBC", cert: ec.CertPEM, key: pem.EncodeToMemory(gcmBlock), opts: encrypted("secret"), codes: []ProblemCode{ProblemUnknownKeyEncryption}},
 		{
 			name: "pkcs8 scrypt OpenSSL defaults", cert: ec.CertPEM, opts: encrypted("secret"),
@@ -113,7 +113,8 @@ func TestCheckKeyPair(t *testing.T) {
 		{name: "encrypted without password", cert: ec.CertPEM, key: pk8, opts: KeyPairOptions{AllowEncryptedKey: true}, codes: []ProblemCode{ProblemEncryptedKeyNoPassword}},
 		{name: "encrypted not allowed", cert: ec.CertPEM, key: pk8, opts: KeyPairOptions{Password: []byte("secret"), HasPassword: true}, codes: []ProblemCode{ProblemEncryptedKeyUnsupported}},
 		{name: "key mismatch", cert: ec.CertPEM, key: ca.Issue(t).KeyPEM, codes: []ProblemCode{ProblemKeyMismatch}},
-		{name: "unparseable leaf before an intermediate", cert: join(unparseable, inter.CertPEM), key: ec.KeyPEM, codes: []ProblemCode{ProblemCertUnparseable}},
+		{name: "unparseable leaf before an intermediate", cert: join(unparseable, inter.CertPEM), key: ec.KeyPEM, codes: []ProblemCode{ProblemLeafUnparseable}},
+		{name: "unparseable certificate with an unparseable key", cert: unparseable, key: []byte("garbage"), codes: []ProblemCode{ProblemCertUnparseable, ProblemNoPrivateKey}},
 		{name: "garbage", cert: []byte("garbage"), key: []byte("garbage"), codes: []ProblemCode{ProblemNoCertificate, ProblemNoPrivateKey}},
 		{name: "empty", codes: []ProblemCode{ProblemNoCertificate, ProblemNoPrivateKey}},
 	}
@@ -197,7 +198,8 @@ func TestLeafChecks(t *testing.T) {
 		{"hostname IPv6 with port", issue(ip("::1")), host("[::1]:27028"), nil},
 		{"hostname missing", issue(ab), host("c.example.com"), []Problem{{ProblemMissingName, `missing name "c.example.com" (certificate has: a.example.com, b.example.com)`}}},
 		{"hostname missing with IP SANs only", issue(ip("10.0.0.1")), host("a.example.com"), []Problem{{ProblemMissingName, `missing name "a.example.com" (certificate has: 10.0.0.1)`}}},
-		{"hostname without SANs", issue(certtest.WithDNSNames()), host("a.example.com"), []Problem{{ProblemNoDNSNames, "certificate has no DNS or IP subject alternative names"}}},
+		{"hostname without SANs and another CN", issue(certtest.WithDNSNames()), host("a.example.com"), []Problem{{ProblemMissingName, `missing name "a.example.com" (certificate has no subject alternative names, CN: leaf)`}}},
+		{"hostname without SANs and a matching wildcard CN", issue(certtest.WithDNSNames(), certtest.WithCommonName("*.Example.com")), host("a.example.com:443"), []Problem{{ProblemNoDNSNames, "certificate has no DNS or IP subject alternative names"}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,6 +235,7 @@ func TestCheckCABundle(t *testing.T) {
 		{"only expired", expiredCA.CertPEM, 0, []Problem{expiredIgnored, {ProblemCANoUsable, "contains no certificate that is both a CA and currently valid"}}},
 		{"private key", bytes.Join([][]byte{ca.CertPEM, leaf.KeyPEM}, nil), 1, []Problem{{ProblemCAContainsPrivateKey, "contains a private key; remove it (a CA bundle must only contain certificates)"}}},
 		{"garbage", []byte("garbage"), 0, []Problem{{ProblemCANoCertificate, "no PEM CERTIFICATE block found"}}},
+		{"only unparseable certificates", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("x")}), 0, []Problem{{ProblemCertUnparseable, "certificate could not be parsed: x509: malformed certificate"}, {ProblemCANoUsable, "contains no certificate that is both a CA and currently valid"}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

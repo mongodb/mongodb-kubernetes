@@ -24,6 +24,7 @@ type ProblemCode string
 const (
 	ProblemNoCertificate           ProblemCode = "NoCertificate"
 	ProblemCertUnparseable         ProblemCode = "CertUnparseable"
+	ProblemLeafUnparseable         ProblemCode = "LeafUnparseable"
 	ProblemNoPrivateKey            ProblemCode = "NoPrivateKey"
 	ProblemEncryptedKeyNoPassword  ProblemCode = "EncryptedKeyNoPassword"
 	ProblemEncryptedKeyUnsupported ProblemCode = "EncryptedKeyUnsupported"
@@ -66,7 +67,7 @@ func CheckKeyPair(certPEM, keyPEM []byte, opts KeyPairOptions) (*KeyPair, []Prob
 	certs, problems := parseCertificates(certPEM)
 	key, keyProblems := parsePrivateKey(keyPEM, opts)
 	problems = append(problems, keyProblems...)
-	if len(certs) == 0 || key == nil {
+	if key == nil {
 		return nil, problems
 	}
 
@@ -75,8 +76,12 @@ func CheckKeyPair(certPEM, keyPEM []byte, opts KeyPairOptions) (*KeyPair, []Prob
 		return ok && eq.Equal(key.Public())
 	})
 	if leafIdx < 0 {
-		// A certificate Go could not parse may be the one the key belongs to.
-		if hasProblem(problems, ProblemCertUnparseable) {
+		// No parsed certificate matches the key, so its certificate is one Go could not parse.
+		if i := slices.IndexFunc(problems, func(p Problem) bool { return p.Code == ProblemCertUnparseable }); i >= 0 {
+			problems[i].Code = ProblemLeafUnparseable
+			return nil, problems
+		}
+		if len(certs) == 0 {
 			return nil, problems
 		}
 		return nil, append(problems, Problem{ProblemKeyMismatch, "private key does not match any certificate in the Secret"})
@@ -184,6 +189,10 @@ func decryptKey(block *pem.Block, legacy bool, password []byte) (key any, proble
 		return key, nil
 	}
 
+	// youmark/pkcs8 treats an empty password as an unencrypted key.
+	if len(password) == 0 {
+		return nil, []Problem{wrongPassword}
+	}
 	// youmark/pkcs8 panics on IVs and ciphertexts that are not a whole number of blocks.
 	defer func() {
 		if r := recover(); r != nil {
@@ -294,18 +303,29 @@ func checkValidity(what string, cert *x509.Certificate, now time.Time) []Problem
 }
 
 // CheckChain verifies that kp's leaf chains to roots through kp's intermediates. The leaf's own
-// expiry is left to CheckValidity; an intermediate's is reported when no valid chain avoids it.
+// validity is left to CheckValidity, so the chain of an invalid leaf is verified at the nearest time
+// the leaf is valid, ignoring validity errors then. An intermediate's expiry is reported when no
+// valid chain avoids it.
 func CheckChain(kp *KeyPair, roots *x509.CertPool, now time.Time) []Problem {
 	intermediates := x509.NewCertPool()
 	for _, c := range kp.Intermediates {
 		intermediates.AddCert(c)
 	}
-	_, err := kp.Leaf.Verify(x509.VerifyOptions{
-		Roots:         roots,
-		Intermediates: intermediates,
-		CurrentTime:   now,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-	})
+	verify := func(at time.Time) error {
+		_, err := kp.Leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, CurrentTime: at, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+		return err
+	}
+	err := verify(now)
+	var invalid x509.CertificateInvalidError
+	if errors.As(err, &invalid) && invalid.Reason == x509.Expired && invalid.Cert.Equal(kp.Leaf) && !kp.Leaf.NotBefore.After(kp.Leaf.NotAfter) {
+		at := kp.Leaf.NotAfter
+		if now.Before(kp.Leaf.NotBefore) {
+			at = kp.Leaf.NotBefore
+		}
+		if err = verify(at); errors.As(err, &invalid) && invalid.Reason == x509.Expired {
+			return nil
+		}
+	}
 	if err == nil {
 		return nil
 	}
@@ -313,14 +333,8 @@ func CheckChain(kp *KeyPair, roots *x509.CertPool, now time.Time) []Problem {
 	if errors.As(err, &unknown) {
 		return []Problem{{ProblemUnknownAuthority, fmt.Sprintf("certificate is not signed by any CA in the trusted CA bundle (issuer: %s)", kp.Leaf.Issuer.String())}}
 	}
-	var invalid x509.CertificateInvalidError
-	if errors.As(err, &invalid) && invalid.Reason == x509.Expired {
-		if invalid.Cert.Equal(kp.Leaf) {
-			return nil
-		}
-		if slices.ContainsFunc(kp.Intermediates, invalid.Cert.Equal) {
-			return checkValidity(fmt.Sprintf("intermediate certificate %q ", invalid.Cert.Subject.String()), invalid.Cert, now)
-		}
+	if errors.As(err, &invalid) && invalid.Reason == x509.Expired && slices.ContainsFunc(kp.Intermediates, invalid.Cert.Equal) {
+		return checkValidity(fmt.Sprintf("intermediate certificate %q ", invalid.Cert.Subject.String()), invalid.Cert, now)
 	}
 	return []Problem{{ProblemChainOther, fmt.Sprintf("certificate chain could not be verified: %v", err)}}
 }
@@ -348,16 +362,20 @@ func CheckExtKeyUsage(cert *x509.Certificate, want x509.ExtKeyUsage) []Problem {
 	return []Problem{{ProblemMissingEKU, fmt.Sprintf("certificate extended key usage (%s) does not include %s", strings.Join(have, ", "), ekuName(want))}}
 }
 
-// CheckHostname verifies that cert covers the host, ignoring a port, case and a trailing dot.
+// CheckHostname verifies that cert covers the host, ignoring a port, case and a trailing dot. A
+// certificate without SANs whose CN matches is only ProblemNoDNSNames, as mongod may fall back to CN.
 func CheckHostname(cert *x509.Certificate, hostOrHostPort string) []Problem {
-	if len(cert.DNSNames) == 0 && len(cert.IPAddresses) == 0 {
-		return []Problem{{ProblemNoDNSNames, "certificate has no DNS or IP subject alternative names"}}
-	}
 	host := hostOrHostPort
 	if h, _, err := net.SplitHostPort(hostOrHostPort); err == nil {
 		host = h
 	}
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if cn := cert.Subject.CommonName; len(cert.DNSNames) == 0 && len(cert.IPAddresses) == 0 {
+		if strings.EqualFold(cn, host) || (&x509.Certificate{DNSNames: []string{cn}}).VerifyHostname(host) == nil {
+			return []Problem{{ProblemNoDNSNames, "certificate has no DNS or IP subject alternative names"}}
+		}
+		return []Problem{{ProblemMissingName, fmt.Sprintf("missing name %q (certificate has no subject alternative names, CN: %s)", host, cn)}}
+	}
 	if err := cert.VerifyHostname(host); err != nil {
 		names := slices.Clone(cert.DNSNames)
 		for _, ip := range cert.IPAddresses {
@@ -404,7 +422,7 @@ func CheckCABundle(pemData []byte, now time.Time) (usable []*x509.Certificate, p
 	if _, key := parsePrivateKey(pemData, KeyPairOptions{}); !hasProblem(key, ProblemNoPrivateKey) {
 		problems = append(problems, Problem{ProblemCAContainsPrivateKey, "contains a private key; remove it (a CA bundle must only contain certificates)"})
 	}
-	if len(certs) > 0 && len(usable) == 0 {
+	if !hasProblem(problems, ProblemCANoCertificate) && len(usable) == 0 {
 		problems = append(problems, Problem{ProblemCANoUsable, "contains no certificate that is both a CA and currently valid"})
 	}
 	return usable, problems

@@ -113,6 +113,10 @@ func TestComputeTLSWarnings(t *testing.T) {
 		{name: "expired", objs: []client.Object{mongotSecret(ca.Issue(t, certtest.WithDNSNames(internalRSMongotHost), expiredLeaf)), sourceCA}, want: []status.Warning{expiredMongotCertWarning}, earliest: yearAfter},
 		{name: "intermediate expires first", objs: []client.Object{mongotSecret(viaInter), sourceCA}, earliest: tlsNow.Add(72 * time.Hour)},
 		{name: "unparseable intermediate skips the chain check", objs: []client.Object{mongotSecret(&unparseableInter), sourceCA}, logged: mongotPrefix + "certificate could not be parsed"},
+		{name: "expired and issued by another CA", objs: []client.Object{mongotSecret(other.Issue(t, certtest.WithDNSNames(internalRSMongotHost), expiredLeaf)), sourceCA}, want: []status.Warning{expiredMongotCertWarning, otherCAWarning}},
+		{name: "unparseable private key", objs: []client.Object{tlsSecret("mdb-search-search-cert", map[string][]byte{"tls.crt": good.CertPEM, "tls.key": pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte("x")})}), sourceCA}, want: []status.Warning{
+			mongotPrefix + "private key could not be parsed: x509: failed to parse EC private key: asn1: syntax error: truncated tag or length. Use an RSA, ECDSA or Ed25519 private key in PEM format.",
+		}},
 		{name: "issued by another CA", objs: []client.Object{mongotSecret(other.Issue(t, certtest.WithDNSNames(internalRSMongotHost), validAtTLSNow)), sourceCA}, want: []status.Warning{otherCAWarning}},
 		{name: "every certain problem of one certificate", objs: []client.Object{mongotSecret(other.Issue(t, certtest.WithDNSNames("wrong.example.com"), certtest.WithExtKeyUsage(x509.ExtKeyUsageClientAuth), validAtTLSNow)), sourceCA}, want: []status.Warning{
 			mongotPrefix + "certificate extended key usage (clientAuth) does not include serverAuth. Reissue the certificate with the required extended key usage.",
