@@ -45,6 +45,11 @@ One Role per namespace: only a cluster-wide operator renders a ClusterRole.
 {{- if has "*" $watchNamespace -}}
     {{- $roleScope = "ClusterRole" -}}
     {{- $watchNamespace = list "*" -}}
+    {{- if not $memberMode -}}
+        {{- /* Cluster-scoped names must be unique per operator namespace. */ -}}
+        {{- $name = printf "%s-role-%s" $name $operatorNamespace -}}
+        {{- $bindingName = $name -}}
+    {{- end -}}
 {{- end -}}
 
 {{- range $idx, $namespace := $watchNamespace }}
