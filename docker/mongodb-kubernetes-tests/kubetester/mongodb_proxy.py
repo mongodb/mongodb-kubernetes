@@ -76,6 +76,10 @@ def wait_for_sharded_proxies(mdb, namespace: str, member_clients) -> None:
             mdb.config_srv_pod_name(member_idx, member.cluster_index)
             for member_idx in range(mdb.config_srv_members_in_cluster(member.cluster_name))
         ]
+        pods += [
+            mdb.mongos_pod_name(member_idx, member.cluster_index)
+            for member_idx in range(mdb.mongos_members_in_cluster(member.cluster_name))
+        ]
         targets.extend((pod, member.api_client) for pod in pods)
     wait_for_proxies(namespace, targets)
 
@@ -83,12 +87,17 @@ def wait_for_sharded_proxies(mdb, namespace: str, member_clients) -> None:
 def wait_for_proxies(namespace: str, targets) -> None:
     def serving():
         for pod, api_client in targets:
-            status = query_proxy(pod, namespace, api_client=api_client)
+            try:
+                status = query_proxy(pod, namespace, api_client=api_client)
+            except ApiException as exc:
+                return False, f"{pod}: {exc}"
+            except AssertionError as exc:
+                return False, str(exc)
             if status.get("state") != "running" or status.get("role") != "main":
                 return False, f"{pod} {status}"
         return True
 
-    run_periodically(serving, sleep_time=3, timeout=600, msg="every proxy to serve mongod")
+    run_periodically(serving, sleep_time=3, timeout=600, msg="every proxy to run its main process")
 
 
 def mongod_identity(pod: str, namespace: str) -> str:
