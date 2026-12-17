@@ -11,5 +11,5 @@ source "${script_dir}/variables/mongodb_search_dev"
 
 export KUBE_ENVIRONMENT_NAME=kind
 export MDB_DEFAULT_ARCHITECTURE=static
-export MDB_STATIC_GA_INTERNAL=true
+export MDB_STATIC_GA_INTERNAL="${MDB_STATIC_GA_INTERNAL-true}"
 source "${script_dir}/variables/static_ga_agent"

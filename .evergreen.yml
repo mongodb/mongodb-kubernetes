@@ -420,15 +420,15 @@ github_pr_aliases:
     task: ".*"
     required_labels:
       - "evergreen:e2e-all"
-  - variant_tags: [ "e2e_test_suite !static !om7 !race" ]
+  - variant_tags: [ "e2e_test_suite !static !om7 !race !legacy_static" ]
     task: ".*"
     required_labels:
       - "evergreen:e2e-default"
-  - variant_tags: [ "e2e_test_suite" ]
+  - variant_tags: [ "e2e_test_suite !legacy_static" ]
     task_tags: [ "e2e_light" ]
     required_labels:
       - "evergreen:e2e-light"
-  - variant_tags: [ "e2e_test_suite" ]
+  - variant_tags: [ "e2e_test_suite !legacy_static" ]
     task_tags: [ "e2e_medium" ]
     required_labels:
       - "evergreen:e2e-medium"
