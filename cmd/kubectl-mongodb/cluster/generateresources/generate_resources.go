@@ -31,9 +31,9 @@ func init() {
 	// via ClusterRole+ClusterRoleBinding (namespaced Roles never match a namespace-less request
 	// path). Namespaced-only member RBAC therefore cannot serve an operator watching all
 	// namespaces.
-	GenerateResourcesCmd.Flags().BoolVar(&flags.operatorClusterScoped, "operator-cluster-scoped", false, "Grant the operator access to all namespaces on this member cluster. Use when the operator is installed cluster-wide (watches all namespaces). Without this flag, the rendered operator permissions are namespaced Roles bound in each workload namespace. Pass it bare or as --operator-cluster-scoped=true|false. [optional]")
-	GenerateResourcesCmd.Flags().BoolVar(&flags.operatorTelemetry, "operator-telemetry", true, "Allow the operator to collect cluster-level telemetry on this member cluster. Enabled by default; pass --operator-telemetry=false to opt out. [optional]")
-	GenerateResourcesCmd.Flags().BoolVar(&flags.operatorClusterMongoDBRole, "operator-clustermongodbrole", false, "Grant the operator permissions to use ClusterMongoDBRole resources. Pass it bare or as --operator-clustermongodbrole=true|false. [optional]")
+	GenerateResourcesCmd.Flags().BoolVar(&flags.operatorClusterScoped, "operator-cluster-scoped", false, "Grant the operator access to all namespaces on this member cluster. Use when the operator is installed cluster-wide (watches all namespaces). Without this flag, the rendered operator permissions are namespaced Roles bound in each workload namespace. [optional]")
+	GenerateResourcesCmd.Flags().BoolVar(&flags.operatorTelemetry, "operator-telemetry", true, "Allow the operator to collect cluster-level telemetry on this member cluster. Pass --operator-telemetry=false to opt out. [optional]")
+	GenerateResourcesCmd.Flags().BoolVar(&flags.operatorClusterMongoDBRole, "operator-clustermongodbrole", false, "Grant the operator permissions to use ClusterMongoDBRole resources. [optional]")
 	GenerateResourcesCmd.Flags().StringVar(&flags.workloadImagePullSecrets, "workload-image-pull-secrets", "", "Name of an existing image pull Secret to set on the member-cluster workload ServiceAccounts, for pulling images from a private registry. The Secret must already exist in the workload namespace on the member cluster. [optional]")
 }
 
@@ -51,11 +51,6 @@ By default the operator's permissions are namespaced: each operator role is rend
 as a Role in every workload namespace (plus the operator namespace) with a
 RoleBinding alongside it. --operator-cluster-scoped switches to a ClusterRole with a
 single ClusterRoleBinding for a cluster-wide operator.
-
-Boolean flags (--operator-cluster-scoped, --operator-telemetry, --operator-clustermongodbrole)
-are switches: a bare flag means true, and an explicit value must be attached with '=',
-for example --operator-telemetry=false. A space-separated value such as
-'--operator-telemetry false' is not supported and is rejected.
 
 Example (operator watching a single namespace):
 
