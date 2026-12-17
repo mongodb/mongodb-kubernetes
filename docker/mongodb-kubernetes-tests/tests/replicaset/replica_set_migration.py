@@ -5,7 +5,7 @@ import pytest
 from kubetester import try_load
 from kubetester.kubetester import assert_statefulset_architecture, ensure_ent_version
 from kubetester.kubetester import fixture as load_fixture
-from kubetester.kubetester import get_migration_target_architecture, run_periodically
+from kubetester.kubetester import get_migration_target_architecture
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_proxy import wait_for_proxies
 from kubetester.mongotester import MongoDBBackgroundTester, MongoTester
@@ -22,12 +22,7 @@ skip_unless_static_ga = pytest.mark.skipif(
 
 
 def _new_cluster(namespace: str, version: str) -> MongoDB:
-    existing = MongoDB.from_yaml(load_fixture("replica-set.yaml"), namespace=namespace, name=MDB_RESOURCE_NAME)
-    if try_load(existing):
-        existing.delete()
-        run_periodically(lambda: not try_load(existing), timeout=600, msg=f"{MDB_RESOURCE_NAME} to be deleted")
-
-    resource = MongoDB.from_yaml(load_fixture("replica-set.yaml"), namespace=namespace, name=MDB_RESOURCE_NAME)
+    resource = MongoDB.from_yaml(load_fixture("replica-set.yaml"), namespace=namespace, name="rs-static-to-static-ga")
     resource.set_version(ensure_ent_version(version))
     resource["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = "static"
     return resource
@@ -102,7 +97,7 @@ def static_to_static_ga_health_checker(static_to_static_ga_mdb: MongoDB):
 
 
 @skip_unless_static_ga
-@pytest.mark.e2e_replica_set_migration
+@pytest.mark.e2e_replica_set_static_to_static_ga
 class TestReplicaSetMigrationStaticToStaticGA:
     def test_create_cluster(self, static_to_static_ga_mdb: MongoDB):
         static_to_static_ga_mdb.update()

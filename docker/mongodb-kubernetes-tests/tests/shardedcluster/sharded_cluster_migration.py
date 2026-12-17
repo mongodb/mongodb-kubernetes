@@ -5,7 +5,7 @@ import pytest
 from kubetester import try_load
 from kubetester.kubetester import assert_statefulset_architecture, ensure_ent_version
 from kubetester.kubetester import fixture as load_fixture
-from kubetester.kubetester import get_migration_target_architecture, is_multi_cluster, run_periodically
+from kubetester.kubetester import get_migration_target_architecture, is_multi_cluster
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_proxy import wait_for_sharded_proxies
 from kubetester.mongotester import MongoDBBackgroundTester, MongoTester
@@ -28,14 +28,7 @@ skip_unless_static_ga = pytest.mark.skipif(
 
 
 def _new_cluster(namespace: str, version: str) -> MongoDB:
-    existing = MongoDB.from_yaml(load_fixture("sharded-cluster.yaml"), namespace=namespace, name=MDB_RESOURCE_NAME)
-    if is_multi_cluster():
-        enable_multi_cluster_deployment(existing)
-    if try_load(existing):
-        existing.delete()
-        run_periodically(lambda: not try_load(existing), timeout=600, msg=f"{MDB_RESOURCE_NAME} to be deleted")
-
-    resource = MongoDB.from_yaml(load_fixture("sharded-cluster.yaml"), namespace=namespace, name=MDB_RESOURCE_NAME)
+    resource = MongoDB.from_yaml(load_fixture("sharded-cluster.yaml"), namespace=namespace, name="sc-static-to-static-ga")
     resource.set_version(ensure_ent_version(version))
     resource["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = "static"
     if is_multi_cluster():
@@ -137,7 +130,8 @@ def static_to_static_ga_health_checker(static_to_static_ga_mdb: MongoDB):
 
 
 @skip_unless_static_ga
-@pytest.mark.e2e_sharded_cluster_migration
+@pytest.mark.e2e_sharded_cluster_static_to_static_ga
+@pytest.mark.e2e_sharded_cluster_mc_static_to_static_ga
 class TestShardedClusterMigrationStaticToStaticGA:
     def test_create_cluster(self, static_to_static_ga_mdb: MongoDB):
         static_to_static_ga_mdb.update()
@@ -162,7 +156,7 @@ class TestShardedClusterMigrationStaticToStaticGA:
         for statefulset in _statefulsets(static_to_static_ga_mdb):
             assert_statefulset_architecture(statefulset, "static-ga")
 
-    def test_proxy_serves_the_mongod_processes(self, static_to_static_ga_mdb: MongoDB, namespace: str):
+    def test_proxies_run_the_main_processes(self, static_to_static_ga_mdb: MongoDB, namespace: str):
         clients = get_member_cluster_clients_using_cluster_mapping(static_to_static_ga_mdb.name, namespace)
         wait_for_sharded_proxies(static_to_static_ga_mdb, namespace, clients)
 

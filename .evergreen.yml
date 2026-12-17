@@ -1546,6 +1546,19 @@ task_groups:
     tasks:
       - e2e_om_ops_manager_upgrade
 
+  - name: e2e_static_to_static_ga_task_group
+    max_hosts: -1
+    <<: [ *setup_group, *setup_and_teardown_task, *teardown_group ]
+    tasks:
+      - e2e_replica_set_static_to_static_ga
+      - e2e_sharded_cluster_static_to_static_ga
+
+  - name: e2e_static_multi_cluster_static_to_static_ga_task_group
+    max_hosts: -1
+    <<: [ *setup_group_multi_cluster, *setup_and_teardown_task, *teardown_group ]
+    tasks:
+      - e2e_sharded_cluster_mc_static_to_static_ga
+
   # Multi-cluster MongoDBSearch tests that need a self-hosted Ops Manager:
   # the metrics forwarder requires OM >= 8.0.25, so these cannot run on the
   # cloud-qa multi-cluster variants.
@@ -2076,6 +2089,7 @@ buildvariants:
       - name: e2e_static_ops_manager_kind_only_task_group
       - name: e2e_static_ops_manager_kind_6_0_only_task_group
       - name: e2e_ops_manager_upgrade_only_task_group
+      - name: e2e_static_to_static_ga_task_group
       # e2e_operator_upgrade_only_task_group omitted for the same reason as in
       # e2e_om90_kind_ubi above.
 
@@ -2431,6 +2445,7 @@ buildvariants:
     tasks:
       - name: e2e_static_multi_cluster_om_appdb_task_group
       - name: e2e_static_multi_cluster_om_appdb_ops_manager_upgrade_task_group
+      - name: e2e_static_multi_cluster_static_to_static_ga_task_group
 
   # The devcontainer worktrees, on demand only: the patch alias `devcontainer` or the PR label `evergreen:devcontainer`.
   # No image dependency: the tasks use the :latest images.
