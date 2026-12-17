@@ -197,7 +197,7 @@ subjects:
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: mongodb-kubernetes-operator-mongodb-webhook-cr
+  name: mongodb-kubernetes-operator-webhook-mongodb
 rules:
   - apiGroups:
       - "admissionregistration.k8s.io"
@@ -224,11 +224,11 @@ rules:
 kind: ClusterRoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: mongodb-kubernetes-operator-mongodb-webhook-crb
+  name: mongodb-kubernetes-operator-webhook-mongodb
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: mongodb-kubernetes-operator-mongodb-webhook-cr
+  name: mongodb-kubernetes-operator-webhook-mongodb
 subjects:
   - kind: ServiceAccount
     name: mongodb-kubernetes-operator
