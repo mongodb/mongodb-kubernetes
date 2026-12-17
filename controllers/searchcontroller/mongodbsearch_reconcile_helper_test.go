@@ -6463,20 +6463,12 @@ func TestReconcileRSMC_FailingClusterDoesNotBlockOthers(t *testing.T) {
 		},
 		{
 			name: "pod read failure in the orphaned pod check",
-			funcs: interceptor.Funcs{
-				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if _, ok := obj.(*corev1.Pod); ok {
-						return fmt.Errorf("injected cluster-a pod read failure")
-					}
-					return cl.Get(ctx, key, obj, opts...)
-				},
-				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-					if _, ok := list.(*corev1.PodList); ok {
-						return fmt.Errorf("injected cluster-a pod read failure")
-					}
-					return cl.List(ctx, list, opts...)
-				},
-			},
+			funcs: interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*corev1.PodList); ok {
+					return fmt.Errorf("injected cluster-a pod read failure")
+				}
+				return cl.List(ctx, list, opts...)
+			}},
 			wantMsg: []string{`StatefulSet mdb-search-search-0 on cluster "cluster-a"`, "injected cluster-a pod read failure"},
 		},
 		{

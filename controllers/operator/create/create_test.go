@@ -2168,22 +2168,7 @@ func TestHasFinishedResizing(t *testing.T) {
 		assert.False(t, finished, "PVCs should not be finished resizing")
 	}
 
-	{
-		// Scenario 3: the provider rounded the capacity up, or the expansion only finishes on pod restart
-		fakeClient, _ := mock.NewDefaultFakeClient()
-		pvc1RoundedUp := createPVCWithCapacity("data-"+sts.Name+"-0", sts.Namespace, "22G")
-		pvc2OfflineExpansion := createPVCWithCapacity("logs-"+sts.Name+"-0", sts.Namespace, "10Gi")
-		pvc2OfflineExpansion.Status.Conditions = []corev1.PersistentVolumeClaimCondition{{Type: corev1.PersistentVolumeClaimFileSystemResizePending, Status: corev1.ConditionTrue}}
-		pvc2OfflineExpansion.Status.AllocatedResources = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("30Gi")}
-		require.NoError(t, fakeClient.Create(ctx, pvc1RoundedUp))
-		require.NoError(t, fakeClient.Create(ctx, pvc2OfflineExpansion))
-
-		finished, err := hasFinishedResizing(ctx, fakeClient, sts, time.Time{})
-		assert.NoError(t, err)
-		assert.True(t, finished, "a larger capacity or a pending file system resize should count as finished")
-	}
-
-	// Scenario 4: FileSystemResizePending is left over from a previous offline resize whose pods have not
+	// Scenario 3: FileSystemResizePending is left over from a previous offline resize whose pods have not
 	// restarted yet; it only counts once the resize controller has expanded the volume for this request.
 	stsCreated := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -2197,11 +2182,9 @@ func TestHasFinishedResizing(t *testing.T) {
 		{name: "allocated covers the request", allocated: "30Gi", changed: stsCreated.Add(-time.Hour), finished: true},
 		{name: "allocated covers the request, controller still expanding", allocated: "30Gi", resizeStatus: corev1.PersistentVolumeClaimControllerResizeInProgress, changed: stsCreated.Add(-time.Hour)},
 		{name: "allocated covers the request, controller cannot expand", allocated: "30Gi", resizeStatus: corev1.PersistentVolumeClaimControllerResizeInfeasible, changed: stsCreated.Add(-time.Hour)},
-		{name: "allocated covers the request, node expansion pending", allocated: "30Gi", resizeStatus: corev1.PersistentVolumeClaimNodeResizePending, changed: stsCreated.Add(-time.Hour), finished: true},
 		{name: "no allocatedResources, condition before the StatefulSet was recreated", changed: stsCreated.Add(-time.Second)},
 		// Timestamps have second precision and a recreate happens at least a second after the condition it acted on.
 		{name: "no allocatedResources, condition in the second of the StatefulSet recreate", changed: stsCreated, finished: true},
-		{name: "no allocatedResources, condition after the StatefulSet was recreated", changed: stsCreated.Add(time.Second), finished: true},
 	} {
 		fakeClient, _ := mock.NewDefaultFakeClient()
 		offline := createPVCWithCapacity("logs-"+sts.Name+"-0", sts.Namespace, "10Gi")

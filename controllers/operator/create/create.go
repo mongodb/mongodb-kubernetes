@@ -498,14 +498,10 @@ func hasFinishedResizing(ctx context.Context, memberClient kubernetesClient.Clie
 	return finishedResizing, nil
 }
 
-// pvcFinishedResizing reports whether the volume is expanded to at least the requested size: providers
-// may round the capacity up. Offline-only expansion keeps the old capacity with FileSystemResizePending
-// until the pod restarts, which the rolling restart after the StatefulSet recreate does.
-//
-// The condition can be left over from a previous offline resize whose pods have not restarted yet, so it
-// only counts for this request when allocatedResources, which the resize controller sets when it starts
-// an expansion, covers the requested size and the controller side of that expansion is done. Resizers that
-// do not set allocatedResources fall back to the condition not predating the existing StatefulSet.
+// pvcFinishedResizing reports whether the volume reached at least the requested size (providers may round
+// up), or waits only for the pod restart after the recreate to expand its file system (FileSystemResizePending).
+// That condition can be left over from an earlier offline resize, so it counts only when allocatedResources covers
+// this request and the controller side is done or, without allocatedResources, when it does not predate the StatefulSet.
 func pvcFinishedResizing(p corev1.PersistentVolumeClaim, requested resource.Quantity, stsCreated time.Time) bool {
 	if p.Status.Capacity.Storage().Cmp(requested) >= 0 {
 		return true
