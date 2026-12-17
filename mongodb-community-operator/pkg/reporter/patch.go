@@ -4,18 +4,17 @@ import (
 	"context"
 	"encoding/json"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // ExecutionAnnotation carries the agent's execution state on the reporter's own Pod.
 const ExecutionAnnotation = "agent.mongodb.com/execution"
 
-// patchExecutionAnnotation writes the execution state with a JSON merge patch. Unlike the JSON patch the
-// readiness probe uses, a merge patch keeps annotations written concurrently by others instead of failing
-// on a missing annotations map or wiping a concurrent update. The Pod UID in the patch is checked by the API
-// server, so a late patch from a replaced Pod cannot land on its successor, which has the same name.
+// patchExecutionAnnotation uses a merge patch so annotations written by others are kept. The Pod UID makes a
+// late patch from a replaced Pod fail instead of landing on its successor, which has the same name.
 func patchExecutionAnnotation(ctx context.Context, client kubernetes.Interface, config Config, state ExecutionState) error {
 	value, err := json.Marshal(state)
 	if err != nil {

@@ -16,7 +16,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
-	"github.com/mongodb/mongodb-kubernetes/pkg/reporter"
+	"github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/pkg/reporter"
 )
 
 const defaultHealthFilePath = "/var/log/mongodb-mms-automation/healthstatus/agent-health-status.json"

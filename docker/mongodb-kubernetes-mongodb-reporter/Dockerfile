@@ -6,13 +6,13 @@ COPY go.mod go.sum ./
 
 RUN go mod download
 
-COPY cmd/mongodb-reporter ./cmd/mongodb-reporter
-COPY pkg/reporter ./pkg/reporter
+COPY mongodb-community-operator/cmd/reporter ./mongodb-community-operator/cmd/reporter
+COPY mongodb-community-operator/pkg/reporter ./mongodb-community-operator/pkg/reporter
 COPY mongodb-community-operator/pkg/readiness/health ./mongodb-community-operator/pkg/readiness/health
 
 ARG TARGETOS
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -a -o /data/mongodb-reporter ./cmd/mongodb-reporter
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -a -o /data/mongodb-reporter ./mongodb-community-operator/cmd/reporter
 
 FROM registry.access.redhat.com/ubi9/ubi-minimal
 
