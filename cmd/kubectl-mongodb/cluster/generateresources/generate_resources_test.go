@@ -159,19 +159,73 @@ func TestBooleanFlagsReachRenderedRBAC(t *testing.T) {
 		args []string
 		want renderedRBAC
 	}{
-		{name: "defaults", want: defaults},
-		{name: "cluster-scoped bare", args: []string{"--operator-cluster-scoped"}, want: with(clusterScoped)},
-		{name: "cluster-scoped=true", args: []string{"--operator-cluster-scoped=true"}, want: with(clusterScoped)},
-		{name: "cluster-scoped=false", args: []string{"--operator-cluster-scoped=false"}, want: defaults},
-		{name: "cluster-scoped bare before another flag", args: []string{"--operator-cluster-scoped", "--workload-namespaces=om,mdb"}, want: with(clusterScoped)},
-		{name: "telemetry bare", args: []string{"--operator-telemetry"}, want: defaults},
-		{name: "telemetry=true", args: []string{"--operator-telemetry=true"}, want: defaults},
-		{name: "telemetry=false", args: []string{"--operator-telemetry=false"}, want: with(noTelemetry)},
-		{name: "telemetry bare before another flag", args: []string{"--operator-telemetry", "--operator-cluster-scoped"}, want: with(clusterScoped)},
-		{name: "clustermongodbrole bare", args: []string{"--operator-clustermongodbrole"}, want: with(clusterMongoRole)},
-		{name: "clustermongodbrole=true", args: []string{"--operator-clustermongodbrole=true"}, want: with(clusterMongoRole)},
-		{name: "clustermongodbrole=false", args: []string{"--operator-clustermongodbrole=false"}, want: defaults},
-		{name: "clustermongodbrole bare before another flag", args: []string{"--operator-clustermongodbrole", "--operator-telemetry=false"}, want: with(func(r *renderedRBAC) { noTelemetry(r); clusterMongoRole(r) })},
+		{
+			name: "defaults",
+			want: defaults,
+		},
+		{
+			name: "cluster-scoped bare",
+			args: []string{"--operator-cluster-scoped"},
+			want: with(clusterScoped),
+		},
+		{
+			name: "cluster-scoped=true",
+			args: []string{"--operator-cluster-scoped=true"},
+			want: with(clusterScoped),
+		},
+		{
+			name: "cluster-scoped=false",
+			args: []string{"--operator-cluster-scoped=false"},
+			want: defaults,
+		},
+		{
+			name: "cluster-scoped bare before another flag",
+			args: []string{"--operator-cluster-scoped", "--workload-namespaces=om,mdb"},
+			want: with(clusterScoped),
+		},
+		{
+			name: "telemetry bare",
+			args: []string{"--operator-telemetry"},
+			want: defaults,
+		},
+		{
+			name: "telemetry=true",
+			args: []string{"--operator-telemetry=true"},
+			want: defaults,
+		},
+		{
+			name: "telemetry=false",
+			args: []string{"--operator-telemetry=false"},
+			want: with(noTelemetry),
+		},
+		{
+			name: "telemetry bare before another flag",
+			args: []string{"--operator-telemetry", "--operator-cluster-scoped"},
+			want: with(clusterScoped),
+		},
+		{
+			name: "clustermongodbrole bare",
+			args: []string{"--operator-clustermongodbrole"},
+			want: with(clusterMongoRole),
+		},
+		{
+			name: "clustermongodbrole=true",
+			args: []string{"--operator-clustermongodbrole=true"},
+			want: with(clusterMongoRole),
+		},
+		{
+			name: "clustermongodbrole=false",
+			args: []string{"--operator-clustermongodbrole=false"},
+			want: defaults,
+		},
+		{
+			name: "clustermongodbrole bare before another flag",
+			args: []string{"--operator-clustermongodbrole", "--operator-telemetry=false"},
+			want: with(func(r *renderedRBAC) {
+				noTelemetry(r)
+				clusterMongoRole(r)
+			}),
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

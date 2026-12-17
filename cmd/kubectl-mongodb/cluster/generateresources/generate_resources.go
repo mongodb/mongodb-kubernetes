@@ -62,7 +62,7 @@ kubectl-mongodb cluster generate-resources --member-cluster=cluster-east --opera
 `,
 	Args: func(_ *cobra.Command, args []string) error {
 		if len(args) > 0 {
-			return xerrors.Errorf("unexpected arguments %q: this command takes flags only; boolean flags take their value as --flag=value, for example --operator-telemetry=false", args)
+			return xerrors.Errorf("unexpected arguments %q: this command takes flags only; to attach a value, use --flag=value (for example, --operator-telemetry=false)", args)
 		}
 		return nil
 	},
