@@ -16,6 +16,12 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 )
 
+func TestMongoDBUnmarshalJSONInitializesPodSpec(t *testing.T) {
+	var mongoDB MongoDB
+	assert.NoError(t, json.Unmarshal([]byte(`{}`), &mongoDB))
+	assert.NotNil(t, mongoDB.Spec.PodSpec)
+}
+
 func TestOpsManagerDeploymentName(t *testing.T) {
 	tests := map[string]struct {
 		spec MongoDbSpec
