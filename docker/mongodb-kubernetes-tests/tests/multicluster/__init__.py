@@ -1,5 +1,5 @@
 import os
-from typing import Dict, List, Optional
+from typing import Dict, List, NamedTuple, Optional
 
 from kubetester.create_or_replace_from_yaml import create_or_replace_from_yaml
 from kubetester.helm import helm_template
@@ -8,6 +8,26 @@ from tests import test_logger
 from tests.constants import LOCAL_HELM_CHART_DIR
 
 logger = test_logger.get_test_logger(__name__)
+
+
+class MemberClusterRBACNames(NamedTuple):
+    operator_role: str
+    operator_role_binding: str
+    telemetry_cluster_role: str
+    telemetry_cluster_role_binding: str
+    clustermongodbrole_cluster_role: str
+    clustermongodbrole_cluster_role_binding: str
+
+
+def member_cluster_rbac_names(operator_namespace: str) -> MemberClusterRBACNames:
+    return MemberClusterRBACNames(
+        operator_role=f"mck-member-role-{operator_namespace}",
+        operator_role_binding=f"mck-member-role-{operator_namespace}-binding",
+        telemetry_cluster_role=f"mck-member-telemetry-{operator_namespace}",
+        telemetry_cluster_role_binding=f"mck-member-telemetry-{operator_namespace}-binding",
+        clustermongodbrole_cluster_role=f"mck-member-clustermongodbrole-{operator_namespace}",
+        clustermongodbrole_cluster_role_binding=f"mck-member-clustermongodbrole-{operator_namespace}-binding",
+    )
 
 
 def prepare_multi_cluster_namespaces(

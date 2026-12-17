@@ -16,8 +16,8 @@ Template used directly by Helm and by kubectl plugin when rendering RBAC for mem
     override RBAC from base installation (usually managed by Helm or OLM).
     */ -}}
     {{- $memberPrefix := "mck-member" }}
-    {{- $clusterRoleName = printf "%s-cluster-telemetry" $memberPrefix }}
-    {{- $bindingName = printf "%s-cluster-telemetry-binding" $memberPrefix }}
+    {{- $clusterRoleName = printf "%s-telemetry-%s" $memberPrefix $operatorNamespace }}
+    {{- $bindingName = printf "%s-telemetry-%s-binding" $memberPrefix $operatorNamespace }}
     {{- $saName = printf "%s-sa" $memberPrefix }}
 {{- end }}
 
