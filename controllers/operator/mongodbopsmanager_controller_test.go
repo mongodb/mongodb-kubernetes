@@ -4638,7 +4638,7 @@ func buildAppDBManagedAutomationConfig(t *testing.T, ctx context.Context, c kube
 	}
 	r, err := newAppDbReconciler(ctx, c, om, nil, zap.S())
 	require.NoError(t, err)
-	ac, err := r.buildAppDbAutomationConfig(ctx, om, nil, "", multicluster.LegacyCentralClusterName, zap.S())
+	ac, err := r.buildAppDbAutomationConfig(ctx, om, nil, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 	require.NoError(t, err)
 	return ac
 }

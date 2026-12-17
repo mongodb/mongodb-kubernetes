@@ -92,6 +92,7 @@ const (
 	DatabaseContainerName          = "mongodb-enterprise-database"
 	AgentContainerName             = "mongodb-agent"
 	MongodbContainerName           = "mongod"
+	ReporterContainerName          = "mongodb-reporter"
 	AgentContainerUtilitiesName    = "mongodb-agent-operator-utilities"
 	InitOpsManagerContainerName    = "mongodb-kubernetes-init-ops-manager"
 	PvcNameData                    = "data"
@@ -226,6 +227,10 @@ const (
 	// MongodbProxyImageEnv is the full reference (registry/name:tag or digest) of the mongodb-proxy image.
 	// The image is mounted as an OCI image volume into the container that runs mongod/mongos.
 	MongodbProxyImageEnv = "MDB_MONGODB_PROXY_IMAGE"
+
+	// MongodbReporterImageEnv is the full reference of the mongodb-reporter image, the sidecar that publishes the
+	// agent state on its pod in headless deployments.
+	MongodbReporterImageEnv = "MDB_MONGODB_REPORTER_IMAGE"
 
 	MdbWebhookRegisterConfigurationEnv = "MDB_WEBHOOK_REGISTER_CONFIGURATION"
 	MdbWebhookPortEnv                  = "MDB_WEBHOOK_PORT"

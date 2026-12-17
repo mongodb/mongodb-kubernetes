@@ -9,7 +9,9 @@ import (
 
 const (
 	appdbClusterFilePath                = "/var/lib/automation/config/cluster-config.json"
-	appdbAgentHealthStatusFilePathValue = "/var/log/mongodb-mms-automation/healthstatus/agent-health-status.json"
+	appdbHealthStatusVolumeName         = "healthstatus"
+	appdbAgentHealthStatusDir           = "/var/log/mongodb-mms-automation/healthstatus"
+	appdbAgentHealthStatusFilePathValue = appdbAgentHealthStatusDir + "/agent-health-status.json"
 	appdbAutomationAgentOptions         = " -skipMongoStart -noDaemonize -useLocalMongoDbTools"
 	appdbAutomationAgentProxyOptions    = " -operatorMode -" + mongodProxyAddressFlag + "=" + MongodbProxyAddress + " -" + mongodbToolsPathFlag + "=" + agentToolsPath
 

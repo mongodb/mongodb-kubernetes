@@ -558,6 +558,50 @@ func TestAppDbStatefulSet_StaticGAWiresLocalAutomationConfig(t *testing.T) {
 	assert.True(t, containerMountsVolume(agent.VolumeMounts, "automation-config"))
 }
 
+func TestAppDbStatefulSet_StaticGAReporterSidecar(t *testing.T) {
+	tests := []struct {
+		name          string
+		reporterImage string
+		wantReporter  bool
+	}{
+		{name: "reporter image set", reporterImage: "mongodb-reporter:1.0.0", wantReporter: true},
+		{name: "no reporter image", reporterImage: "", wantReporter: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			om := omv1.NewOpsManagerBuilderDefault().Build()
+			opts := AppDBStatefulSetOptions{MongodbProxyImage: "mongodb-proxy:1.0.0", MongodbReporterImage: tt.reporterImage}
+			sts, err := AppDbStatefulSet(*om, nil, opts,
+				scalers.GetAppDBScaler(om, multicluster.LegacyCentralClusterName, 0, nil),
+				appsv1.OnDeleteStatefulSetStrategyType, architectures.StaticGA, zap.S())
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantReporter, HasAgentInfraRevisionEnv(sts))
+			var reporter *corev1.Container
+			for i, c := range sts.Spec.Template.Spec.Containers {
+				if c.Name == util.ReporterContainerName {
+					reporter = &sts.Spec.Template.Spec.Containers[i]
+				}
+			}
+			if !tt.wantReporter {
+				assert.Nil(t, reporter)
+				return
+			}
+			require.NotNil(t, reporter)
+			assert.Equal(t, tt.reporterImage, reporter.Image)
+			assert.Equal(t, []string{"-health-file=" + appdbAgentHealthStatusFilePathValue}, reporter.Args)
+			envs := map[string]string{}
+			for _, e := range reporter.Env {
+				envs[e.Name] = e.ValueFrom.FieldRef.FieldPath
+			}
+			assert.Equal(t, map[string]string{"POD_NAME": "metadata.name", "POD_NAMESPACE": "metadata.namespace", "POD_UID": "metadata.uid"}, envs)
+			require.Len(t, reporter.VolumeMounts, 1)
+			assert.Equal(t, "healthstatus", reporter.VolumeMounts[0].Name)
+			assert.True(t, reporter.VolumeMounts[0].ReadOnly)
+		})
+	}
+}
+
 func TestAppDbStatefulSet_StaticGARequiresProxyImage(t *testing.T) {
 	om := omv1.NewOpsManagerBuilderDefault().Build()
 	_, err := AppDbStatefulSet(*om, nil, AppDBStatefulSetOptions{},

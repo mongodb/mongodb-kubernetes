@@ -600,7 +600,7 @@ func (r *ReconcileAppDbReplicaSet) shouldReconcileAppDB(ctx context.Context, ops
 		return true, nil
 	}
 
-	desiredAc, err := r.buildAppDbAutomationConfig(ctx, opsManager, nil, UnusedPrometheusConfiguration, memberCluster.Name, log)
+	desiredAc, err := r.buildAppDbAutomationConfig(ctx, opsManager, nil, UnusedPrometheusConfiguration, memberCluster.Name, nil, log)
 	if err != nil {
 		return false, xerrors.Errorf("error building AppDB Automation Config: %w", err)
 	}
@@ -943,11 +943,12 @@ func (r *ReconcileAppDbReplicaSet) ReconcileAppDB(ctx context.Context, opsManage
 	}
 
 	appdbOpts := construct.AppDBStatefulSetOptions{
-		InitAppDBImage:    images.ContainerImage(r.imageUrls, util.InitDatabaseImageUrlEnv, r.initDatabaseVersion),
-		MongodbImage:      images.GetOfficialImage(r.imageUrls, opsManager.Spec.AppDB.Version, opsManager.GetAnnotations(), r.defaultArchitecture, r.defaultImageType),
-		CustomAgentURL:    r.customAgentURL,
-		MongodbProxyImage: r.mongodbProxyImage,
-		ImagePullPolicy:   r.imagePullPolicy,
+		InitAppDBImage:       images.ContainerImage(r.imageUrls, util.InitDatabaseImageUrlEnv, r.initDatabaseVersion),
+		MongodbImage:         images.GetOfficialImage(r.imageUrls, opsManager.Spec.AppDB.Version, opsManager.GetAnnotations(), r.defaultArchitecture, r.defaultImageType),
+		CustomAgentURL:       r.customAgentURL,
+		MongodbProxyImage:    r.mongodbProxyImage,
+		MongodbReporterImage: r.imageUrls[util.MongodbReporterImageEnv],
+		ImagePullPolicy:      r.imagePullPolicy,
 	}
 	if architectures.IsRunningStaticArchitecture(opsManager.Annotations, r.defaultArchitecture) {
 		if !rs.PodSpec.IsAgentImageOverridden() {
@@ -1031,6 +1032,9 @@ func (r *ReconcileAppDbReplicaSet) ReconcileAppDB(ctx context.Context, opsManage
 	}
 
 	workflowStatus = reconcileDatabaseRollout(publishAutomationConfigFirst, managedCABundleChange, updateAutomationConfig, reconcileStatefulSets)
+	if workflowStatus.IsOK() && r.usesHeadlessRestarts(opsManager) {
+		workflowStatus = r.reconcileAppDBRestarts(ctx, opsManager, &podVars, appdbOpts, log)
+	}
 
 	if !workflowStatus.IsOK() {
 		return r.updateStatus(ctx, opsManager, workflowStatus, log, appDbStatusOption)
@@ -1171,15 +1175,33 @@ func (r *ReconcileAppDbReplicaSet) deployAutomationConfigAndWaitForAgentsReachGo
 		log.Infof("Skipping waiting for all agents to reach the goal state because not all stateful sets are created yet or the rollout is pending.")
 		return workflow.OK()
 	}
+	if r.usesHeadlessRestarts(opsManager) {
+		parked, err := r.anyAppDBAgentParked(ctx, opsManager, configVersion)
+		if err != nil {
+			return workflow.Failed(err)
+		}
+		if parked {
+			log.Info("Skipping waiting for the goal state: an agent waits for its pod to be replaced")
+			return workflow.OK()
+		}
+	}
 	// We have to separate automation config deployment from agent goal checks.
 	// Waiting for agents' goal state without updating config in other clusters could end up with a deadlock situation.
 	return r.allAgentsReachedGoalState(ctx, opsManager, configVersion, log)
 }
 
 func (r *ReconcileAppDbReplicaSet) deployAutomationConfigOnHealthyClusters(ctx context.Context, log *zap.SugaredLogger, opsManager *omv1.MongoDBOpsManager, podVars *env.PodEnvVars, appdbOpts construct.AppDBStatefulSetOptions) (int, workflow.Status) {
+	var desiredInfraRevisions map[string]string
+	if r.usesHeadlessRestarts(opsManager) {
+		revisions, err := r.appDBDesiredInfraRevisions(ctx, opsManager)
+		if err != nil {
+			return 0, workflow.Failed(err)
+		}
+		desiredInfraRevisions = revisions
+	}
 	configVersions := map[int]struct{}{}
 	for _, memberCluster := range r.helper.GetHealthyMemberClusters() {
-		if configVersion, workflowStatus := r.deployAutomationConfig(ctx, opsManager, podVars, appdbOpts.PrometheusTLSCertHash, memberCluster, log); !workflowStatus.IsOK() {
+		if configVersion, workflowStatus := r.deployAutomationConfig(ctx, opsManager, podVars, appdbOpts.PrometheusTLSCertHash, memberCluster, desiredInfraRevisions, log); !workflowStatus.IsOK() {
 			return 0, workflowStatus
 		} else {
 			log.Infof("Deployed Automation Config version: %d in cluster: %s", configVersion, memberCluster.Name)
@@ -1621,7 +1643,7 @@ func (r *ReconcileAppDbReplicaSet) managedOpsManagerCABundleHash(ctx context.Con
 	return caHash, nil
 }
 
-func (r *ReconcileAppDbReplicaSet) buildAppDbAutomationConfig(ctx context.Context, opsManager *omv1.MongoDBOpsManager, podVars *env.PodEnvVars, prometheusCertHash string, memberClusterName string, log *zap.SugaredLogger) (automationconfig.AutomationConfig, error) {
+func (r *ReconcileAppDbReplicaSet) buildAppDbAutomationConfig(ctx context.Context, opsManager *omv1.MongoDBOpsManager, podVars *env.PodEnvVars, prometheusCertHash string, memberClusterName string, desiredInfraRevisions map[string]string, log *zap.SugaredLogger) (automationconfig.AutomationConfig, error) {
 	rs := opsManager.Spec.AppDB
 	domain := getDomain(rs.ServiceName(), opsManager.Namespace, opsManager.Spec.GetClusterDomain())
 
@@ -1757,6 +1779,10 @@ func (r *ReconcileAppDbReplicaSet) buildAppDbAutomationConfig(ctx context.Contex
 			}
 		}).
 		AddModifications(prometheusModification)
+
+	if desiredInfraRevisions != nil {
+		builder.AddModifications(setDesiredInfraRevisions(desiredInfraRevisions))
+	}
 
 	if opsManager.Spec.AppDB.IsMultiCluster() {
 		builder.SetDomain(fmt.Sprintf("%s.svc.%s", opsManager.Namespace, opsManager.Spec.GetClusterDomain()))
@@ -2423,10 +2449,10 @@ func (r *ReconcileAppDbReplicaSet) publishACVersionAsConfigMap(ctx context.Conte
 
 // deployAutomationConfig updates the Automation Config secret if necessary and waits for the pods to fall to "not ready"
 // In this case the next StatefulSet update will be safe as the rolling upgrade will wait for the pods to get ready
-func (r *ReconcileAppDbReplicaSet) deployAutomationConfig(ctx context.Context, opsManager *omv1.MongoDBOpsManager, podVars *env.PodEnvVars, prometheusCertHash string, memberCluster multicluster.MemberCluster, log *zap.SugaredLogger) (int, workflow.Status) {
+func (r *ReconcileAppDbReplicaSet) deployAutomationConfig(ctx context.Context, opsManager *omv1.MongoDBOpsManager, podVars *env.PodEnvVars, prometheusCertHash string, memberCluster multicluster.MemberCluster, desiredInfraRevisions map[string]string, log *zap.SugaredLogger) (int, workflow.Status) {
 	rs := opsManager.Spec.AppDB
 
-	config, err := r.buildAppDbAutomationConfig(ctx, opsManager, podVars, prometheusCertHash, memberCluster.Name, log)
+	config, err := r.buildAppDbAutomationConfig(ctx, opsManager, podVars, prometheusCertHash, memberCluster.Name, desiredInfraRevisions, log)
 	if err != nil {
 		return 0, workflow.Failed(err)
 	}
@@ -2476,10 +2502,35 @@ func (r *ReconcileAppDbReplicaSet) deployStatefulSet(ctx context.Context, opsMan
 		}
 
 		updateStrategy := r.GetAppDBUpdateStrategyType(opsManager)
+		headlessRestarts := r.usesHeadlessRestarts(opsManager)
+		if headlessRestarts {
+			existing, err := memberCluster.Client.GetStatefulSet(ctx, opsManager.AppDBStatefulSetObjectKey(memberCluster.Index))
+			if err != nil && !apiErrors.IsNotFound(err) {
+				return workflow.Failed(err)
+			}
+			var existingSts *appsv1.StatefulSet
+			if err == nil {
+				existingSts = &existing
+			}
+			updateStrategy = appDBUpdateStrategy(existingSts)
+		}
 
 		appDbSts, err := construct.AppDbStatefulSet(*opsManager, &podVars, appdbOpts, scaler, updateStrategy, r.defaultArchitecture, log)
 		if err != nil {
 			return workflow.Failed(xerrors.Errorf("can't construct AppDB Statefulset: %w", err))
+		}
+		if headlessRestarts {
+			if !runsReporter(appDbSts) {
+				return workflow.Invalid("static-ga AppDB requires the %s container and the agent env %s", util.ReporterContainerName, util.InfraRevisionEnv)
+			}
+			if appDbSts.Spec.UpdateStrategy.Type != updateStrategy {
+				return workflow.Invalid("static-ga AppDB manages the StatefulSet update strategy, remove the updateStrategy override")
+			}
+			if updateStrategy == appsv1.OnDeleteStatefulSetStrategyType {
+				if err := validateStaticGAStatefulSet(appDbSts); err != nil {
+					return workflow.Invalid("%s", err.Error())
+				}
+			}
 		}
 
 		mutatedSts, deployStatus := r.deployStatefulSetInMemberCluster(ctx, opsManager, appDbSts, memberCluster.Name, log)
@@ -2488,9 +2539,19 @@ func (r *ReconcileAppDbReplicaSet) deployStatefulSet(ctx context.Context, opsMan
 		}
 
 		expectedGeneration := mutatedSts.GetGeneration()
+		if headlessRestarts && updateStrategy == appsv1.OnDeleteStatefulSetStrategyType {
+			// The revisions published next must come from this spec, not from a cache that hasn't seen it yet.
+			revision, err := statefulset.GetUpdateRevision(ctx, opsManager.Namespace, opsManager.Spec.AppDB.NameForCluster(memberCluster.Index), &expectedGeneration, memberCluster.Client)
+			if err != nil {
+				return workflow.Failed(err)
+			}
+			if revision == "" {
+				return workflow.Pending("StatefulSet %s revision is not available yet", opsManager.Spec.AppDB.NameForCluster(memberCluster.Index)).WithRetry(3)
+			}
+		}
 		statefulsetStatus := statefulset.GetStatefulSetStatus(ctx, opsManager.Namespace, opsManager.Spec.AppDB.NameForCluster(memberCluster.Index), expectedGeneration, memberCluster.Client)
 
-		if statefulsetStatus.IsOK() {
+		if statefulsetStatus.IsOK() && !headlessRestarts {
 			if err := statefulset.ResetUpdateStrategy(ctx, opsManager.GetVersionedImplForMemberCluster(r.helper.getMemberClusterIndex(memberCluster.Name)), memberCluster.Client); err != nil {
 				return workflow.Failed(xerrors.Errorf("can't reset AppDB StatefulSet UpdateStrategyType: %w", err))
 			}
