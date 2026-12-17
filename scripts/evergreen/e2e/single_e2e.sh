@@ -21,6 +21,12 @@ if [[ -z "${MDB_MONGODB_PROXY_IMAGE:-}" ]]; then
     export MDB_MONGODB_PROXY_IMAGE
 fi
 
+# Only tests that pass it to the operator use the reporter image.
+if [[ -z "${MDB_MONGODB_REPORTER_IMAGE:-}" ]]; then
+    MDB_MONGODB_REPORTER_IMAGE="${REGISTRY}/mongodb-kubernetes-mongodb-reporter:${OPERATOR_VERSION}"
+    export MDB_MONGODB_REPORTER_IMAGE
+fi
+
 
 # Create a kubeconfig secret so the test pod can use kubectl / kubectl-mongodb.
 # Multi-cluster tests already do this in configure_multi_cluster_environment;
@@ -115,6 +121,7 @@ deploy_test_app() {
         "--set" "mdbDefaultArchitecture=${MDB_DEFAULT_ARCHITECTURE:-non-static}"
         "--set" "mdbDefaultImageType=${MDB_DEFAULT_IMAGE_TYPE:-}"
         "--set" "mongodbProxyImage=${MDB_MONGODB_PROXY_IMAGE:-}"
+        "--set" "mongodbReporterImage=${MDB_MONGODB_REPORTER_IMAGE:-}"
         "--set" "clusterDomain=${CLUSTER_DOMAIN:-cluster.local}"
         "--set" "kindMetallbRanges.single=${KIND_METALLB_RANGE_SINGLE}"
         "--set" "kindMetallbRanges.operator=${KIND_METALLB_RANGE_OPERATOR}"

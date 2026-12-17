@@ -188,6 +188,7 @@ spec:
     {{- $mongodbImageEnv := "MONGODB_IMAGE" -}}
     {{- $initDatabaseVersion := print .Values.initDatabase.version (.Values.build | default "") -}}
     {{- $mongodbProxyImageEnv := "MDB_MONGODB_PROXY_IMAGE" -}}
+    {{- $mongodbReporterImageEnv := "MDB_MONGODB_REPORTER_IMAGE" -}}
     {{- $databaseVersion := print .Values.database.version (.Values.build | default "") -}}
     {{- $initOpsManagerVersion := print .Values.initOpsManager.version (.Values.build | default "") -}}
     {{- $agentVersion := .Values.agent.version }}
@@ -203,6 +204,10 @@ spec:
             {{- if and .Values.mongodbProxy .Values.mongodbProxy.image }}
             - name: {{ $mongodbProxyImageEnv }}
               value: {{ .Values.mongodbProxy.image | quote }}
+            {{- end }}
+            {{- if and .Values.mongodbReporter .Values.mongodbReporter.image }}
+            - name: {{ $mongodbReporterImageEnv }}
+              value: {{ .Values.mongodbReporter.image | quote }}
             {{- end }}
             - name: DATABASE_VERSION
               value: {{ $databaseVersion | quote }}

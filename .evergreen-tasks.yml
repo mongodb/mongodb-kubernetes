@@ -408,6 +408,15 @@ tasks:
     commands:
       - func: "e2e_test"
 
+  - name: e2e_om_appdb_static_ga_rolling_restart
+    depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
+      - name: build_mongodb_reporter_image
+        variant: init_test_run
+    commands:
+      - func: "e2e_test"
+
   - name: e2e_all_mongodb_resources_parallel
     tags: [ "patch-run" ]
     commands:

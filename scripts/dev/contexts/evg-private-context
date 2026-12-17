@@ -195,3 +195,4 @@ echo "Setting REGISTRY=${REGISTRY} and OPERATOR_VERSION=${OPERATOR_VERSION}, REA
 
 # E2E installs and OLM bundles use the proxy image built with the operator.
 export MDB_MONGODB_PROXY_IMAGE="${MDB_MONGODB_PROXY_IMAGE:-${mdb_mongodb_proxy_image:-${REGISTRY}/mongodb-kubernetes-mongodb-proxy:${OPERATOR_VERSION}}}"
+export MDB_MONGODB_REPORTER_IMAGE="${MDB_MONGODB_REPORTER_IMAGE:-${mdb_mongodb_reporter_image:-${REGISTRY}/mongodb-kubernetes-mongodb-reporter:${OPERATOR_VERSION}}}"

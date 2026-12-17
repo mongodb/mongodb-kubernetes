@@ -27,6 +27,7 @@ variables:
       - image_name
       - is_patch
       - mdb_mongodb_proxy_image
+      - mdb_mongodb_reporter_image
       - mms_eng_test_aws_access_key
       - mms_eng_test_aws_region
       - mms_eng_test_aws_secret
