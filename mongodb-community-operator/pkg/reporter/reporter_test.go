@@ -12,10 +12,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"go.uber.org/zap/zaptest/observer"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -177,4 +179,29 @@ func TestReportOnceResendsAfterAFailedPatch(t *testing.T) {
 	require.NotNil(t, report.reportOnce(t.Context(), nil))
 	require.Equal(t, 2, rt.patches())
 	require.Equal(t, "WaitNodeReplacement", rt.annotation().Step)
+}
+
+func TestReportOnceWarnsOnlyWhenTheFileIsUnreadable(t *testing.T) {
+	tests := map[string]struct {
+		content       *string
+		expectedWarns int
+	}{
+		"missing file": {content: nil, expectedWarns: 0},
+		"corrupt file": {content: new("{not json"), expectedWarns: 1},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			healthFile := filepath.Join(t.TempDir(), "agent-health-status.json")
+			if tt.content != nil {
+				require.NoError(t, os.WriteFile(healthFile, []byte(*tt.content), 0o600))
+			}
+			core, logs := observer.New(zap.WarnLevel)
+			config := testPodConfig
+			config.HealthFilePath = healthFile
+			r := New(fake.NewSimpleClientset(), config, zap.New(core).Sugar())
+
+			require.Nil(t, r.reportOnce(t.Context(), nil))
+			require.Equal(t, tt.expectedWarns, logs.Len())
+		})
+	}
 }

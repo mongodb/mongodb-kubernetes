@@ -20,18 +20,15 @@ func (e ExecutionState) changed(other ExecutionState) bool {
 	return e.AutomationConfigVersion != other.AutomationConfigVersion || e.Move != other.Move || e.Step != other.Step
 }
 
-// DeriveExecution reduces the Pod's process entry in the health status file to an ExecutionState. Headless
-// deployments name each process after its Pod, so the Pod name is the lookup key. While a step of the newest
-// plan runs, the state is that step and the plan's version. An agent that does not report the plan version
-// yields 0, which never matches a goal version, so the coordinator never acts on it. Otherwise, including
-// between two steps of a running plan, the version is the last goal version the agent achieved, so a plan
-// in progress never looks converged.
+// DeriveExecution reduces the Pod's process entry, named after the Pod in headless deployments, to an
+// ExecutionState. Version 0, from an agent that does not report the plan version, never matches a goal version.
 func DeriveExecution(status *health.Status, podName string, reportedAt time.Time) (ExecutionState, bool) {
 	director, ok := status.MmsStatus[podName]
 	if !ok {
 		return ExecutionState{}, false
 	}
 
+	// Outside a running step the version stays the last one achieved, so a plan in progress never looks converged.
 	state := ExecutionState{AutomationConfigVersion: director.LastGoalStateClusterConfigVersion, ReportedAt: reportedAt}
 	if plan := newestPlan(director); plan != nil && plan.Completed == nil {
 		if move, step := activeMoveAndStep(plan); step != "" {
@@ -49,10 +46,8 @@ func newestPlan(director health.MmsDirectorStatus) *health.PlanStatus {
 	return director.Plans[len(director.Plans)-1]
 }
 
-// activeMoveAndStep returns the last started step if it has not completed. The agent runs steps in order, so
-// the last started step is where it is. Earlier steps that ended in a wait or an error keep no completion
-// time after the agent moves on, so they must not count. A completed last step means the agent is between
-// steps.
+// activeMoveAndStep returns the last started step if it is still open. Earlier steps that ended in a wait or an
+// error never get a completion time, so only the last started step counts.
 func activeMoveAndStep(plan *health.PlanStatus) (string, string) {
 	var lastMove *health.MoveStatus
 	var lastStep *health.StepStatus

@@ -3,6 +3,7 @@ package reporter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"time"
@@ -53,14 +54,17 @@ func (r *Reporter) Run(ctx context.Context) {
 	}
 }
 
-// reportOnce reads the health status file and patches the annotation if needed. It returns the state the
-// annotation now holds: last when nothing was patched, and nil after a failed patch, because a patch that
-// timed out may still have been applied and the next tick must send the state again.
+// reportOnce returns the state the annotation now holds. After a failed patch, which may still have landed, it
+// returns nil so the next tick sends the state again.
 func (r *Reporter) reportOnce(ctx context.Context, last *ExecutionState) *ExecutionState {
 	state, ok, err := r.read()
 	if err != nil {
-		// The agent creates the file after it starts, so early reads miss it.
-		r.log.Debugf("reading the health status file: %v", err)
+		if errors.Is(err, os.ErrNotExist) {
+			// The agent creates the file after it starts, so early reads miss it.
+			r.log.Debugf("reading the health status file: %v", err)
+		} else {
+			r.log.Warnf("reading the health status file: %v", err)
+		}
 		return last
 	}
 	if !ok {
@@ -85,7 +89,7 @@ func (r *Reporter) read() (ExecutionState, bool, error) {
 	if err != nil {
 		return ExecutionState{}, false, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	info, err := file.Stat()
 	if err != nil {
