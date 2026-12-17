@@ -438,8 +438,6 @@ spec:
               value: mongodb-enterprise-server
             - name: MONGODB_REPO_URL
               value: quay.io/mongodb
-            - name: PERFORM_FAILOVER
-              value: 'true'
             - name: POD_NAME
               valueFrom:
                 fieldRef:
