@@ -3712,7 +3712,7 @@ func TestValidateStaticGAStatefulSet(t *testing.T) {
 		}}
 	}
 
-	expectedError := fmt.Sprintf("static-ga replica set requires update strategy OnDelete and the agent env %s",
+	expectedError := fmt.Sprintf("static-ga StatefulSet requires update strategy OnDelete and the agent env %s",
 		util.InfraRevisionEnv)
 	infraRevisionEnv := []corev1.EnvVar{{
 		Name: util.InfraRevisionEnv,

@@ -200,14 +200,14 @@ func coordinateRestarts(ctx context.Context, getState restartStateGetter, resour
 	if decision.PodToDelete == nil {
 		// Only a rollout in progress is worth an Info line; at steady state this runs on every reconcile.
 		if decision.Rolling {
-			log.Infof("Not restarting a member of replica set %s: %s", resourceName, decision.Reason)
+			log.Infof("Not restarting a member of %s: %s", resourceName, decision.Reason)
 		}
 		return rollout, workflow.OK()
 	}
 
 	pod := decision.PodToDelete
 	i := slices.IndexFunc(members, func(m restartMember) bool { return m.Pod.Name == pod.Name })
-	log.Infof("Restarting pod %s of replica set %s on revision %s: %s", pod.Name, resourceName, members[i].UpdateRevision, decision.Reason)
+	log.Infof("Restarting pod %s of %s on revision %s: %s", pod.Name, resourceName, members[i].UpdateRevision, decision.Reason)
 	// The UID precondition keeps a pod that was recreated in the meantime from being deleted.
 	if err := memberClients[i].Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil {
 		if errors.IsNotFound(err) {

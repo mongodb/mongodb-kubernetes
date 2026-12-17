@@ -871,13 +871,13 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 	return workflow.OK()
 }
 
-// validateStaticGAStatefulSet rejects a static-ga replica set StatefulSet whose agent would not take
+// validateStaticGAStatefulSet rejects a static-ga StatefulSet whose agent would not take
 // part in the operator's pod-by-pod replacement handshake.
 func validateStaticGAStatefulSet(sts appsv1.StatefulSet) error {
 	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && construct.HasAgentInfraRevisionEnv(sts) {
 		return nil
 	}
-	return xerrors.Errorf("static-ga replica set requires update strategy OnDelete and the agent env %s", util.InfraRevisionEnv)
+	return xerrors.Errorf("static-ga StatefulSet requires update strategy OnDelete and the agent env %s", util.InfraRevisionEnv)
 }
 
 // publishDesiredInfraRevision publishes the StatefulSet revision that the agents should converge to.

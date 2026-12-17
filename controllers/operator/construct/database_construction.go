@@ -1101,9 +1101,13 @@ func UsesInfraRevisionHandshake(mdb databaseStatefulSetSource, defaultArchitectu
 	return architectures.IsRunningStaticGAArchitecture(mdb.GetAnnotations(), defaultArchitecture) && !mdb.IsRoleAppDB()
 }
 
-// usesInfraRevisionHandshake limits the handshake to replica sets; the other StatefulSet types never use it.
+// usesInfraRevisionHandshake covers replica sets and sharded cluster components; standalones and multi-cluster replica sets do not use it.
 func usesInfraRevisionHandshake(mdb databaseStatefulSetSource, opts DatabaseStatefulSetOptions) bool {
-	return UsesInfraRevisionHandshake(mdb, opts.DefaultArchitecture) && opts.StsType == ReplicaSet
+	switch opts.StsType {
+	case ReplicaSet, Config, Shard, Mongos:
+		return UsesInfraRevisionHandshake(mdb, opts.DefaultArchitecture)
+	}
+	return false
 }
 
 const infraRevisionFieldPath = "metadata.labels['controller-revision-hash']"
