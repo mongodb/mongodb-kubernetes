@@ -54,3 +54,16 @@ tests:
           content:
             name: MDB_MONGODB_PROXY_IMAGE
             value: "registry.example.com/mongodb/proxy:1.2.3"
+  - it: should not render PERFORM_FAILOVER by default
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name=="PERFORM_FAILOVER")]
+  - it: should render PERFORM_FAILOVER as a string when automatic failover is enabled
+    set:
+      multiCluster.performFailOver: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PERFORM_FAILOVER
+            value: "true"

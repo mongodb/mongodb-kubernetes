@@ -160,7 +160,7 @@ registry:
 # This is only used by the MongoDBCommunity resource reconciler - END
 
 multiCluster:
-  performFailOver: true
+  performFailOver: false
 
 # Resources only for the MongoDBCommunity resource reconciler
 community:
