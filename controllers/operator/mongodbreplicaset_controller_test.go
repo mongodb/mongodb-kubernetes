@@ -3130,6 +3130,59 @@ func TestReplicaSetRolloutReportsProgress(t *testing.T) {
 	}
 }
 
+// TestReplicaSetScaleDownWaitsForRollout checks that a static-ga scale-down waits until every member pod is replaced,
+// so a member is never removed while another one may be stopped for its replacement.
+func TestReplicaSetScaleDownWaitsForRollout(t *testing.T) {
+	tests := []struct {
+		name            string
+		outdatedPods    bool
+		expectedMembers int
+		expectedMessage string
+	}{
+		{name: "outdated pods hold the scale-down", outdatedPods: true, expectedMembers: 3, expectedMessage: "Holding the scale-down of replica set temple until every pod is replaced (0/3 updated)"},
+		{name: "updated pods let the scale-down run", expectedMembers: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			rs := DefaultReplicaSetBuilder().SetName(restartTestReplicaSetName).Build()
+			reconciler, kubeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.StaticGA)
+			omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+				restartTestReportConverged(connection.(*om.MockedOmConnection), rs)
+			})
+			createMemberPodsForOnDeleteStatefulSet(ctx, t, reconciler, kubeClient, rs)
+			checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
+
+			if tt.outdatedPods {
+				for i := range rs.Spec.Members {
+					pod := &corev1.Pod{}
+					require.NoError(t, kubeClient.Get(ctx, kube.ObjectKey(rs.Namespace, fmt.Sprintf("%s-%d", rs.Name, i)), pod))
+					pod.Labels[controllerRevisionHashLabel] = restartTestOldRevision
+					require.NoError(t, kubeClient.Update(ctx, pod))
+				}
+			}
+			require.NoError(t, kubeClient.Get(ctx, rs.ObjectKey(), rs))
+			rs.Spec.Members = 2
+			require.NoError(t, kubeClient.Update(ctx, rs))
+
+			_, err := reconciler.Reconcile(ctx, requestFromObject(rs))
+			require.NoError(t, err)
+
+			dep, err := omConnectionFactory.GetConnection().ReadDeployment(ctx)
+			require.NoError(t, err)
+			assert.Len(t, dep.ProcessesCopy(), tt.expectedMembers)
+			sts, err := kubeClient.GetStatefulSet(ctx, rs.ObjectKey())
+			require.NoError(t, err)
+			assert.Equal(t, int32(tt.expectedMembers), *sts.Spec.Replicas)
+			if tt.expectedMessage != "" {
+				require.NoError(t, kubeClient.Get(ctx, rs.ObjectKey(), rs))
+				assert.Equal(t, status.PhasePending, rs.Status.Phase)
+				assert.Equal(t, tt.expectedMessage, rs.Status.Message)
+			}
+		})
+	}
+}
+
 // TestCoordinateRestarts_OnlyForStaticGA checks that a prepared member is left alone unless the resource runs static-ga.
 func TestCoordinateRestarts_OnlyForStaticGA(t *testing.T) {
 	ctx := context.Background()

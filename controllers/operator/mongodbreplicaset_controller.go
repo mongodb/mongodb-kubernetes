@@ -421,6 +421,13 @@ func (r *ReplicaSetReconcilerHelper) Reconcile(ctx context.Context) (reconcile.R
 		return r.updateStatus(ctx, workflow.Failed(err))
 	}
 
+	// A scale-down waits for a static-ga rollout; recovery below would otherwise apply it too.
+	if architectures.IsRunningStaticGAArchitecture(rs.Annotations, reconciler.defaultArchitecture) && scale.IsScalingDown(rs) {
+		if held, status := r.scaleDownHeldForRollout(ctx, conn); held {
+			return r.updateStatus(ctx, status)
+		}
+	}
+
 	// 4. Recovery
 	// Recovery prevents some deadlocks that can occur during reconciliation, e.g. the setting of an incorrect automation
 	// configuration and a subsequent attempt to overwrite it later, the operator would be stuck in Pending phase.
@@ -725,6 +732,37 @@ func (r *ReplicaSetReconcilerHelper) reconcileMemberResources(ctx context.Contex
 
 // unfinishedMigrationRollback reports whether the customer removed managedCertificate before the
 // migration from legacy TLS reached Running, and if so makes sure it is safe to go back.
+// scaleDownHeldForRollout keeps a static-ga scale-down from removing a member while member pods are still being
+// replaced: with one member stopped for its replacement, removing another could cost the majority. The rollout
+// itself goes on.
+func (r *ReplicaSetReconcilerHelper) scaleDownHeldForRollout(ctx context.Context, conn om.Connection) (bool, workflow.Status) {
+	rs := r.resource
+	sts, err := r.reconciler.client.GetStatefulSet(ctx, rs.ObjectKey())
+	if err != nil {
+		if errors.IsNotFound(err) {
+			return false, workflow.OK()
+		}
+		return true, workflow.Failed(err)
+	}
+	pods := &corev1.PodList{}
+	if err := r.reconciler.client.List(ctx, pods, client.InNamespace(rs.Namespace), client.MatchingLabels(sts.Spec.Selector.MatchLabels)); err != nil {
+		return true, workflow.Failed(err)
+	}
+	updated := 0
+	for _, pod := range pods.Items {
+		if pod.Labels[controllerRevisionHashLabel] == sts.Status.UpdateRevision {
+			updated++
+		}
+	}
+	if updated == len(pods.Items) {
+		return false, workflow.OK()
+	}
+	if status := r.coordinateRestarts(ctx, conn, sts.Generation); !status.IsOK() {
+		return true, status
+	}
+	return true, workflow.Pending("Holding the scale-down of replica set %s until every pod is replaced (%d/%d updated)", rs.Name, updated, len(pods.Items)).WithRetry(10)
+}
+
 func (r *ReplicaSetReconcilerHelper) unfinishedMigrationRollback(ctx context.Context, stsName string) (bool, workflow.Status) {
 	rs := r.resource
 	lastSpec := r.deploymentState.LastAchievedSpec
