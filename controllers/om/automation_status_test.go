@@ -130,56 +130,116 @@ func TestCheckAutomationStatusIsGoal(t *testing.T) {
 
 func TestCheckAutomationStatusIsGoal_ParkedAgents(t *testing.T) {
 	now := time.Now()
+	parked := func(name, move string) ProcessStatus {
+		return ProcessStatus{Hostname: name + ".host", Name: name, LastGoalVersionAchieved: 41, Execution: &ProcessExecution{AutomationConfigVersion: 42, Move: move, Step: ExecutionStepWaitCanUpdate, ReportedAt: now}}
+	}
 	tests := []struct {
 		name              string
 		processes         []ProcessStatus
 		relevantProcesses []string
-		expectedReady     bool
+		expectedResult    bool
+		expectedMsg       string
 	}{
 		{
-			name: "agent parked waiting for the operator makes the agents ready",
+			name: "all processes at goal",
 			processes: []ProcessStatus{
-				{Hostname: "host-0", Name: "rs-0", LastGoalVersionAchieved: 41, Execution: &ProcessExecution{AutomationConfigVersion: 42, Move: "ExternalNodeRestart", Step: ExecutionStepWaitNodeReplacement, ReportedAt: now}},
-				{Hostname: "host-1", Name: "rs-1", LastGoalVersionAchieved: 42},
+				{Name: "rs-0", LastGoalVersionAchieved: 42},
+				{Name: "rs-1", LastGoalVersionAchieved: 42},
 			},
 			relevantProcesses: []string{"rs-0", "rs-1"},
-			expectedReady:     true,
+			expectedResult:    true,
+			expectedMsg:       "processes that reached goal state: [rs-0 rs-1]",
 		},
 		{
-			name: "stale parked report does not make the agents ready",
+			name: "parked waiting for node replacement and the rest at goal",
 			processes: []ProcessStatus{
-				{Hostname: "host-0", Name: "rs-0", LastGoalVersionAchieved: 41, Execution: &ProcessExecution{AutomationConfigVersion: 42, Move: "ExternalNodeRestart", Step: ExecutionStepWaitNodeReplacement, ReportedAt: now.Add(-StaleProcessDuration - time.Second)}},
-				{Hostname: "host-1", Name: "rs-1", LastGoalVersionAchieved: 42},
+				{Name: "rs-0", LastGoalVersionAchieved: 41, Execution: &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now}},
+				{Name: "rs-1", LastGoalVersionAchieved: 42},
 			},
 			relevantProcesses: []string{"rs-0", "rs-1"},
-			expectedReady:     false,
+			expectedResult:    true,
+			expectedMsg:       "processes that reached goal state: [rs-1], parked processes: [rs-0]",
 		},
 		{
-			name: "parked report for another goal version does not make the agents ready",
+			name: "parked and another process neither at goal nor parked",
 			processes: []ProcessStatus{
-				{Hostname: "host-0", Name: "rs-0", LastGoalVersionAchieved: 41, Execution: &ProcessExecution{AutomationConfigVersion: 41, Move: "ExternalNodeRestart", Step: ExecutionStepWaitNodeReplacement, ReportedAt: now}},
-				{Hostname: "host-1", Name: "rs-1", LastGoalVersionAchieved: 42},
+				{Name: "rs-0", LastGoalVersionAchieved: 41, Execution: &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now}},
+				{Name: "rs-1", LastGoalVersionAchieved: 40},
+				{Name: "rs-2", LastGoalVersionAchieved: 42},
+			},
+			relevantProcesses: []string{"rs-0", "rs-1", "rs-2"},
+			expectedResult:    false,
+			expectedMsg:       "1 processes waiting to reach automation config goal state (version=42): [rs-1@40], 1 processes reached goal state: [rs-2], parked processes: [rs-0]",
+		},
+		{
+			name: "WaitCanUpdate within an external node restart and the rest at goal",
+			processes: []ProcessStatus{
+				parked("rs-0", ExecutionMoveExternalNodeRestart),
+				{Name: "rs-1", LastGoalVersionAchieved: 42},
 			},
 			relevantProcesses: []string{"rs-0", "rs-1"},
-			expectedReady:     false,
+			expectedResult:    true,
+			expectedMsg:       "processes that reached goal state: [rs-1], parked processes: [rs-0]",
 		},
 		{
-			name: "parked process outside the relevant processes does not make the agents ready",
+			name: "WaitCanUpdate within an external change version and the rest at goal",
 			processes: []ProcessStatus{
-				{Hostname: "host-0", Name: "rs-0", LastGoalVersionAchieved: 41, Execution: &ProcessExecution{AutomationConfigVersion: 42, Move: "ExternalNodeRestart", Step: ExecutionStepWaitNodeReplacement, ReportedAt: now}},
-				{Hostname: "host-1", Name: "rs-1", LastGoalVersionAchieved: 41},
+				parked("rs-0", ExecutionMoveExternalChangeVersion),
+				{Name: "rs-1", LastGoalVersionAchieved: 42},
+			},
+			relevantProcesses: []string{"rs-0", "rs-1"},
+			expectedResult:    true,
+			expectedMsg:       "processes that reached goal state: [rs-1], parked processes: [rs-0]",
+		},
+		{
+			name: "WaitCanUpdate within an in-place change args is not parked",
+			processes: []ProcessStatus{
+				parked("rs-0", "ChangeArgs"),
+				{Name: "rs-1", LastGoalVersionAchieved: 42},
+			},
+			relevantProcesses: []string{"rs-0", "rs-1"},
+			expectedResult:    false,
+			expectedMsg:       "1 processes waiting to reach automation config goal state (version=42): [rs-0@41], 1 processes reached goal state: [rs-1]",
+		},
+		{
+			name: "stale parked report does not count as parked",
+			processes: []ProcessStatus{
+				{Name: "rs-0", LastGoalVersionAchieved: 41, Execution: &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now.Add(-StaleProcessDuration - time.Second)}},
+				{Name: "rs-1", LastGoalVersionAchieved: 42},
+			},
+			relevantProcesses: []string{"rs-0", "rs-1"},
+			expectedResult:    false,
+			expectedMsg:       "1 processes waiting to reach automation config goal state (version=42): [rs-0@41], 1 processes reached goal state: [rs-1]",
+		},
+		{
+			name: "parked report for another goal version does not count as parked",
+			processes: []ProcessStatus{
+				{Name: "rs-0", LastGoalVersionAchieved: 41, Execution: &ProcessExecution{AutomationConfigVersion: 41, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now}},
+				{Name: "rs-1", LastGoalVersionAchieved: 42},
+			},
+			relevantProcesses: []string{"rs-0", "rs-1"},
+			expectedResult:    false,
+			expectedMsg:       "1 processes waiting to reach automation config goal state (version=42): [rs-0@41], 1 processes reached goal state: [rs-1]",
+		},
+		{
+			name: "parked process outside the relevant processes is ignored",
+			processes: []ProcessStatus{
+				parked("rs-0", ExecutionMoveExternalNodeRestart),
+				{Name: "rs-1", LastGoalVersionAchieved: 41},
 			},
 			relevantProcesses: []string{"rs-1"},
-			expectedReady:     false,
+			expectedResult:    false,
+			expectedMsg:       "1 processes waiting to reach automation config goal state (version=42): [rs-1@41], 0 processes reached goal state: []",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			as := &AutomationStatus{GoalVersion: 42, Processes: tt.processes}
 
-			ready, _ := checkAutomationStatusIsGoal(as, tt.relevantProcesses, zap.NewNop().Sugar())
+			result, msg := checkAutomationStatusIsGoal(as, tt.relevantProcesses, zap.NewNop().Sugar())
 
-			assert.Equal(t, tt.expectedReady, ready)
+			assert.Equal(t, tt.expectedResult, result)
+			assert.Equal(t, tt.expectedMsg, msg)
 		})
 	}
 }
@@ -198,47 +258,70 @@ func TestProcessExecution_IsParked(t *testing.T) {
 		},
 		{
 			name:        "wrong goal version",
-			execution:   &ProcessExecution{AutomationConfigVersion: 41, Step: ExecutionStepWaitCanUpdate, ReportedAt: now},
+			execution:   &ProcessExecution{AutomationConfigVersion: 41, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitCanUpdate, ReportedAt: now},
 			goalVersion: 42,
 		},
 		{
 			name:        "stale report",
-			execution:   &ProcessExecution{AutomationConfigVersion: 42, Step: ExecutionStepWaitCanUpdate, ReportedAt: now.Add(-StaleProcessDuration - time.Second)},
+			execution:   &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitCanUpdate, ReportedAt: now.Add(-StaleProcessDuration - time.Second)},
 			goalVersion: 42,
 		},
 		{
-			name:             "fresh WaitCanUpdate",
-			execution:        &ProcessExecution{AutomationConfigVersion: 42, Step: ExecutionStepWaitCanUpdate, ReportedAt: now},
+			name:             "fresh WaitCanUpdate within external node restart",
+			execution:        &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitCanUpdate, ReportedAt: now},
 			goalVersion:      42,
 			expectedIsParked: true,
 		},
 		{
+			name:             "fresh WaitCanUpdate within external change version",
+			execution:        &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalChangeVersion, Step: ExecutionStepWaitCanUpdate, ReportedAt: now},
+			goalVersion:      42,
+			expectedIsParked: true,
+		},
+		{
+			name:        "fresh WaitCanUpdate within change args is not parked",
+			execution:   &ProcessExecution{AutomationConfigVersion: 42, Move: "ChangeArgs", Step: ExecutionStepWaitCanUpdate, ReportedAt: now},
+			goalVersion: 42,
+		},
+		{
+			name:        "fresh WaitCanUpdate within change version is not parked",
+			execution:   &ProcessExecution{AutomationConfigVersion: 42, Move: "ChangeVersion", Step: ExecutionStepWaitCanUpdate, ReportedAt: now},
+			goalVersion: 42,
+		},
+		{
 			name:                                "fresh WaitNodeReplacement",
-			execution:                           &ProcessExecution{AutomationConfigVersion: 42, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now},
+			execution:                           &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now},
+			goalVersion:                         42,
+			expectedIsParked:                    true,
+			expectedIsWaitingForNodeReplacement: true,
+		},
+		{
+			name:                                "fresh WaitNodeReplacement within any move",
+			execution:                           &ProcessExecution{AutomationConfigVersion: 42, Move: "ChangeArgs", Step: ExecutionStepWaitNodeReplacement, ReportedAt: now},
 			goalVersion:                         42,
 			expectedIsParked:                    true,
 			expectedIsWaitingForNodeReplacement: true,
 		},
 		{
 			name:        "other step",
-			execution:   &ProcessExecution{AutomationConfigVersion: 42, Step: "StepDownIfPrimary", ReportedAt: now},
+			execution:   &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalNodeRestart, Step: "StepDownIfPrimary", ReportedAt: now},
 			goalVersion: 42,
 		},
 		{
 			name:                                "report exactly at the staleness boundary is fresh",
-			execution:                           &ProcessExecution{AutomationConfigVersion: 42, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now.Add(-StaleProcessDuration)},
+			execution:                           &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now.Add(-StaleProcessDuration)},
 			goalVersion:                         42,
 			expectedIsParked:                    true,
 			expectedIsWaitingForNodeReplacement: true,
 		},
 		{
 			name:        "report just past the staleness boundary",
-			execution:   &ProcessExecution{AutomationConfigVersion: 42, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now.Add(-StaleProcessDuration - time.Nanosecond)},
+			execution:   &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now.Add(-StaleProcessDuration - time.Nanosecond)},
 			goalVersion: 42,
 		},
 		{
 			name:                                "report from the future is fresh",
-			execution:                           &ProcessExecution{AutomationConfigVersion: 42, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now.Add(time.Minute)},
+			execution:                           &ProcessExecution{AutomationConfigVersion: 42, Move: ExecutionMoveExternalNodeRestart, Step: ExecutionStepWaitNodeReplacement, ReportedAt: now.Add(time.Minute)},
 			goalVersion:                         42,
 			expectedIsParked:                    true,
 			expectedIsWaitingForNodeReplacement: true,

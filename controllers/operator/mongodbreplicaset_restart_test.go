@@ -78,6 +78,7 @@ func restartTestReplacementExecution(automationConfigVersion int, reportedAt tim
 func restartTestWaitingExecution(automationConfigVersion int, reportedAt time.Time) *om.ProcessExecution {
 	return &om.ProcessExecution{
 		AutomationConfigVersion: automationConfigVersion,
+		Move:                    om.ExecutionMoveExternalNodeRestart,
 		Step:                    om.ExecutionStepWaitCanUpdate,
 		ReportedAt:              reportedAt,
 	}

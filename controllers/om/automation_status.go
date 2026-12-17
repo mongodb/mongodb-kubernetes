@@ -25,6 +25,11 @@ const (
 	ExecutionStepWaitNodeReplacement = "WaitNodeReplacement"
 )
 
+const (
+	ExecutionMoveExternalNodeRestart   = "ExternalNodeRestart"
+	ExecutionMoveExternalChangeVersion = "ExternalChangeVersion"
+)
+
 // StaleProcessDuration is how old an agent report can be before it is considered stale.
 // It sits between waitForAgentsToRegister's 1 minute and Ops Manager's own 5 minutes.
 const StaleProcessDuration = 2 * time.Minute
@@ -59,9 +64,15 @@ func (e *ProcessExecution) isCurrent(goalVersion int, now time.Time) bool {
 	return e != nil && e.AutomationConfigVersion == goalVersion && now.Sub(e.ReportedAt) <= StaleProcessDuration
 }
 
-// IsParked returns true if the agent is waiting for the operator to act on its process.
+// IsParked returns true if the agent is waiting for the operator to replace its pod, as opposed to an in-place change.
 func (e *ProcessExecution) IsParked(goalVersion int, now time.Time) bool {
-	return e.isCurrent(goalVersion, now) && (e.Step == ExecutionStepWaitCanUpdate || e.Step == ExecutionStepWaitNodeReplacement)
+	if !e.isCurrent(goalVersion, now) {
+		return false
+	}
+	if e.Step == ExecutionStepWaitNodeReplacement {
+		return true
+	}
+	return e.Step == ExecutionStepWaitCanUpdate && (e.Move == ExecutionMoveExternalNodeRestart || e.Move == ExecutionMoveExternalChangeVersion)
 }
 
 // IsWaitingForNodeReplacement returns true if the agent has prepared its process and waits for the pod to be replaced.
@@ -159,12 +170,10 @@ func checkAutomationStatusIsGoal(as *AutomationStatus, relevantProcesses []strin
 		return true, ""
 	}
 
-	if areAnyProcessesParked(as, relevantProcesses, log) {
-		return true, ""
-	}
-
+	now := time.Now()
 	goalsNotAchievedMap := map[string]int{}
 	goalsAchievedMap := map[string]int{}
+	var parkedProcesses []string
 	authTransitionsInProgress := map[string]string{}
 
 	for _, p := range as.Processes {
@@ -184,9 +193,17 @@ func checkAutomationStatusIsGoal(as *AutomationStatus, relevantProcesses []strin
 					break
 				}
 			}
+		} else if p.Execution.IsParked(as.GoalVersion, now) {
+			// the agent waits for the operator to replace its pod, so it will not reach the goal version on its own
+			parkedProcesses = append(parkedProcesses, p.Name)
 		} else {
 			goalsNotAchievedMap[p.Name] = p.LastGoalVersionAchieved
 		}
+	}
+	sort.Strings(parkedProcesses)
+	parkedMsg := ""
+	if len(parkedProcesses) > 0 {
+		parkedMsg = fmt.Sprintf(", parked processes: %s", parkedProcesses)
 	}
 
 	var goalsNotAchievedMsgList []string
@@ -209,12 +226,12 @@ func checkAutomationStatusIsGoal(as *AutomationStatus, relevantProcesses []strin
 	}
 
 	if len(goalsNotAchievedMap) > 0 {
-		return false, fmt.Sprintf("%d processes waiting to reach automation config goal state (version=%d): %s, %d processes reached goal state: %s",
-			len(goalsNotAchievedMap), as.GoalVersion, goalsNotAchievedMsgList, len(goalsAchievedMsgList), goalsAchievedMsgList)
-	} else if len(goalsAchievedMap) == 0 {
+		return false, fmt.Sprintf("%d processes waiting to reach automation config goal state (version=%d): %s, %d processes reached goal state: %s%s",
+			len(goalsNotAchievedMap), as.GoalVersion, goalsNotAchievedMsgList, len(goalsAchievedMsgList), goalsAchievedMsgList, parkedMsg)
+	} else if len(goalsAchievedMap) == 0 && len(parkedProcesses) == 0 {
 		return true, "there were no processes in automation config matched with the processes to wait for"
 	} else {
-		return true, fmt.Sprintf("processes that reached goal state: %s", goalsAchievedMsgList)
+		return true, fmt.Sprintf("processes that reached goal state: %s%s", goalsAchievedMsgList, parkedMsg)
 	}
 }
 
@@ -241,21 +258,6 @@ func areAnyAgentsInKubeUpgradeMode(as *AutomationStatus, relevantProcesses []str
 		// - this can only happen if the statefulset is ready, therefore we are returning ready here
 		if slices.Contains(p.Plan, automationAgentKubeUpgradeMove) {
 			log.Debug("cluster is in changeVersionKube mode, returning the agent is ready.")
-			return true
-		}
-	}
-	return false
-}
-
-func areAnyProcessesParked(as *AutomationStatus, relevantProcesses []string, log *zap.SugaredLogger) bool {
-	now := time.Now()
-	for _, p := range as.Processes {
-		if !stringutil.Contains(relevantProcesses, p.Name) {
-			continue
-		}
-		// the agent is waiting for the operator to replace its pod, so there is nothing left for the agents to reach
-		if p.Execution.IsParked(as.GoalVersion, now) {
-			log.Debugw("process is parked waiting for the operator, returning the agent is ready.", "process", p.Name, "step", p.Execution.Step)
 			return true
 		}
 	}
