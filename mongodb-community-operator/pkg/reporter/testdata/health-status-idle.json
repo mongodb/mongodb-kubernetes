@@ -1,0 +1,34 @@
+{
+  "statuses": {
+    "rs-0-pod-0": {
+      "IsInGoalState": true,
+      "LastMongoUpTime": 1568188790,
+      "ExpectedToBeUp": true
+    }
+  },
+  "mmsStatus": {
+    "rs-0-pod-0": {
+      "name": "rs-0-pod-0",
+      "lastGoalVersionAchieved": 5,
+      "plans": [
+        {
+          "automationConfigVersion": 5,
+          "started": "2019-09-11T08:00:00Z",
+          "completed": "2019-09-11T08:01:00Z",
+          "moves": [
+            {
+              "move": "Start",
+              "steps": [
+                {
+                  "step": "StartFresh",
+                  "started": "2019-09-11T08:00:00.5Z",
+                  "completed": "2019-09-11T08:00:30Z"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

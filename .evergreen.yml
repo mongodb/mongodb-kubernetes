@@ -748,6 +748,17 @@ tasks:
         vars:
           image_name: mongodb-proxy
 
+  # The sidecar that publishes the agent state on its Pod in headless deployments. Builds push it only to the
+  # dev and staging registries. It is not part of a release yet (KUBE-783).
+  - name: build_mongodb_reporter_image
+    commands:
+      - func: clone
+      - func: setup_building_host
+      - func: quay_staging_login
+      - func: pipeline
+        vars:
+          image_name: mongodb-reporter
+
   - name: publish_helm_chart
     commands:
       - func: clone
@@ -1666,6 +1677,7 @@ task_groups:
     <<: [ *setup_group, *setup_and_teardown_task, *teardown_group ]
     tasks:
       - e2e_om_static_ga_infra_revision
+      - e2e_om_appdb_static_ga_rolling_restart
 
   - name: e2e_smoke_task_group
     max_hosts: -1
@@ -2062,8 +2074,8 @@ buildvariants:
       # e2e_operator_upgrade_only_task_group omitted for the same reason as in
       # e2e_om90_kind_ubi above.
 
-  # Runs a pre-built dev Ops Manager image whose version is hardcoded in the test, not in the context;
-  # intended for manual patches only.
+  # e2e_om_static_ga_infra_revision runs a pre-built dev Ops Manager image whose version is hardcoded in the test;
+  # the AppDB rolling restart test uses the context's Ops Manager version. Intended for manual patches only.
   - name: e2e_static_ga_om_kind_ubi
     display_name: e2e_static_ga_om_kind_ubi
     tags: [ "static_ga_dev" ]
@@ -2085,6 +2097,10 @@ buildvariants:
         variant: init_test_run
       - name: build_mongodb_proxy_image
         variant: init_test_run
+      - name: build_mongodb_reporter_image
+        variant: init_test_run
+      - name: build_om_images
+        variant: build_om90_images
       - name: build_init_om_images_ubi
         variant: init_test_run
       - name: build_agent_images_ubi
@@ -2617,6 +2633,7 @@ buildvariants:
       - name: build_readiness_probe_image
       - name: build_version_upgrade_hook_image
       - name: build_mongodb_proxy_image
+      - name: build_mongodb_reporter_image
       - name: build_kubectl_mongodb_plugin
       - name: prepare_aws
       - name: publish_helm_chart

@@ -41,6 +41,7 @@ from scripts.release.build.build_info import (
     MEKO_TESTS_IBM_Z_IMAGE,
     MEKO_TESTS_IMAGE,
     MONGODB_PROXY_IMAGE,
+    MONGODB_REPORTER_IMAGE,
     OPERATOR_IMAGE,
     OPERATOR_RACE_IMAGE,
     OPS_MANAGER_IMAGE,
@@ -84,6 +85,8 @@ def get_builder_function_for_image_name() -> Dict[str, Callable]:
         OPS_MANAGER_IMAGE: build_om_image,
         # mongodb-proxy, mounted into the database container as an OCI image volume
         MONGODB_PROXY_IMAGE: atomic_pipeline.build_image,
+        # mongodb-reporter, the sidecar that publishes the agent state on its Pod in headless deployments
+        MONGODB_REPORTER_IMAGE: atomic_pipeline.build_image,
     }
 
     return image_builders
