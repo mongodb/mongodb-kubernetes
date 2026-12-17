@@ -57,6 +57,9 @@ type AppDBStatefulSetOptions struct {
 
 	// MongodbProxyImage is the full reference of the internal mongodb-proxy image.
 	MongodbProxyImage string
+	// MongodbReporterImage is the full reference of the mongodb-reporter image. Empty keeps the AppDB pods on
+	// RollingUpdate, without the reporter sidecar.
+	MongodbReporterImage string
 	// ImagePullPolicy is the pull policy the operator applies to every image it renders.
 	ImagePullPolicy corev1.PullPolicy
 
@@ -433,6 +436,15 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 
 	architecture := architectures.GetArchitecture(opsManager.Annotations, defaultArchitecture)
 	usesProxy := architecture == architectures.StaticGA
+	headlessRestarts := UsesAppDBHeadlessRestarts(architecture, opts.MongodbReporterImage)
+	reporterModification := podtemplatespec.NOOP()
+	if headlessRestarts {
+		reporterModification = podtemplatespec.Apply(
+			podtemplatespec.WithContainer(util.ReporterContainerName, appdbReporterContainer(opts.MongodbReporterImage, opts.ImagePullPolicy,
+				statefulset.CreateVolumeMount(appdbHealthStatusVolumeName, appdbAgentHealthStatusDir, statefulset.WithReadOnly(true)))),
+			podtemplatespec.WithContainer(util.AgentContainerName, container.WithEnvs(infraRevisionEnvVars(true)...)),
+		)
+	}
 	// Static-ga only for now. KUBE-760 finalizes the release and unifies this, because a global grace rolls every AppDB.
 	terminationGrace := podtemplatespec.NOOP()
 	if usesProxy {
@@ -474,8 +486,8 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 		MountPath: "/var/lib/automation/config/acVersion",
 	}
 
-	healthStatusVolume := statefulset.CreateVolumeFromEmptyDir("healthstatus")
-	agentHealthStatusVolumeMount := statefulset.CreateVolumeMount(healthStatusVolume.Name, "/var/log/mongodb-mms-automation/healthstatus")
+	healthStatusVolume := statefulset.CreateVolumeFromEmptyDir(appdbHealthStatusVolumeName)
+	agentHealthStatusVolumeMount := statefulset.CreateVolumeMount(healthStatusVolume.Name, appdbAgentHealthStatusDir)
 	mongodHealthStatusVolumeMount := statefulset.CreateVolumeMount(healthStatusVolume.Name, "/healthstatus")
 
 	tmpVolume := statefulset.CreateVolumeFromEmptyDir("tmp")
@@ -623,6 +635,7 @@ func AppDbStatefulSet(opsManager om.MongoDBOpsManager, podVars *env.PodEnvVars, 
 					container.WithEnvs(appdbContainerEnv(*appDb, opts.CustomAgentURL)...),
 				),
 				vaultModification(*appDb, podVars, opts),
+				reporterModification,
 				opsManagerCABundleAnnotation,
 				appDbPodSpec(opts.InitAppDBImage, opsManager, defaultArchitecture),
 				tlsVolumes(*appDb, podVars, log),
@@ -702,4 +715,10 @@ func overrideLocalHostFlag(appDbSpec *om.AppDBSpec, externalDomain *string) stri
 		return fmt.Sprintf(" -overrideLocalHost=$(hostname)-svc.${POD_NAMESPACE}.svc.%s", appDbSpec.GetClusterDomain())
 	}
 	return ""
+}
+
+// UsesAppDBHeadlessRestarts reports whether the operator replaces the static-ga AppDB pods one at a time, using the
+// agent state the mongodb-reporter sidecar publishes. Without a reporter image the pods keep rolling as before.
+func UsesAppDBHeadlessRestarts(architecture architectures.DefaultArchitecture, reporterImage string) bool {
+	return architecture == architectures.StaticGA && reporterImage != ""
 }

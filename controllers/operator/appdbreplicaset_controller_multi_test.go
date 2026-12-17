@@ -161,7 +161,7 @@ func TestAppDBManagedCertificatesMultiClusterDelivery(t *testing.T) {
 		}
 	}
 	require.NoError(t, createOpsManagerUserPasswordSecret(ctx, central, manager, opsManagerUserPassword))
-	ac, err := reconciler.buildAppDbAutomationConfig(ctx, manager, nil, "", "west", zap.S())
+	ac, err := reconciler.buildAppDbAutomationConfig(ctx, manager, nil, "", "west", nil, zap.S())
 	require.NoError(t, err)
 	require.NotEmpty(t, ac.Processes)
 	for _, process := range ac.Processes {

@@ -146,6 +146,9 @@ type Process struct {
 	AuthSchemaVersion           int          `json:"authSchemaVersion"`
 	LogRotate                   *AcLogRotate `json:"logRotate,omitempty"`
 	AuditLogRotate              *AcLogRotate `json:"auditLogRotate,omitempty"`
+	// DesiredInfraRevision is the pod revision the agent must run on. Until its pod matches, the agent stops the
+	// process and waits for the operator to replace the pod.
+	DesiredInfraRevision string `json:"desiredInfraRevision,omitempty"`
 }
 
 func (p *Process) SetPort(port int) *Process {

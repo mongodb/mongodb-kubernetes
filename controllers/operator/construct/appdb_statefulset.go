@@ -252,3 +252,26 @@ func appdbCollectEnvVars() []corev1.EnvVar {
 
 	return envVars
 }
+
+// appdbReporterContainer publishes the agent's execution state, read from the shared health status file, on its
+// own pod. The operator reads it to decide when a pod can be replaced, as AppDB has no Ops Manager to ask.
+func appdbReporterContainer(image string, pullPolicy corev1.PullPolicy, healthStatusMount corev1.VolumeMount) container.Modification {
+	_, containerSecurityContext := podtemplatespec.WithDefaultSecurityContextsModifications()
+	fieldEnv := func(name, fieldPath string) corev1.EnvVar {
+		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: fieldPath}}}
+	}
+	return container.Apply(
+		container.WithName(util.ReporterContainerName),
+		container.WithImage(image),
+		container.WithImagePullPolicy(pullPolicy),
+		container.WithArgs([]string{"-health-file=" + appdbAgentHealthStatusFilePathValue}),
+		container.WithResourceRequirements(resourcerequirements.Defaults()),
+		container.WithVolumeMounts([]corev1.VolumeMount{healthStatusMount}),
+		containerSecurityContext,
+		container.WithEnvs(
+			fieldEnv("POD_NAME", "metadata.name"),
+			fieldEnv(appdbPodNamespaceEnv, "metadata.namespace"),
+			fieldEnv("POD_UID", "metadata.uid"),
+		),
+	)
+}

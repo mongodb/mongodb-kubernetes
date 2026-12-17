@@ -334,7 +334,7 @@ func TestBuildAppDbAutomationConfig_MonitoringNotEmbeddedInAC(t *testing.T) {
 		AgentAPIKey: "my-api-key",
 	}
 
-	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, zap.S())
+	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 	require.NoError(t, err)
 
 	require.NotEmpty(t, ac.MonitoringVersions)
@@ -358,7 +358,7 @@ func TestBuildAppDbAutomationConfig_NoMonitoringWhenDisabled(t *testing.T) {
 	_ = createOpsManagerUserPasswordSecret(ctx, kubeClient, opsManager, "my-password")
 
 	// nil podVars => ShouldEnableMonitoring returns false
-	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, nil, "", multicluster.LegacyCentralClusterName, zap.S())
+	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, nil, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 	require.NoError(t, err)
 
 	assert.Empty(t, ac.MonitoringVersions)
@@ -383,7 +383,7 @@ func TestBuildAppDbAutomationConfig_MonitoringLogRotateCustom(t *testing.T) {
 		AgentAPIKey: "my-api-key",
 	}
 
-	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, zap.S())
+	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 	require.NoError(t, err)
 
 	require.NotEmpty(t, ac.MonitoringVersions)
@@ -424,7 +424,7 @@ func TestBuildAppDbAutomationConfig_ManagedCACertificatePath(t *testing.T) {
 		kubeClient, reconciler := newReconciler(t, opsManager)
 		publishBundle(t, kubeClient, opsManager, "hash-one")
 
-		ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, zap.S())
+		ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 		require.NoError(t, err)
 
 		expected := path.Join(util.ConfigMapVolumeCAMountPath, "hash-one")
@@ -448,7 +448,7 @@ func TestBuildAppDbAutomationConfig_ManagedCACertificatePath(t *testing.T) {
 			Data: map[string]string{util.LatestHashSecretKey: "hash-two"},
 		}))
 
-		ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, zap.S())
+		ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 		require.NoError(t, err)
 		assert.Equal(t, path.Join(util.ConfigMapVolumeCAMountPath, "hash-two"), ac.TLSConfig.CAFilePath)
 	})
@@ -458,7 +458,7 @@ func TestBuildAppDbAutomationConfig_ManagedCACertificatePath(t *testing.T) {
 		opsManager.Spec.AppDB.Security = &mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}
 		_, reconciler := newReconciler(t, opsManager)
 
-		_, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, zap.S())
+		_, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "AppDB CA bundle hash")
 	})
@@ -467,7 +467,7 @@ func TestBuildAppDbAutomationConfig_ManagedCACertificatePath(t *testing.T) {
 		opsManager := DefaultOpsManagerBuilder().Build()
 		_, reconciler := newReconciler(t, opsManager)
 
-		ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, zap.S())
+		ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 		require.NoError(t, err)
 		assert.Equal(t, appdbCAFilePath, ac.TLSConfig.CAFilePath)
 		// TLS is not enabled for this AppDB, so the monitoring agent gets no TLS CA parameter.
@@ -701,7 +701,7 @@ func TestMonitoringToggledOff_ClearsMonitoringVersions(t *testing.T) {
 		AgentAPIKey: "some-key",
 	}
 
-	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, zap.S())
+	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 	require.NoError(t, err)
 	assert.Empty(t, ac.MonitoringVersions, "MonitoringVersions must be empty when monitoring env var is false")
 }
@@ -720,7 +720,7 @@ func TestMonitoringToggledBackOn_PopulatesMonitoringVersions(t *testing.T) {
 		AgentAPIKey: "re-enabled-key",
 	}
 
-	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, zap.S())
+	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 	require.NoError(t, err)
 	require.NotEmpty(t, ac.MonitoringVersions, "MonitoringVersions must be populated when monitoring is re-enabled")
 	assert.Equal(t, "abc123", podVars.ProjectID)
@@ -1760,7 +1760,7 @@ func TestAppDBSkipsReconciliation_IfAnyProcessesAreDisabled(t *testing.T) {
 		// if the automation is not there, we will always want to reconcile. Otherwise, we may not reconcile
 		// based on whether or not there are disabled processes.
 		if createAutomationConfig {
-			ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, nil, UnusedPrometheusConfiguration, multicluster.LegacyCentralClusterName, zap.S())
+			ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, nil, UnusedPrometheusConfiguration, multicluster.LegacyCentralClusterName, nil, zap.S())
 			assert.NoError(t, err)
 
 			_, err = reconciler.publishAutomationConfig(ctx, opsManager, ac, opsManager.Spec.AppDB.AutomationConfigSecretName(), memberCluster.SecretClient)
@@ -1932,7 +1932,7 @@ func buildAutomationConfigForAppDb(ctx context.Context, builder *omv1.OpsManager
 	if err != nil {
 		return automationconfig.AutomationConfig{}, err
 	}
-	return reconciler.buildAppDbAutomationConfig(ctx, opsManager, nil, UnusedPrometheusConfiguration, multicluster.LegacyCentralClusterName, zap.S())
+	return reconciler.buildAppDbAutomationConfig(ctx, opsManager, nil, UnusedPrometheusConfiguration, multicluster.LegacyCentralClusterName, nil, zap.S())
 }
 
 func checkDeploymentEqualToPublished(t *testing.T, expected automationconfig.AutomationConfig, s *corev1.Secret) {
@@ -2442,7 +2442,7 @@ func TestMonitoringAgentStartupParametersIgnored(t *testing.T) {
 		AgentAPIKey: "my-api-key",
 	}
 
-	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, zap.S())
+	ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, nil, zap.S())
 	require.NoError(t, err)
 
 	require.NotEmpty(t, ac.MonitoringVersions)
