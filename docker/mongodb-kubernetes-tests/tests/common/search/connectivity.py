@@ -1191,10 +1191,8 @@ class MongotPVCResize:
             for name in mongot_data_pvc_names(namespace, sts_name, api_client=api_client)
         }
         assert len(self.pvc_uids) == sts.spec.replicas, f"{sts_name} PVCs: {list(self.pvc_uids)}"
-        self.pod_uids = {
-            name: self.core.read_namespaced_pod(name, namespace).metadata.uid
-            for name in (f"{sts_name}-{i}" for i in range(sts.spec.replicas))
-        }
+        self.pod_uids = mongot_pod_uids(namespace, sts_name, api_client)
+        assert len(self.pod_uids) == sts.spec.replicas, f"{sts_name} pods: {list(self.pod_uids)}"
 
     def assert_resized(self, storage: str) -> None:
         """The StatefulSet was recreated with the new claim size, every data PVC was grown in place and
