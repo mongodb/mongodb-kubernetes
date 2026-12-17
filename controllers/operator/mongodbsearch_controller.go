@@ -277,18 +277,21 @@ func (r *MongoDBSearchReconciler) Reconcile(ctx context.Context, request reconci
 		state,
 	)
 
-	result, err := reconcileHelper.Reconcile(ctx, log).ReconcileResult()
+	reconcileStatus := reconcileHelper.Reconcile(ctx, log)
+	result, err := reconcileStatus.ReconcileResult()
 	if err != nil {
 		return result, err
 	}
 
 	// Diagnostic only: missing customer-replicated secrets are logged and
 	// re-checked after a delay, never failing the reconcile. Skip when reconcile
-	// already requeued — its own gates cover that case.
-	if result.RequeueAfter == 0 {
+	// is not OK — its own gates cover that case.
+	if reconcileStatus.IsOK() {
 		if gaps := searchcontroller.CheckSecretsPresence(ctx, mdbSearch, r.kubeClient, r.memberClusterClientsMap); len(gaps) > 0 {
 			r.surfaceMissingSecrets(gaps, log)
-			result.RequeueAfter = secretsCheckRequeueAfter
+			if result.RequeueAfter == 0 || result.RequeueAfter > secretsCheckRequeueAfter {
+				result.RequeueAfter = secretsCheckRequeueAfter
+			}
 		}
 	}
 	return result, nil
