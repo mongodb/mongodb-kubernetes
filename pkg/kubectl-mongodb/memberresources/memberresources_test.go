@@ -506,11 +506,7 @@ func TestBaseInstallClusterScopedNamesDoNotCollide(t *testing.T) {
 		require.NoError(t, err)
 
 		owner := install.operatorName + "/" + install.namespace
-		for tmpl, content := range rendered {
-			// Webhook names are intentionally not covered: they keep their own naming scheme.
-			if strings.HasSuffix(tmpl, "operator-roles-webhook.yaml") {
-				continue
-			}
+		for _, content := range rendered {
 			for _, r := range parseResources(t, content) {
 				switch r.GetKind() {
 				case "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding":
@@ -530,6 +526,8 @@ func TestBaseInstallClusterScopedNamesDoNotCollide(t *testing.T) {
 	assert.Contains(t, seen, "ClusterRole//mck:base:telemetry:mongodb:mongodb-kubernetes-operator", "telemetry ClusterRole not rendered")
 	assert.Contains(t, seen, "ClusterRole//mck:base:telemetry:east-role-prod:team", "telemetry ClusterRole not rendered")
 	assert.Contains(t, seen, "ClusterRole//mck:base:operator:prod:team-telemetry-east", "cluster-wide operator ClusterRole not rendered")
+	assert.Contains(t, seen, "ClusterRole//mck:base:webhook:mongodb:mongodb-kubernetes-operator", "webhook ClusterRole not rendered")
+	assert.Contains(t, seen, "ClusterRoleBinding//mck:base:webhook:mongodb:mongodb-kubernetes-operator", "webhook ClusterRoleBinding not rendered")
 }
 
 // TestRender_ImagePullSecrets asserts that a non-empty imagePullSecrets argument is set on
