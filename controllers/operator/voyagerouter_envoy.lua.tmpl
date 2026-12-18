@@ -34,11 +34,14 @@ function envoy_on_request(handle)
     respond(handle, 415, "compressed request bodies are not supported")
     return
   end
-  local metadata = handle:streamInfo():dynamicMetadata():get({{printf "%q" .MetadataNamespace}})
-  local model = metadata and metadata["model"] or nil
-  if type(model) ~= "string" or model == "" then
-    respond(handle, 400, "request body requires a string model")
-    return
+  local model = headers:get({{printf "%q" .ModelHeader}})
+  if model == nil or model == "" then
+    local metadata = handle:streamInfo():dynamicMetadata():get({{printf "%q" .MetadataNamespace}})
+    model = metadata and metadata["model"] or nil
+    if type(model) ~= "string" or model == "" then
+      respond(handle, 400, "request body requires a string model")
+      return
+    end
   end
   local cluster = models[model]
   if cluster == nil then
