@@ -104,6 +104,12 @@ class TestMain:
             lambda: (output, returncode),
         )
 
+    def _stub_evaluate(self, monkeypatch, output, returncode):
+        monkeypatch.setattr(
+            "scripts.evergreen.validate_evergreen_config.evaluate_periodic_config",
+            lambda: (output, returncode),
+        )
+
     def test_missing_cli_is_fatal(self, monkeypatch):
         monkeypatch.setattr(
             "scripts.evergreen.validate_evergreen_config.shutil.which",
@@ -115,6 +121,7 @@ class TestMain:
         self._stub_cli(monkeypatch)
         # otherwise-clean output, but the validator exits 1 -> gate must fail on the return code
         self._stub_validate(monkeypatch, _allowlist_output(), 1)
+        self._stub_evaluate(monkeypatch, "", 0)
         assert main() == 1
 
     def test_auth_absent_skips_gate(self, monkeypatch):
@@ -123,14 +130,23 @@ class TestMain:
         # with auth still get real validation.
         self._stub_cli(monkeypatch)
         self._stub_validate(monkeypatch, "could not find client configuration file on the local system", 1)
+        self._stub_evaluate(monkeypatch, "", 0)
         assert main() == 0
 
     def test_clean_output_with_zero_exit_returns_zero(self, monkeypatch):
         self._stub_cli(monkeypatch)
         self._stub_validate(monkeypatch, _allowlist_output(), 0)
+        self._stub_evaluate(monkeypatch, "", 0)
         assert main() == 0
 
     def test_strict_error_with_zero_exit_still_fails(self, monkeypatch):
         self._stub_cli(monkeypatch)
         self._stub_validate(monkeypatch, _allowlist_output() + "\n" + STRICT_LINE, 0)
+        self._stub_evaluate(monkeypatch, "", 0)
+        assert main() == 1
+
+    def test_evaluate_failure_is_fatal(self, monkeypatch):
+        self._stub_cli(monkeypatch)
+        self._stub_validate(monkeypatch, _allowlist_output(), 0)
+        self._stub_evaluate(monkeypatch, "unmatched criteria: 'missing_task' from selector 'missing_task'", 1)
         assert main() == 1
