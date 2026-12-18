@@ -44,7 +44,7 @@ def mdbc(namespace: str) -> MongoDBCommunity:
         namespace=namespace,
     )
 
-    resource.set_version("8.3.13")
+    resource.set_version("8.3.16")
 
     # Add TLS configuration
     resource["spec"]["security"]["tls"] = {
