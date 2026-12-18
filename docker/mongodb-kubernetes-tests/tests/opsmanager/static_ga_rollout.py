@@ -1,4 +1,5 @@
 import time
+from typing import Optional
 
 import pymongo
 from kubernetes import client
@@ -6,6 +7,7 @@ from kubetester import pod_is_ready, try_load, wait_until
 from kubetester.kubetester import KubernetesTester
 from kubetester.kubetester import fixture as yaml_fixture
 from kubetester.mongodb import MongoDB
+from kubetester.mongotester import BackgroundHealthChecker
 from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
 from pymongo.errors import PyMongoError
@@ -22,6 +24,10 @@ STOP_FOR_NODE_REPLACEMENT_STEP = "StopForNodeReplacement"
 WAIT_NODE_REPLACEMENT_STEP = "WaitNodeReplacement"
 # The kubelet marks a pod NotReady only after 4 failed 5 s probes, so only longer waits must show NotReady.
 WAIT_NOT_READY_AFTER_SECONDS = 30
+SAMPLE_INTERVAL_SECONDS = 2
+# A longer run of failed samples could hide a two-pod overlap.
+SAMPLER_ALLOWED_SEQUENTIAL_FAILURES = 3
+CONTROLLER_REVISION_LABEL = "controller-revision-hash"
 
 # Dev OM build that supports desiredInfraRevision; replace with a released version once OM ships the field.
 DEV_OM_VERSION = "10.0.0-alpha0.489.20261106T1228Z"
@@ -61,10 +67,10 @@ def build_static_ga_replica_set(ops_manager: MongoDBOpsManager, namespace: str, 
     return resource
 
 
-def wait_for_execution_steps(replica_set: MongoDB):
+def wait_for_execution_steps(resource: MongoDB):
     def reports_execution_step():
         try:
-            automation_status = replica_set.get_om_tester().api_get_automation_status()
+            automation_status = resource.get_om_tester().api_get_automation_status()
         except Exception as e:
             return False, f"automationStatus is not available: {e}"
         steps = {
@@ -97,40 +103,78 @@ def assert_on_delete_update_strategy(replica_set: MongoDB):
     )
 
 
-def assert_infra_revisions_match(replica_set: MongoDB, namespace: str) -> str:
-    """Asserts that each member's infra revision env, the automation config desiredInfraRevision and the StatefulSet
-    status.updateRevision agree, and returns that revision."""
-    update_revision = replica_set.read_statefulset().status.update_revision
-    assert update_revision, f"StatefulSet {REPLICA_SET_NAME} has no status.updateRevision"
-
-    processes = replica_set.get_automation_config_tester().automation_config["processes"]
-
-    for idx in range(replica_set.get_members()):
-        pod_name = f"{REPLICA_SET_NAME}-{idx}"
-
-        infra_revision = KubernetesTester.run_command_in_pod_container(
-            pod_name, namespace, ["printenv", INFRA_REVISION_ENV], container=AGENT_CONTAINER_NAME
-        ).strip()
-        assert infra_revision, f"{INFRA_REVISION_ENV} is not set on the mongodb-agent container of pod {pod_name}"
-
-        matching = [p for p in processes if p["name"] in (pod_name, f"k8s/{namespace}/{pod_name}")]
-        assert len(matching) == 1, (
-            f"expected exactly one automation config process for pod {pod_name}, "
-            f"got {[p['name'] for p in matching]}"
-        )
-        desired_infra_revision = matching[0].get("desiredInfraRevision")
-        assert desired_infra_revision, f"automation config process for pod {pod_name} has no desiredInfraRevision"
-
-        assert infra_revision == update_revision, (
-            f"pod {pod_name} {INFRA_REVISION_ENV} {infra_revision!r} does not match "
-            f"StatefulSet status.updateRevision {update_revision!r}"
-        )
-        assert desired_infra_revision == update_revision, (
-            f"automation config process {matching[0]['name']!r} desiredInfraRevision {desired_infra_revision!r} "
-            f"does not match StatefulSet status.updateRevision {update_revision!r}"
-        )
-
+def read_update_revision(namespace: str, statefulset_name: str) -> str:
+    update_revision = (
+        client.AppsV1Api().read_namespaced_stateful_set(statefulset_name, namespace).status.update_revision
+    )
+    assert update_revision, f"StatefulSet {statefulset_name} has no status.updateRevision"
     return update_revision
+
+
+def read_pod_groups(namespace: str, statefulset_names: list[str]) -> dict[str, list[str]]:
+    """Returns {statefulset name: pod names} for the members of each StatefulSet."""
+    groups = {}
+    for statefulset_name in statefulset_names:
+        replicas = client.AppsV1Api().read_namespaced_stateful_set(statefulset_name, namespace).spec.replicas
+        groups[statefulset_name] = [f"{statefulset_name}-{idx}" for idx in range(replicas)]
+    return groups
+
+
+def assert_infra_revisions_match(resource: MongoDB, statefulset_names: list[str]) -> dict[str, str]:
+    """Asserts that each member's infra revision env, the automation config desiredInfraRevision and the StatefulSet
+    status.updateRevision agree, and returns the update revision of each StatefulSet."""
+    namespace = resource.namespace
+    processes = resource.get_automation_config_tester().automation_config["processes"]
+
+    revisions = {}
+    for statefulset_name, pod_names in read_pod_groups(namespace, statefulset_names).items():
+        update_revision = read_update_revision(namespace, statefulset_name)
+        revisions[statefulset_name] = update_revision
+
+        for pod_name in pod_names:
+            infra_revision = KubernetesTester.run_command_in_pod_container(
+                pod_name, namespace, ["printenv", INFRA_REVISION_ENV], container=AGENT_CONTAINER_NAME
+            ).strip()
+            assert infra_revision, f"{INFRA_REVISION_ENV} is not set on the mongodb-agent container of pod {pod_name}"
+
+            matching = [p for p in processes if p["name"] in (pod_name, f"k8s/{namespace}/{pod_name}")]
+            assert len(matching) == 1, (
+                f"expected exactly one automation config process for pod {pod_name}, "
+                f"got {[p['name'] for p in matching]}"
+            )
+            desired_infra_revision = matching[0].get("desiredInfraRevision")
+            assert desired_infra_revision, f"automation config process for pod {pod_name} has no desiredInfraRevision"
+
+            assert infra_revision == update_revision, (
+                f"pod {pod_name} {INFRA_REVISION_ENV} {infra_revision!r} does not match "
+                f"StatefulSet {statefulset_name} status.updateRevision {update_revision!r}"
+            )
+            assert desired_infra_revision == update_revision, (
+                f"automation config process {matching[0]['name']!r} desiredInfraRevision {desired_infra_revision!r} "
+                f"does not match StatefulSet {statefulset_name} status.updateRevision {update_revision!r}"
+            )
+
+    return revisions
+
+
+def outdated_pods(namespace: str, statefulset_names: list[str]) -> list[str]:
+    """Returns the pods that are missing or not on their StatefulSet's update revision. A StatefulSet that no longer
+    exists has no pods left to replace."""
+    outdated = []
+    for statefulset_name in statefulset_names:
+        try:
+            statefulset = client.AppsV1Api().read_namespaced_stateful_set(statefulset_name, namespace)
+        except client.ApiException as e:
+            if e.status != 404:
+                raise
+            continue
+        pod_names = [f"{statefulset_name}-{idx}" for idx in range(statefulset.spec.replicas)]
+        pods = read_member_pods(namespace, {statefulset_name: pod_names})
+        for pod_name in pod_names:
+            pod = pods[pod_name]
+            if pod is None or pod.metadata.labels.get(CONTROLLER_REVISION_LABEL) != statefulset.status.update_revision:
+                outdated.append(pod_name)
+    return outdated
 
 
 def read_replica_set_status(replica_set: MongoDB) -> dict:
@@ -145,18 +189,18 @@ def primary_pod_name(status: dict) -> str:
     return member["name"].split(".")[0]
 
 
-def read_member_pods(replica_set: MongoDB) -> dict:
-    """Returns {pod_name: pod} for every member, mapping to None while the pod does not exist."""
+def read_member_pods(namespace: str, groups: dict[str, list[str]]) -> dict:
+    """Returns {pod_name: pod} for every pod in the groups, mapping to None while the pod does not exist."""
     core_v1 = client.CoreV1Api()
     pods = {}
-    for idx in range(replica_set.get_members()):
-        pod_name = f"{REPLICA_SET_NAME}-{idx}"
-        try:
-            pods[pod_name] = core_v1.read_namespaced_pod(pod_name, replica_set.namespace)
-        except client.ApiException as e:
-            if e.status != 404:
-                raise
-            pods[pod_name] = None
+    for pod_names in groups.values():
+        for pod_name in pod_names:
+            try:
+                pods[pod_name] = core_v1.read_namespaced_pod(pod_name, namespace)
+            except client.ApiException as e:
+                if e.status != 404:
+                    raise
+                pods[pod_name] = None
     return pods
 
 
@@ -175,14 +219,19 @@ def count_unavailable_members(pods: dict, previous_uids: dict) -> int:
     )
 
 
-def read_automation_steps(replica_set: MongoDB) -> dict:
+def read_automation_steps(resource: MongoDB) -> dict:
     """Returns {pod_name: execution step} of the automation processes, whatever their k8s/<namespace>/ prefix."""
-    automation_status = replica_set.get_om_tester().api_get_automation_status()
+    automation_status = resource.get_om_tester().api_get_automation_status()
     return {
         process["name"].split("/")[-1]: process["execution"]["step"]
         for process in automation_status.get("processes", [])
         if isinstance(process.get("execution"), dict) and "step" in process["execution"]
     }
+
+
+def processes_without_infra_revision(resource: MongoDB) -> list[dict]:
+    processes = resource.get_automation_config_tester().automation_config["processes"]
+    return [{key: value for key, value in process.items() if key != "desiredInfraRevision"} for process in processes]
 
 
 def mongod_accepts_connections(namespace: str, pod_name: str) -> bool:
@@ -200,92 +249,148 @@ def mongod_accepts_connections(namespace: str, pod_name: str) -> bool:
         mongo_client.close()
 
 
-class RolloutSampler:
-    """Samples pods and automation steps during a rollout and records the agent handshake per original pod UID."""
+class RolloutSampler(BackgroundHealthChecker):
+    """Samples pods and automation steps every few seconds during a rollout and records the agent handshake per
+    original pod UID. With `unchanged_processes`, it also records any automation config change other than
+    desiredInfraRevision."""
 
-    def __init__(self, replica_set: MongoDB, previous_uids: dict):
-        self.replica_set = replica_set
-        self.previous_uids = previous_uids
-        self.max_unavailable = 0
-        self.observed_steps = {pod_name: set() for pod_name in previous_uids}
-        self.waiting_since = {}
+    def __init__(self, resource: MongoDB, baseline: dict, unchanged_processes: Optional[list[dict]] = None):
+        super().__init__(
+            health_function=self.sample,
+            wait_sec=SAMPLE_INTERVAL_SECONDS,
+            allowed_sequential_failures=SAMPLER_ALLOWED_SEQUENTIAL_FAILURES,
+        )
+        self.resource = resource
+        self.baseline = baseline
+        self.unchanged_processes = unchanged_processes
+        self.current_pods = {}
+        self.max_unavailable = {statefulset_name: 0 for statefulset_name in baseline["groups"]}
+        self.observed_steps = {pod_name: set() for pod_name in baseline["uids"]}
         self.violations = []
 
     def sample(self):
-        pods = read_member_pods(self.replica_set)
-        self.max_unavailable = max(self.max_unavailable, count_unavailable_members(pods, self.previous_uids))
-        steps = read_automation_steps(self.replica_set)
+        pods = read_member_pods(self.resource.namespace, self.baseline["groups"])
+        self.current_pods = pods
+        for statefulset_name, pod_names in self.baseline["groups"].items():
+            unavailable = count_unavailable_members({name: pods[name] for name in pod_names}, self.baseline["uids"])
+            self.max_unavailable[statefulset_name] = max(self.max_unavailable[statefulset_name], unavailable)
+
+        steps = read_automation_steps(self.resource)
         now = time.monotonic()
         for pod_name, pod in pods.items():
-            if pod is None or pod.metadata.uid != self.previous_uids[pod_name]:
+            if pod is None or pod.metadata.uid != self.baseline["uids"][pod_name]:
                 continue
             step = steps.get(pod_name)
             if step in (STOP_FOR_NODE_REPLACEMENT_STEP, WAIT_NODE_REPLACEMENT_STEP):
                 self.observed_steps[pod_name].add(step)
-            if step != WAIT_NODE_REPLACEMENT_STEP:
-                self.waiting_since.pop(pod_name, None)
-                continue
-            self.waiting_since.setdefault(pod_name, now)
-            if mongod_accepts_connections(self.replica_set.namespace, pod_name):
-                self.violations.append(
-                    f"pod {pod_name} is waiting for node replacement but its mongod accepts connections"
-                )
-            if now - self.waiting_since[pod_name] > WAIT_NOT_READY_AFTER_SECONDS and pod_is_ready(pod):
-                self.violations.append(
-                    f"pod {pod_name} has been waiting for node replacement for over {WAIT_NOT_READY_AFTER_SECONDS} s "
-                    "but is Ready"
-                )
+            self.check_pod(pod_name, pod, step, now)
+
+        if self.unchanged_processes is not None and processes_without_infra_revision(self.resource) != (
+            self.unchanged_processes
+        ):
+            self.violations.append("automation config changed beyond desiredInfraRevision during the rollout")
+
+    def check_pod(self, pod_name: str, pod, step: Optional[str], now: float):
+        """Checks an original pod's automation step, overridden by samplers that know how to reach its mongod."""
+
+    def stop(self):
+        super().stop()
+        self.join()
 
 
-def read_rollout_baseline(replica_set: MongoDB) -> dict:
-    """Captures the StatefulSet revision, member pod UIDs, primary and term before a template change."""
-    status = read_replica_set_status(replica_set)
+class ReplicaSetRolloutSampler(RolloutSampler):
+    def __init__(self, replica_set: MongoDB, baseline: dict):
+        super().__init__(replica_set, baseline)
+        self.waiting_since = {}
+
+    def check_pod(self, pod_name: str, pod, step: Optional[str], now: float):
+        if step != WAIT_NODE_REPLACEMENT_STEP:
+            self.waiting_since.pop(pod_name, None)
+            return
+        self.waiting_since.setdefault(pod_name, now)
+        if mongod_accepts_connections(self.resource.namespace, pod_name):
+            self.violations.append(f"pod {pod_name} is waiting for node replacement but its mongod accepts connections")
+        if now - self.waiting_since[pod_name] > WAIT_NOT_READY_AFTER_SECONDS and pod_is_ready(pod):
+            self.violations.append(
+                f"pod {pod_name} has been waiting for node replacement for over {WAIT_NOT_READY_AFTER_SECONDS} s "
+                "but is Ready"
+            )
+
+
+def read_rollout_baseline(namespace: str, statefulset_names: list[str]) -> dict:
+    """Captures the member pods, their UIDs and the StatefulSet revisions before a template change."""
+    groups = read_pod_groups(namespace, statefulset_names)
     return {
-        "revision": replica_set.read_statefulset().status.update_revision,
-        "uids": {pod_name: pod.metadata.uid for pod_name, pod in read_member_pods(replica_set).items()},
-        "primary": primary_pod_name(status),
-        "term": status["term"],
+        "groups": groups,
+        "uids": {pod_name: pod.metadata.uid for pod_name, pod in read_member_pods(namespace, groups).items()},
+        "revisions": {
+            statefulset_name: read_update_revision(namespace, statefulset_name) for statefulset_name in groups
+        },
     }
 
 
-def wait_for_rollout(replica_set: MongoDB, namespace: str, baseline: dict) -> RolloutSampler:
-    """Waits until pods, StatefulSet and automation config all agree on a new revision, sampling the rollout."""
-    # shortcut: 2 s sampling can miss a brief two-pod overlap; tighten once the operator exposes a rollout gauge.
-    sampler = RolloutSampler(replica_set, baseline["uids"])
+def read_replica_set_baseline(replica_set: MongoDB) -> dict:
+    """Captures the rollout baseline of a replica set, plus its primary and term."""
+    baseline = read_rollout_baseline(replica_set.namespace, [REPLICA_SET_NAME])
+    status = read_replica_set_status(replica_set)
+    baseline["primary"] = primary_pod_name(status)
+    baseline["term"] = status["term"]
+    return baseline
 
-    # The rolling restart is done once pods, StatefulSet and automation config all agree on a new revision.
+
+def wait_for_rollout(sampler: RolloutSampler) -> RolloutSampler:
+    """Waits until pods, StatefulSets and automation config all agree on a new revision, sampling the rollout."""
+
+    # The rolling restart is done once pods, StatefulSets and automation config all agree on a new revision.
     def converged_on_new_revision():
         try:
-            sampler.sample()
-            revision = assert_infra_revisions_match(replica_set, namespace)
+            revisions = assert_infra_revisions_match(sampler.resource, list(sampler.baseline["groups"]))
         except Exception as e:
             return False, str(e)
-        return revision != baseline["revision"], f"revision is {revision}, previous was {baseline['revision']}"
+        return revisions != sampler.baseline["revisions"], (
+            f"revisions are {revisions}, previous were {sampler.baseline['revisions']}"
+        )
 
-    wait_until(
-        converged_on_new_revision,
-        timeout=1200,
-        sleep_time=2,
-        msg="infra revision to follow the template change",
-    )
+    sampler.start()
+    try:
+        wait_until(
+            converged_on_new_revision,
+            timeout=1200,
+            sleep_time=2,
+            msg="infra revision to follow the template change",
+        )
+    finally:
+        sampler.stop()
     return sampler
 
 
-def assert_rollout_handshake(replica_set: MongoDB, namespace: str, baseline: dict, sampler: RolloutSampler):
-    """Asserts the rollout replaced every member one at a time, primary last, with the agent handshake and at most
-    one election."""
-    assert sampler.max_unavailable <= 1, (
-        f"{sampler.max_unavailable} members were unavailable at the same time during the rollout, "
-        "the coordinator must replace one member at a time"
+def assert_rollout_handshake(resource: MongoDB, baseline: dict, sampler: RolloutSampler):
+    """Asserts the rollout replaced every member one at a time with the agent handshake, and every StatefulSet moved to
+    a new revision."""
+    assert (
+        sampler.number_of_runs > sampler.exception_number
+    ), f"rollout sampler never sampled cleanly, last exception: {sampler.last_exception!r}"
+    assert sampler.max_consecutive_failure <= SAMPLER_ALLOWED_SEQUENTIAL_FAILURES, (
+        f"rollout sampler failed {sampler.max_consecutive_failure} samples in a row, "
+        f"last exception: {sampler.last_exception!r}"
     )
-    replica_set.assert_reaches_phase(Phase.Running, timeout=600, ignore_errors=True)
+    for statefulset_name, max_unavailable in sampler.max_unavailable.items():
+        assert max_unavailable <= 1, (
+            f"{max_unavailable} members of {statefulset_name} were unavailable at the same time during the rollout, "
+            "the coordinator must replace one member at a time"
+        )
+    resource.assert_reaches_phase(Phase.Running, timeout=600, ignore_errors=True)
 
-    revision = assert_infra_revisions_match(replica_set, namespace)
-    assert revision != baseline["revision"], f"revision is still {revision!r}, the template change did not roll out"
+    revisions = assert_infra_revisions_match(resource, list(baseline["groups"]))
+    for statefulset_name, revision in revisions.items():
+        assert (
+            revision != baseline["revisions"][statefulset_name]
+        ), f"StatefulSet {statefulset_name} revision is still {revision!r}, the template change did not roll out"
 
     # A replacement always produces a new pod UID; only "differs" is observable from here.
     current_uids = {
-        pod_name: pod.metadata.uid if pod else None for pod_name, pod in read_member_pods(replica_set).items()
+        pod_name: pod.metadata.uid if pod else None
+        for pod_name, pod in read_member_pods(resource.namespace, baseline["groups"]).items()
     }
     unreplaced = [pod_name for pod_name, uid in baseline["uids"].items() if current_uids[pod_name] == uid]
     assert not unreplaced, f"member pods {unreplaced} were not replaced, uids {baseline['uids']} -> {current_uids}"
@@ -297,6 +402,9 @@ def assert_rollout_handshake(replica_set: MongoDB, namespace: str, baseline: dic
         f"observed steps {sampler.observed_steps}"
     )
 
+
+def assert_replica_set_election_order(replica_set: MongoDB, baseline: dict):
+    """Asserts the replica set stepped its primary down at most once and replaced the primary last."""
     status_after = read_replica_set_status(replica_set)
     term_delta = status_after["term"] - baseline["term"]
     assert term_delta <= 1, (
@@ -305,7 +413,8 @@ def assert_rollout_handshake(replica_set: MongoDB, namespace: str, baseline: dic
     )
 
     creation_timestamps = {
-        pod_name: pod.metadata.creation_timestamp for pod_name, pod in read_member_pods(replica_set).items()
+        pod_name: pod.metadata.creation_timestamp
+        for pod_name, pod in read_member_pods(replica_set.namespace, baseline["groups"]).items()
     }
     members_created_after_primary = [
         pod_name

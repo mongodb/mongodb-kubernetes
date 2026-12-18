@@ -1407,13 +1407,18 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 		return status
 	}
 
+	// A removal waits for a static-ga rollout; recovery below would otherwise apply it too.
+	if held, status := r.removalHeldForRollout(ctx, conn, log); held {
+		return status
+	}
+
 	// Recovery prevents some deadlocks that can occur during reconciliation, e.g. the setting of an incorrect automation
 	// configuration and a subsequent attempt to overwrite it later, the operator would be stuck in Pending phase.
 	// See CLOUDP-189433 and CLOUDP-229222 for more details.
 	if !isLegacyTLSAdoption(r.deploymentState.LastAchievedSpec, sc.GetSecurity()) && !order.managedCABundleChange && recovery.ShouldTriggerRecovery(r.deploymentState.Status.Phase != mdbstatus.PhaseRunning, r.deploymentState.Status.LastTransition) {
 		log.Warnf("Triggering Automatic Recovery. The MongoDB resource %s/%s is in %s state since %s", sc.Namespace, sc.Name, r.deploymentState.Status.Phase, r.deploymentState.Status.LastTransition)
 		automationConfigStatus := r.updateOmDeploymentShardedCluster(ctx, conn, sc, opts, true, true, log).OnErrorPrepend("Failed to create/update (Ops Manager reconciliation phase):")
-		deploymentStatus := r.createKubernetesResources(ctx, sc, opts, log)
+		deploymentStatus := r.createKubernetesResources(ctx, sc, opts, nil, log)
 		if !deploymentStatus.IsOK() {
 			log.Errorf("Recovery failed because of deployment errors, %v", deploymentStatus)
 		}
@@ -1431,7 +1436,7 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 		return r.updateOmDeploymentShardedCluster(ctx, conn, sc, updateOpts, false, waitForReadyState, log).OnErrorPrepend("Failed to create/update (Ops Manager reconciliation phase):")
 	}
 	reconcileStatefulSets := func() workflow.Status {
-		st := r.createKubernetesResources(ctx, sc, opts, log).OnErrorPrepend("Failed to create/update (Kubernetes reconciliation phase):")
+		st := r.createKubernetesResources(ctx, sc, opts, conn, log).OnErrorPrepend("Failed to create/update (Kubernetes reconciliation phase):")
 		if !st.IsOK() {
 			r.commonController.logAgentErrors(ctx, sc, conn, log)
 		}
@@ -1801,7 +1806,7 @@ func (r *ShardedClusterReconcileHelper) ensureSSLCertificates(ctx context.Contex
 // This function returns errorStatus if any errors occurred or pendingStatus if the statefulsets are not
 // ready yet
 // Note, that it doesn't remove any existing shards - this will be done later
-func (r *ShardedClusterReconcileHelper) createKubernetesResources(ctx context.Context, s *mdbv1.MongoDB, opts deploymentOptions, log *zap.SugaredLogger) workflow.Status {
+func (r *ShardedClusterReconcileHelper) createKubernetesResources(ctx context.Context, s *mdbv1.MongoDB, opts deploymentOptions, conn om.Connection, log *zap.SugaredLogger) workflow.Status {
 	if r.sc.Spec.IsMultiCluster() {
 		// Deliberate topology split: reconcileServices owns multi-cluster, where per-pod services must
 		// exist before the StatefulSets so members can reach each other while the STS wait loop runs,
@@ -1817,45 +1822,122 @@ func (r *ShardedClusterReconcileHelper) createKubernetesResources(ctx context.Co
 		}
 	}
 
-	lastSpec := r.deploymentState.LastAchievedSpec
-	// In static containers, the operator controls the order of up and downgrades.
-	// For sharded clusters, we need to reverse the order of downgrades vs. upgrades.
-	// See more here: https://www.mongodb.com/docs/manual/release-notes/6.0-downgrade-sharded-cluster/
-	if lastSpec != nil && architectures.IsRunningStaticArchitecture(s.Annotations, r.defaultArchitecture) && versionutil.IsDowngrade(lastSpec.Version, s.Spec.Version) {
-		if mongosStatus := r.createOrUpdateMongos(ctx, s, opts, log); !mongosStatus.IsOK() {
-			return mongosStatus
+	// A tier that is still rolling out holds the later tiers, which keep their current templates.
+	for _, tier := range r.tierOrder(s) {
+		var status workflow.Status
+		switch tier {
+		case tierConfigServers:
+			status = r.createOrUpdateConfigServers(ctx, s, opts, conn, log)
+		case tierShards:
+			status = r.createOrUpdateShards(ctx, s, opts, conn, log)
+		case tierMongos:
+			status = r.createOrUpdateMongos(ctx, s, opts, conn, log)
 		}
-
-		if shardsStatus := r.createOrUpdateShards(ctx, s, opts, log); !shardsStatus.IsOK() {
-			return shardsStatus
-		}
-
-		if configStatus := r.createOrUpdateConfigServers(ctx, s, opts, log); !configStatus.IsOK() {
-			return configStatus
-		}
-	} else {
-		if configStatus := r.createOrUpdateConfigServers(ctx, s, opts, log); !configStatus.IsOK() {
-			return configStatus
-		}
-
-		if shardsStatus := r.createOrUpdateShards(ctx, s, opts, log); !shardsStatus.IsOK() {
-			return shardsStatus
-		}
-
-		if mongosStatus := r.createOrUpdateMongos(ctx, s, opts, log); !mongosStatus.IsOK() {
-			return mongosStatus
+		if !status.IsOK() {
+			return status
 		}
 	}
 
 	return workflow.OK()
 }
 
-func (r *ShardedClusterReconcileHelper) createOrUpdateMongos(ctx context.Context, s *mdbv1.MongoDB, opts deploymentOptions, log *zap.SugaredLogger) workflow.Status {
+// shardedTier is one group of StatefulSets of a sharded cluster, rolled out as a unit.
+type shardedTier int
+
+const (
+	tierConfigServers shardedTier = iota
+	tierShards
+	tierMongos
+)
+
+// tierOrder returns the order the tiers are rolled out in: config servers, shards, mongos. In static containers the
+// order of a downgrade is reversed. See more here: https://www.mongodb.com/docs/manual/release-notes/6.0-downgrade-sharded-cluster/
+func (r *ShardedClusterReconcileHelper) tierOrder(s *mdbv1.MongoDB) []shardedTier {
+	tiers := []shardedTier{tierConfigServers, tierShards, tierMongos}
+	lastSpec := r.deploymentState.LastAchievedSpec
+	if lastSpec != nil && architectures.IsRunningStaticArchitecture(s.Annotations, r.defaultArchitecture) && versionutil.IsDowngrade(lastSpec.Version, s.Spec.Version) {
+		slices.Reverse(tiers)
+	}
+	return tiers
+}
+
+// removalHeldForRollout holds a static-ga scale-down or shard removal while a pod of the sharded cluster is outdated or
+// missing. The first tier with an outdated group keeps rolling out, and the removal waits until every pod is replaced.
+func (r *ShardedClusterReconcileHelper) removalHeldForRollout(ctx context.Context, conn om.Connection, log *zap.SugaredLogger) (bool, workflow.Status) {
+	if !construct.UsesInfraRevisionHandshake(r.sc, r.defaultArchitecture) {
+		return false, workflow.OK()
+	}
+	shardRemoval := r.sc.Spec.ShardCount < r.deploymentState.Status.ShardCount
+	scalingDown := slices.ContainsFunc(r.getAllScalers(), func(s interfaces.MultiClusterReplicaSetScaler) bool { return scale.IsScalingDown(s) })
+	if !shardRemoval && !scalingDown {
+		return false, workflow.OK()
+	}
+
+	for _, tier := range r.tierOrder(r.sc) {
+		var outdated []tierGroup
+		updated, expected := 0, 0
+		for _, group := range r.tierStatefulSets(ctx, log, tier) {
+			var groups []restartGroup
+			for _, target := range group.targets {
+				rg, err := readRestartGroup(ctx, target.client, target.key, nil)
+				if err != nil {
+					return true, workflow.Failed(err)
+				}
+				groups = append(groups, rg)
+			}
+			if !slices.ContainsFunc(groups, restartGroup.outdated) {
+				continue
+			}
+			outdated = append(outdated, group)
+			for _, rg := range groups {
+				expected += int(rg.replicas)
+				for _, pod := range rg.pods {
+					if pod.Labels[controllerRevisionHashLabel] == rg.revision {
+						updated++
+					}
+				}
+			}
+		}
+		if len(outdated) == 0 {
+			continue
+		}
+
+		for _, group := range outdated {
+			// A StatefulSet not created yet (a member cluster added in this edit) must not hold the rollout: the hold returns
+			// before it would be created.
+			var targets []restartTarget
+			for _, target := range group.targets {
+				sts, err := target.client.GetStatefulSet(ctx, target.key)
+				if errors.IsNotFound(err) {
+					continue
+				}
+				if err != nil {
+					return true, workflow.Failed(err)
+				}
+				target.expectedGeneration = sts.Generation
+				targets = append(targets, target)
+			}
+			if status := r.coordinateGroupRestarts(ctx, conn, group.name, targets, group.desiredRevisions, log); status.Phase() == mdbstatus.PhaseFailed {
+				return true, status
+			}
+		}
+
+		change := "scale-down"
+		if shardRemoval {
+			change = "shard removal"
+		}
+		return true, workflow.Pending("Holding the %s of sharded cluster %s until every pod is replaced (%d/%d updated)", change, r.sc.Name, updated, expected).WithRetry(10)
+	}
+	return false, workflow.OK()
+}
+
+func (r *ShardedClusterReconcileHelper) createOrUpdateMongos(ctx context.Context, s *mdbv1.MongoDB, opts deploymentOptions, conn om.Connection, log *zap.SugaredLogger) workflow.Status {
 	// it doesn't matter for which cluster we get scaler here as we need it only
 	// for ScalingFirstTime, which is iterating over all member clusters internally anyway
 	mongosScalingFirstTime := r.GetMongosScaler(r.mongosMemberClusters[0]).ScalingFirstTime()
 
 	var workflowStatus workflow.Status = workflow.OK()
+	var restartTargets []restartTarget
 	for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
 		secretClient := memberCluster.SecretClient.WithVaultClient(r.commonController.VaultClient)
 		credentialHash, err := create.AgentCredentialHash(ctx, secretClient, s.Namespace, construct.ShardedAgentSettingsSource(r.desiredMongosConfiguration, memberCluster.Name), opts.podEnvVars.BaseURL, opts.podEnvVars.ProjectID)
@@ -1865,6 +1947,11 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateMongos(ctx context.Context
 		opts.agentCredentialHash = credentialHash
 		mongosOpts := r.getMongosOptions(ctx, *s, opts, log, memberCluster)(*s)
 		mongosSts := construct.DatabaseStatefulSetFromOptions(*s, mongosOpts, log)
+		if construct.UsesInfraRevisionHandshake(s, r.defaultArchitecture) {
+			if err := validateStaticGAStatefulSet(mongosSts); err != nil {
+				return workflow.Failed(err)
+			}
+		}
 
 		mutatedSts, err := create.DatabaseInKubernetes(ctx, memberCluster.Client, secretClient, *s, mongosSts, mongosOpts, log)
 		if err != nil {
@@ -1872,6 +1959,7 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateMongos(ctx context.Context
 		}
 
 		expectedGeneration := mutatedSts.GetGeneration()
+		restartTargets = append(restartTargets, restartTarget{client: memberCluster.Client, key: kube.ObjectKey(s.Namespace, mongosSts.Name), expectedGeneration: expectedGeneration})
 		statefulSetStatus := statefulset.GetStatefulSetStatus(ctx, s.Namespace, mongosSts.Name, expectedGeneration, memberCluster.Client)
 
 		if !mongosScalingFirstTime {
@@ -1889,17 +1977,28 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateMongos(ctx context.Context
 		return workflowStatus
 	}
 
+	// A first deployment creates the StatefulSets before the automation config is published, so pods are not ready yet.
+	if !mongosScalingFirstTime {
+		desiredRevisions := func(d om.Deployment) map[string]string { return r.mongosDesiredInfraRevisions(ctx, d, log) }
+		if status := r.coordinateGroupRestarts(ctx, conn, s.MongosRsName(), restartTargets, desiredRevisions, log); !status.IsOK() {
+			return status
+		}
+	}
+
 	log.Infow("Created/updated StatefulSet for mongos servers", "name", s.MongosRsName())
 	return workflow.OK()
 }
 
-func (r *ShardedClusterReconcileHelper) createOrUpdateShards(ctx context.Context, s *mdbv1.MongoDB, opts deploymentOptions, log *zap.SugaredLogger) workflow.Status {
+func (r *ShardedClusterReconcileHelper) createOrUpdateShards(ctx context.Context, s *mdbv1.MongoDB, opts deploymentOptions, conn om.Connection, log *zap.SugaredLogger) workflow.Status {
 	shardsNames := make([]string, s.Spec.ShardCount)
+	// Shards roll out in parallel: every shard is coordinated in this pass, then the rollouts that are still running are reported together.
+	var rollout workflow.Status = workflow.OK()
 	for shardIdx := 0; shardIdx < s.Spec.ShardCount; shardIdx++ {
 		// it doesn't matter for which cluster we get scaler as we need it only for ScalingFirstTime which is iterating over all member clusters internally anyway
 		scalingFirstTime := r.GetShardScaler(shardIdx, r.shardsMemberClustersMap[shardIdx][0]).ScalingFirstTime()
 
 		var workflowStatus workflow.Status = workflow.OK()
+		var restartTargets []restartTarget
 		for _, memberCluster := range getHealthyMemberClusters(r.shardsMemberClustersMap[shardIdx]) {
 			// shardsNames contains shard name, not statefulset name
 			// in single cluster sts name == shard name
@@ -1913,6 +2012,11 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateShards(ctx context.Context
 			opts.agentCredentialHash = credentialHash
 			shardOpts := r.getShardOptions(ctx, *s, shardIdx, opts, log, memberCluster)(*s)
 			shardSts := construct.DatabaseStatefulSetFromOptions(*s, shardOpts, log)
+			if construct.UsesInfraRevisionHandshake(s, r.defaultArchitecture) {
+				if err := validateStaticGAStatefulSet(shardSts); err != nil {
+					return workflow.Failed(err)
+				}
+			}
 
 			if pvcStatus := r.handlePVCResize(ctx, memberCluster, &shardSts, log); !pvcStatus.IsOK() {
 				return pvcStatus
@@ -1924,6 +2028,7 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateShards(ctx context.Context
 			}
 
 			expectedGeneration := mutatedSts.GetGeneration()
+			restartTargets = append(restartTargets, restartTarget{client: memberCluster.Client, key: kube.ObjectKey(s.Namespace, shardSts.Name), expectedGeneration: expectedGeneration})
 			statefulSetStatus := statefulset.GetStatefulSetStatus(ctx, s.Namespace, shardSts.Name, expectedGeneration, memberCluster.Client)
 
 			// If we scale for the first time, we deploy all statefulsets across all clusters for the given shard.
@@ -1946,18 +2051,27 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateShards(ctx context.Context
 		if !workflowStatus.IsOK() {
 			return workflowStatus
 		}
+
+		if !scalingFirstTime {
+			desiredRevisions := func(d om.Deployment) map[string]string { return r.shardDesiredInfraRevisions(ctx, shardIdx, d, log) }
+			rollout = rollout.Merge(r.coordinateGroupRestarts(ctx, conn, s.ShardName(shardIdx), restartTargets, desiredRevisions, log))
+		}
+	}
+	if !rollout.IsOK() {
+		return rollout
 	}
 
 	log.Infow("Created/updated Stateful Sets for shards in Kubernetes", "shards", shardsNames)
 	return workflow.OK()
 }
 
-func (r *ShardedClusterReconcileHelper) createOrUpdateConfigServers(ctx context.Context, s *mdbv1.MongoDB, opts deploymentOptions, log *zap.SugaredLogger) workflow.Status {
+func (r *ShardedClusterReconcileHelper) createOrUpdateConfigServers(ctx context.Context, s *mdbv1.MongoDB, opts deploymentOptions, conn om.Connection, log *zap.SugaredLogger) workflow.Status {
 	// it doesn't matter for which cluster we get scaler here as we need it only
 	// for ScalingFirstTime, which is iterating over all member clusters internally anyway
 	configSrvScalingFirstTime := r.GetConfigSrvScaler(r.configSrvMemberClusters[0]).ScalingFirstTime()
 
 	var workflowStatus workflow.Status = workflow.OK()
+	var restartTargets []restartTarget
 	for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
 		secretClient := memberCluster.SecretClient.WithVaultClient(r.commonController.VaultClient)
 		credentialHash, err := create.AgentCredentialHash(ctx, secretClient, s.Namespace, construct.ShardedAgentSettingsSource(r.desiredConfigServerConfiguration, memberCluster.Name), opts.podEnvVars.BaseURL, opts.podEnvVars.ProjectID)
@@ -1967,6 +2081,11 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateConfigServers(ctx context.
 		opts.agentCredentialHash = credentialHash
 		configSrvOpts := r.getConfigServerOptions(ctx, *s, opts, log, memberCluster)(*s)
 		configSrvSts := construct.DatabaseStatefulSetFromOptions(*s, configSrvOpts, log)
+		if construct.UsesInfraRevisionHandshake(s, r.defaultArchitecture) {
+			if err := validateStaticGAStatefulSet(configSrvSts); err != nil {
+				return workflow.Failed(err)
+			}
+		}
 
 		if pvcStatus := r.handlePVCResize(ctx, memberCluster, &configSrvSts, log); !pvcStatus.IsOK() {
 			return pvcStatus
@@ -1978,6 +2097,7 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateConfigServers(ctx context.
 		}
 
 		expectedGeneration := mutatedSts.GetGeneration()
+		restartTargets = append(restartTargets, restartTarget{client: memberCluster.Client, key: kube.ObjectKey(s.Namespace, configSrvSts.Name), expectedGeneration: expectedGeneration})
 		statefulsetStatus := statefulset.GetStatefulSetStatus(ctx, s.Namespace, configSrvSts.Name, expectedGeneration, memberCluster.Client)
 
 		if !configSrvScalingFirstTime {
@@ -1995,7 +2115,37 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateConfigServers(ctx context.
 		return workflowStatus
 	}
 
+	if !configSrvScalingFirstTime {
+		desiredRevisions := func(d om.Deployment) map[string]string { return r.configSrvDesiredInfraRevisions(ctx, d, log) }
+		if status := r.coordinateGroupRestarts(ctx, conn, s.ConfigRsName(), restartTargets, desiredRevisions, log); !status.IsOK() {
+			return status
+		}
+	}
+
 	log.Infow("Created/updated StatefulSet for config servers", "name", s.ConfigRsName(), "servers count", 0)
+	return workflow.OK()
+}
+
+// coordinateGroupRestarts writes the desired revisions of one StatefulSet group, then replaces its outdated pods. It
+// returns the rollout that is still in progress, which holds the later tiers. Groups are coordinated independently.
+func (r *ShardedClusterReconcileHelper) coordinateGroupRestarts(ctx context.Context, conn om.Connection, groupName string, targets []restartTarget, desiredRevisions func(d om.Deployment) map[string]string, log *zap.SugaredLogger) workflow.Status {
+	if conn == nil || !construct.UsesInfraRevisionHandshake(r.sc, r.defaultArchitecture) {
+		return workflow.OK()
+	}
+	// The agents of the group park on the new revision before its pods are replaced.
+	if err := conn.ReadUpdateDeployment(ctx, func(d om.Deployment) error {
+		d.SetDesiredInfraRevisions(desiredRevisions(d))
+		return nil
+	}, log); err != nil {
+		return workflow.Failed(err)
+	}
+	rollout, status := coordinateRestarts(ctx, omRestartState(conn), groupName, targets, log)
+	if !status.IsOK() {
+		return status
+	}
+	if rollout != nil {
+		return rollout
+	}
 	return workflow.OK()
 }
 
@@ -2681,6 +2831,11 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 		return nil, false, workflow.Failed(err)
 	}
 
+	var desiredInfraRevisions map[string]string
+	if construct.UsesInfraRevisionHandshake(sc, r.defaultArchitecture) {
+		desiredInfraRevisions = r.desiredInfraRevisions(ctx, existingDeployment, log)
+	}
+
 	healthyProcessesToWaitForReadyState := r.getHealthyProcessNamesToWaitForReadyState(ctx, existingDeployment, conn, log)
 
 	logDiffOfProcessNames(opts.processNames, healthyProcessesToWaitForReadyState, log.With("ctx", "updateOmAuthentication"))
@@ -2743,6 +2898,7 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 			if shardsRemoving, err = d.MergeShardedCluster(mergeOpts); err != nil {
 				return err
 			}
+			d.SetDesiredInfraRevisions(desiredInfraRevisions)
 
 			d.ConfigureMonitoringAndBackup(log, sc.Spec.GetSecurity().IsTLSEnabled(), opts.caFilePath)
 			d.ConfigureTLS(sc.Spec.GetSecurity(), opts.caFilePath, opts.clusterCAFilePath)
@@ -2842,33 +2998,40 @@ func getAllProcesses(shards []om.ReplicaSetWithProcesses, configRs om.ReplicaSet
 }
 
 func (r *ShardedClusterReconcileHelper) waitForAgentsToRegister(ctx context.Context, sc *mdbv1.MongoDB, conn om.Connection, log *zap.SugaredLogger) error {
-	var mongosHostnames []string
-	for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
-		hostnames, _ := r.getMongosHostnames(memberCluster, scale.ReplicasThisReconciliation(r.GetMongosScaler(memberCluster)))
-		mongosHostnames = append(mongosHostnames, hostnames...)
-	}
-
-	if err := agents.WaitForRsAgentsToRegisterSpecifiedHostnames(ctx, conn, mongosHostnames, log.With("hostnamesOf", "mongos")); err != nil {
-		return xerrors.Errorf("Mongos agents didn't register with Ops Manager: %w", err)
-	}
-
-	var configSrvHostnames []string
-	for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
-		hostnames, _ := r.getConfigSrvHostnames(memberCluster, scale.ReplicasThisReconciliation(r.GetConfigSrvScaler(memberCluster)))
-		configSrvHostnames = append(configSrvHostnames, hostnames...)
-	}
-	if err := agents.WaitForRsAgentsToRegisterSpecifiedHostnames(ctx, conn, configSrvHostnames, log.With("hostnamesOf", "configServer")); err != nil {
-		return xerrors.Errorf("Config server agents didn't register with Ops Manager: %w", err)
-	}
-
-	for shardIdx := 0; shardIdx < sc.Spec.ShardCount; shardIdx++ {
-		var shardHostnames []string
-		for _, memberCluster := range getHealthyMemberClusters(r.shardsMemberClustersMap[shardIdx]) {
-			hostnames, _ := r.getShardHostnames(shardIdx, memberCluster, scale.ReplicasThisReconciliation(r.GetShardScaler(shardIdx, memberCluster)))
-			shardHostnames = append(shardHostnames, hostnames...)
+	started := r.startedTiers(ctx, log)
+	if slices.Contains(started, tierMongos) {
+		var mongosHostnames []string
+		for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
+			hostnames, _ := r.getMongosHostnames(memberCluster, scale.ReplicasThisReconciliation(r.GetMongosScaler(memberCluster)))
+			mongosHostnames = append(mongosHostnames, hostnames...)
 		}
-		if err := agents.WaitForRsAgentsToRegisterSpecifiedHostnames(ctx, conn, shardHostnames, log.With("hostnamesOf", "shard", "shardIdx", shardIdx)); err != nil {
-			return xerrors.Errorf("Shards agents didn't register with Ops Manager: %w", err)
+
+		if err := agents.WaitForRsAgentsToRegisterSpecifiedHostnames(ctx, conn, mongosHostnames, log.With("hostnamesOf", "mongos")); err != nil {
+			return xerrors.Errorf("Mongos agents didn't register with Ops Manager: %w", err)
+		}
+	}
+
+	if slices.Contains(started, tierConfigServers) {
+		var configSrvHostnames []string
+		for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
+			hostnames, _ := r.getConfigSrvHostnames(memberCluster, scale.ReplicasThisReconciliation(r.GetConfigSrvScaler(memberCluster)))
+			configSrvHostnames = append(configSrvHostnames, hostnames...)
+		}
+		if err := agents.WaitForRsAgentsToRegisterSpecifiedHostnames(ctx, conn, configSrvHostnames, log.With("hostnamesOf", "configServer")); err != nil {
+			return xerrors.Errorf("Config server agents didn't register with Ops Manager: %w", err)
+		}
+	}
+
+	if slices.Contains(started, tierShards) {
+		for shardIdx := 0; shardIdx < sc.Spec.ShardCount; shardIdx++ {
+			var shardHostnames []string
+			for _, memberCluster := range getHealthyMemberClusters(r.shardsMemberClustersMap[shardIdx]) {
+				hostnames, _ := r.getShardHostnames(shardIdx, memberCluster, scale.ReplicasThisReconciliation(r.GetShardScaler(shardIdx, memberCluster)))
+				shardHostnames = append(shardHostnames, hostnames...)
+			}
+			if err := agents.WaitForRsAgentsToRegisterSpecifiedHostnames(ctx, conn, shardHostnames, log.With("hostnamesOf", "shard", "shardIdx", shardIdx)); err != nil {
+				return xerrors.Errorf("Shards agents didn't register with Ops Manager: %w", err)
+			}
 		}
 	}
 
@@ -2990,6 +3153,55 @@ func (r *ShardedClusterReconcileHelper) shardProcessNames(shardIdx int, existing
 	rsName := r.sc.ShardACRsName(shardIdx)
 	existingIds := getReplicaSetProcessIdsFromReplicaSets(rsName, existingDeployment)
 	return replicaset.ConvertPodNamesToProcessNames(existingIds, r.sc.Spec.GetExternalMemberProcessNamesForRS(rsName), podNames, r.sc.Namespace)
+}
+
+// desiredInfraRevisions maps every config server, shard and mongos process to the update revision of the StatefulSet
+// its pod belongs to in its member cluster.
+func (r *ShardedClusterReconcileHelper) desiredInfraRevisions(ctx context.Context, existingDeployment om.Deployment, log *zap.SugaredLogger) map[string]string {
+	revisions := r.mongosDesiredInfraRevisions(ctx, existingDeployment, log)
+	maps.Copy(revisions, r.configSrvDesiredInfraRevisions(ctx, existingDeployment, log))
+	for shardIdx := range r.sc.Spec.ShardCount {
+		maps.Copy(revisions, r.shardDesiredInfraRevisions(ctx, shardIdx, existingDeployment, log))
+	}
+	return revisions
+}
+
+func (r *ShardedClusterReconcileHelper) mongosDesiredInfraRevisions(ctx context.Context, existingDeployment om.Deployment, log *zap.SugaredLogger) map[string]string {
+	revisions := map[string]string{}
+	for _, memberCluster := range r.mongosMemberClusters {
+		_, podNames := r.getMongosHostnames(memberCluster, scale.ReplicasThisReconciliation(r.GetMongosScaler(memberCluster)))
+		maps.Copy(revisions, r.infraRevisionsOfStatefulSet(ctx, memberCluster, r.GetMongosStsName(memberCluster), r.mongosProcessNames(existingDeployment, podNames), log))
+	}
+	return revisions
+}
+
+func (r *ShardedClusterReconcileHelper) configSrvDesiredInfraRevisions(ctx context.Context, existingDeployment om.Deployment, log *zap.SugaredLogger) map[string]string {
+	revisions := map[string]string{}
+	for _, memberCluster := range r.configSrvMemberClusters {
+		_, podNames := r.getConfigSrvHostnames(memberCluster, scale.ReplicasThisReconciliation(r.GetConfigSrvScaler(memberCluster)))
+		maps.Copy(revisions, r.infraRevisionsOfStatefulSet(ctx, memberCluster, r.GetConfigSrvStsName(memberCluster), r.configSrvProcessNames(existingDeployment, podNames), log))
+	}
+	return revisions
+}
+
+func (r *ShardedClusterReconcileHelper) shardDesiredInfraRevisions(ctx context.Context, shardIdx int, existingDeployment om.Deployment, log *zap.SugaredLogger) map[string]string {
+	revisions := map[string]string{}
+	for _, memberCluster := range r.shardsMemberClustersMap[shardIdx] {
+		_, podNames := r.getShardHostnames(shardIdx, memberCluster, scale.ReplicasThisReconciliation(r.GetShardScaler(shardIdx, memberCluster)))
+		maps.Copy(revisions, r.infraRevisionsOfStatefulSet(ctx, memberCluster, r.GetShardStsName(shardIdx, memberCluster), r.shardProcessNames(shardIdx, existingDeployment, podNames), log))
+	}
+	return revisions
+}
+
+// infraRevisionsOfStatefulSet maps the processes of a StatefulSet to its update revision. A StatefulSet whose revision
+// cannot be read leaves its processes out.
+func (r *ShardedClusterReconcileHelper) infraRevisionsOfStatefulSet(ctx context.Context, memberCluster multicluster.MemberCluster, stsName string, processNames []string, log *zap.SugaredLogger) map[string]string {
+	revision, err := statefulset.GetUpdateRevision(ctx, r.sc.Namespace, stsName, nil, memberCluster.Client)
+	if err != nil {
+		// Best effort: a failed read only omits the field and must not block the AC push.
+		log.Warnf("Failed to read StatefulSet %s/%s update revision: %s", r.sc.Namespace, stsName, err)
+	}
+	return infraRevisionsFor(processNames, revision)
 }
 
 func (r *ShardedClusterReconcileHelper) createDesiredMongosProcesses(certificateFilePath string, existingDeployment om.Deployment) []om.Process {
@@ -3854,21 +4066,104 @@ func (r *ShardedClusterReconcileHelper) statefulsetLabels() map[string]string {
 	return merge.StringToStringMap(r.sc.Labels, r.sc.GetOwnerLabels())
 }
 
-func (r *ShardedClusterReconcileHelper) getHealthyProcessNames(existingDeployment om.Deployment) []string {
-	_, mongosProcessNames := r.getHealthyMongosProcesses(existingDeployment)
-	_, configSrvProcessNames := r.getHealthyConfigSrvProcesses(existingDeployment)
-	_, shardsProcessNames := r.getHealthyShardsProcesses(existingDeployment)
-
+func (r *ShardedClusterReconcileHelper) getHealthyProcessNames(existingDeployment om.Deployment, tiers []shardedTier) []string {
 	var processNames []string
-	processNames = append(processNames, mongosProcessNames...)
-	processNames = append(processNames, configSrvProcessNames...)
-	processNames = append(processNames, shardsProcessNames...)
-
+	if slices.Contains(tiers, tierMongos) {
+		_, mongosProcessNames := r.getHealthyMongosProcesses(existingDeployment)
+		processNames = append(processNames, mongosProcessNames...)
+	}
+	if slices.Contains(tiers, tierConfigServers) {
+		_, configSrvProcessNames := r.getHealthyConfigSrvProcesses(existingDeployment)
+		processNames = append(processNames, configSrvProcessNames...)
+	}
+	if slices.Contains(tiers, tierShards) {
+		_, shardsProcessNames := r.getHealthyShardsProcesses(existingDeployment)
+		processNames = append(processNames, shardsProcessNames...)
+	}
 	return processNames
 }
 
+// startedTiers returns the tiers the agent wait covers, in rollout order: the tiers up to and including the first one
+// that has not rolled out yet. All tiers when every tier has rolled out, and when a pod can't be read.
+func (r *ShardedClusterReconcileHelper) startedTiers(ctx context.Context, log *zap.SugaredLogger) []shardedTier {
+	tiers := r.tierOrder(r.sc)
+	if !construct.UsesInfraRevisionHandshake(r.sc, r.defaultArchitecture) {
+		return tiers
+	}
+	for i, tier := range tiers {
+		for _, tg := range r.tierStatefulSets(ctx, log, tier) {
+			for _, target := range tg.targets {
+				group, err := readRestartGroup(ctx, target.client, target.key, nil)
+				if err != nil {
+					log.Warnf("Waiting for all tiers: failed to read the pods of StatefulSet %s: %s", target.key.Name, err)
+					return tiers
+				}
+				if !group.rolledOut() {
+					return tiers[:i+1]
+				}
+			}
+		}
+	}
+	return tiers
+}
+
+// tierGroup is the StatefulSets of one shard, or of the config servers or mongos, one per healthy member cluster.
+// They are rolled out as a unit, with the desired revisions of the group.
+type tierGroup struct {
+	name             string
+	targets          []restartTarget
+	desiredRevisions func(d om.Deployment) map[string]string
+}
+
+// tierStatefulSets lists the groups of a tier in the healthy member clusters. Like the rollout gate, it leaves out the
+// groups deployed for the first time.
+func (r *ShardedClusterReconcileHelper) tierStatefulSets(ctx context.Context, log *zap.SugaredLogger, tier shardedTier) []tierGroup {
+	targetsOf := func(memberClusters []multicluster.MemberCluster, stsName func(multicluster.MemberCluster) string) []restartTarget {
+		var targets []restartTarget
+		for _, memberCluster := range getHealthyMemberClusters(memberClusters) {
+			targets = append(targets, restartTarget{client: memberCluster.Client, key: kube.ObjectKey(r.sc.Namespace, stsName(memberCluster))})
+		}
+		return targets
+	}
+	var groups []tierGroup
+	switch tier {
+	case tierConfigServers:
+		if r.GetConfigSrvScaler(r.configSrvMemberClusters[0]).ScalingFirstTime() {
+			break
+		}
+		groups = append(groups, tierGroup{
+			name:             r.sc.ConfigRsName(),
+			targets:          targetsOf(r.configSrvMemberClusters, r.GetConfigSrvStsName),
+			desiredRevisions: func(d om.Deployment) map[string]string { return r.configSrvDesiredInfraRevisions(ctx, d, log) },
+		})
+	case tierShards:
+		for shardIdx := range r.sc.Spec.ShardCount {
+			if r.GetShardScaler(shardIdx, r.shardsMemberClustersMap[shardIdx][0]).ScalingFirstTime() {
+				continue
+			}
+			groups = append(groups, tierGroup{
+				name: r.sc.ShardName(shardIdx),
+				targets: targetsOf(r.shardsMemberClustersMap[shardIdx], func(memberCluster multicluster.MemberCluster) string {
+					return r.GetShardStsName(shardIdx, memberCluster)
+				}),
+				desiredRevisions: func(d om.Deployment) map[string]string { return r.shardDesiredInfraRevisions(ctx, shardIdx, d, log) },
+			})
+		}
+	case tierMongos:
+		if r.GetMongosScaler(r.mongosMemberClusters[0]).ScalingFirstTime() {
+			break
+		}
+		groups = append(groups, tierGroup{
+			name:             r.sc.MongosRsName(),
+			targets:          targetsOf(r.mongosMemberClusters, r.GetMongosStsName),
+			desiredRevisions: func(d om.Deployment) map[string]string { return r.mongosDesiredInfraRevisions(ctx, d, log) },
+		})
+	}
+	return groups
+}
+
 func (r *ShardedClusterReconcileHelper) getHealthyProcessNamesToWaitForReadyState(ctx context.Context, existingDeployment om.Deployment, conn om.Connection, log *zap.SugaredLogger) []string {
-	processList := r.getHealthyProcessNames(existingDeployment)
+	processList := r.getHealthyProcessNames(existingDeployment, r.startedTiers(ctx, log))
 
 	clusterState, err := agents.GetMongoDBClusterState(ctx, conn)
 	if err != nil {

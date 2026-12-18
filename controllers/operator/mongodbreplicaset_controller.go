@@ -832,7 +832,7 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 	sts := construct.DatabaseStatefulSetFromOptions(*rs, rsConfig, log)
 
 	// A user StatefulSetSpec or pod template override is merged after construction and can silently bypass the handshake.
-	if architectures.IsRunningStaticGAArchitecture(rs.Annotations, reconciler.defaultArchitecture) {
+	if construct.UsesInfraRevisionHandshake(rs, reconciler.defaultArchitecture) {
 		if err := validateStaticGAStatefulSet(sts); err != nil {
 			return workflow.Failed(err)
 		}
@@ -852,7 +852,7 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 	expectedGeneration := mutatedSts.GetGeneration()
 
 	// With a future OnDelete strategy the agents only make the StatefulSet ready once they see the desired revision.
-	if architectures.IsRunningStaticGAArchitecture(rs.Annotations, reconciler.defaultArchitecture) {
+	if construct.UsesInfraRevisionHandshake(rs, reconciler.defaultArchitecture) {
 		if status := r.publishDesiredInfraRevision(ctx, conn, expectedGeneration); !status.IsOK() {
 			return status
 		}
@@ -871,13 +871,13 @@ func (r *ReplicaSetReconcilerHelper) reconcileStatefulSet(ctx context.Context, c
 	return workflow.OK()
 }
 
-// validateStaticGAStatefulSet rejects a static-ga replica set StatefulSet whose agent would not take
+// validateStaticGAStatefulSet rejects a static-ga StatefulSet whose agent would not take
 // part in the operator's pod-by-pod replacement handshake.
 func validateStaticGAStatefulSet(sts appsv1.StatefulSet) error {
 	if sts.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType && construct.HasAgentInfraRevisionEnv(sts) {
 		return nil
 	}
-	return xerrors.Errorf("static-ga replica set requires update strategy OnDelete and the agent env %s", util.InfraRevisionEnv)
+	return xerrors.Errorf("static-ga StatefulSet requires update strategy OnDelete and the agent env %s", util.InfraRevisionEnv)
 }
 
 // publishDesiredInfraRevision publishes the StatefulSet revision that the agents should converge to.
@@ -1140,7 +1140,7 @@ func (r *ReplicaSetReconcilerHelper) updateOmDeploymentRs(ctx context.Context, c
 	// On a version change the AC is published before the StatefulSet, so this write can carry the old revision.
 	// The agent waits (ChangeVersionKube) until publishDesiredInfraRevision publishes the new one later in this reconcile.
 	var desiredInfraRevisions map[string]string
-	if architectures.IsRunningStaticGAArchitecture(rs.Annotations, reconciler.defaultArchitecture) {
+	if construct.UsesInfraRevisionHandshake(rs, reconciler.defaultArchitecture) {
 		revision, err := statefulset.GetUpdateRevision(ctx, rs.Namespace, rs.Name, nil, reconciler.client)
 		if err != nil {
 			// Best effort: a failed read only omits the field and must not block the AC push in any mode.

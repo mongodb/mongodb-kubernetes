@@ -145,6 +145,66 @@ func (r *ReplicaSetReconcilerHelper) coordinateRestarts(ctx context.Context, con
 	return status
 }
 
+// restartGroup is the pods of one StatefulSet, sorted by ordinal, and the revision the StatefulSet rolls out.
+type restartGroup struct {
+	revision string
+	pods     []corev1.Pod
+	replicas int32
+}
+
+// readRestartGroup reads a StatefulSet and its pods. An empty revision means the StatefulSet has not observed
+// expectedGeneration (nil skips that check) and no pods are read.
+func readRestartGroup(ctx context.Context, kubeClient kubernetesClient.Client, key client.ObjectKey, expectedGeneration *int64) (restartGroup, error) {
+	revision, err := statefulset.GetUpdateRevision(ctx, key.Namespace, key.Name, expectedGeneration, kubeClient)
+	if err != nil {
+		return restartGroup{}, err
+	}
+	if revision == "" {
+		return restartGroup{}, nil
+	}
+
+	sts, err := kubeClient.GetStatefulSet(ctx, key)
+	if err != nil {
+		return restartGroup{}, err
+	}
+	pods := &corev1.PodList{}
+	if err := kubeClient.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels(sts.Spec.Selector.MatchLabels)); err != nil {
+		return restartGroup{}, err
+	}
+	// Same StatefulSet, so the names share a prefix; the shorter name has the lower ordinal.
+	slices.SortFunc(pods.Items, func(a, b corev1.Pod) int {
+		return cmp.Or(cmp.Compare(len(a.Name), len(b.Name)), strings.Compare(a.Name, b.Name))
+	})
+	return restartGroup{revision: revision, pods: pods.Items, replicas: *sts.Spec.Replicas}, nil
+}
+
+// rolledOut reports whether every replica has a pod on the revision of its StatefulSet and that pod is ready.
+func (g restartGroup) rolledOut() bool {
+	if len(g.pods) != int(g.replicas) {
+		return false
+	}
+	for i := range g.pods {
+		if g.pods[i].Labels[controllerRevisionHashLabel] != g.revision || !podIsReady(&g.pods[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// outdated reports whether a replica is missing or has a pod that is not on the revision of its StatefulSet. Readiness
+// is not checked, so a crashed member does not hold back the removal that takes it out.
+func (g restartGroup) outdated() bool {
+	if len(g.pods) < int(g.replicas) {
+		return true
+	}
+	for i := range g.pods {
+		if g.pods[i].Labels[controllerRevisionHashLabel] != g.revision {
+			return true
+		}
+	}
+	return false
+}
+
 // coordinateRestarts runs one restart pass over the StatefulSets of a resource, which may live in different clusters.
 // rollout is the non-blocking progress status (nil when no StatefulSet is rolling out); status is what the reconcile
 // must return now.
@@ -154,32 +214,20 @@ func coordinateRestarts(ctx context.Context, getState restartStateGetter, resour
 	var revisions []string
 	expectedPods := 0
 	for _, target := range targets {
-		revision, err := statefulset.GetUpdateRevision(ctx, target.key.Namespace, target.key.Name, &target.expectedGeneration, target.client)
+		group, err := readRestartGroup(ctx, target.client, target.key, &target.expectedGeneration)
 		if err != nil {
 			return nil, workflow.Failed(err)
 		}
-		if revision == "" {
+		if group.revision == "" {
 			return nil, workflow.Pending("StatefulSet %s revision is not available yet", target.key.Name).WithRetry(3)
 		}
 
-		sts, err := target.client.GetStatefulSet(ctx, target.key)
-		if err != nil {
-			return nil, workflow.Failed(err)
-		}
-		pods := &corev1.PodList{}
-		if err := target.client.List(ctx, pods, client.InNamespace(target.key.Namespace), client.MatchingLabels(sts.Spec.Selector.MatchLabels)); err != nil {
-			return nil, workflow.Failed(err)
-		}
-		// Same StatefulSet, so the names share a prefix; the shorter name has the lower ordinal.
-		slices.SortFunc(pods.Items, func(a, b corev1.Pod) int {
-			return cmp.Or(cmp.Compare(len(a.Name), len(b.Name)), strings.Compare(a.Name, b.Name))
-		})
-		for _, pod := range pods.Items {
-			members = append(members, restartMember{Pod: pod, UpdateRevision: revision})
+		for _, pod := range group.pods {
+			members = append(members, restartMember{Pod: pod, UpdateRevision: group.revision})
 			memberClients = append(memberClients, target.client)
 		}
-		revisions = append(revisions, revision)
-		expectedPods += int(*sts.Spec.Replicas)
+		revisions = append(revisions, group.revision)
+		expectedPods += int(group.replicas)
 	}
 
 	cluster, err := getState(ctx, members)
@@ -200,14 +248,14 @@ func coordinateRestarts(ctx context.Context, getState restartStateGetter, resour
 	if decision.PodToDelete == nil {
 		// Only a rollout in progress is worth an Info line; at steady state this runs on every reconcile.
 		if decision.Rolling {
-			log.Infof("Not restarting a member of replica set %s: %s", resourceName, decision.Reason)
+			log.Infof("Not restarting a member of %s: %s", resourceName, decision.Reason)
 		}
 		return rollout, workflow.OK()
 	}
 
 	pod := decision.PodToDelete
 	i := slices.IndexFunc(members, func(m restartMember) bool { return m.Pod.Name == pod.Name })
-	log.Infof("Restarting pod %s of replica set %s on revision %s: %s", pod.Name, resourceName, members[i].UpdateRevision, decision.Reason)
+	log.Infof("Restarting pod %s of %s on revision %s: %s", pod.Name, resourceName, members[i].UpdateRevision, decision.Reason)
 	// The UID precondition keeps a pod that was recreated in the meantime from being deleted.
 	if err := memberClients[i].Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil {
 		if errors.IsNotFound(err) {

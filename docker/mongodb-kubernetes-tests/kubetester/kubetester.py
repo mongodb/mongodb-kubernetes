@@ -82,6 +82,10 @@ def is_default_architecture_static() -> bool:
     return os.getenv("MDB_DEFAULT_ARCHITECTURE", "non-static") == "static"
 
 
+def is_static_ga() -> bool:
+    return os.getenv("MDB_STATIC_GA_INTERNAL", "false") == "true" and is_default_architecture_static()
+
+
 def get_default_architecture() -> str:
     return "static" if is_default_architecture_static() else "non-static"
 

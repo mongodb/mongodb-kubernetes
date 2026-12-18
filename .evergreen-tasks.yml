@@ -1022,6 +1022,12 @@ tasks:
     commands:
       - func: e2e_test
 
+  - name: e2e_om_static_ga_sharded_upgrade_downgrade
+    tags: [ "patch-run" ]
+    exec_timeout_secs: 10800
+    commands:
+      - func: e2e_test
+
   - name: e2e_om_ops_manager_scale
     tags: [ "patch-run", "e2e_medium" ]
     commands:
