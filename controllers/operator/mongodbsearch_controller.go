@@ -277,18 +277,21 @@ func (r *MongoDBSearchReconciler) Reconcile(ctx context.Context, request reconci
 		state,
 	)
 
-	result, err := reconcileHelper.Reconcile(ctx, log).ReconcileResult()
+	reconcileStatus := reconcileHelper.Reconcile(ctx, log)
+	result, err := reconcileStatus.ReconcileResult()
 	if err != nil {
 		return result, err
 	}
 
 	// Diagnostic only: missing customer-replicated secrets are logged and
 	// re-checked after a delay, never failing the reconcile. Skip when reconcile
-	// already requeued — its own gates cover that case.
-	if result.RequeueAfter == 0 {
+	// is not OK — its own gates cover that case.
+	if reconcileStatus.IsOK() {
 		if gaps := searchcontroller.CheckSecretsPresence(ctx, mdbSearch, r.kubeClient, r.memberClusterClientsMap); len(gaps) > 0 {
 			r.surfaceMissingSecrets(gaps, log)
-			result.RequeueAfter = secretsCheckRequeueAfter
+			if result.RequeueAfter == 0 || result.RequeueAfter > secretsCheckRequeueAfter {
+				result.RequeueAfter = secretsCheckRequeueAfter
+			}
 		}
 	}
 	return result, nil
@@ -532,6 +535,13 @@ func (r *MongoDBSearchReconciler) registerTLSResourceWatches(mdbSearch *searchv1
 	}
 	if mdbSearch.Spec.Security.TLS == nil {
 		return
+	}
+	if mdbSearch.IsLBModeManaged() {
+		for _, cluster := range mdbSearch.Spec.Clusters {
+			for _, secret := range []types.NamespacedName{mdbSearch.LoadBalancerServerCert(cluster.ResolveIndex()), mdbSearch.LoadBalancerClientCert(cluster.ResolveIndex())} {
+				r.watch.AddWatchedResourceIfNotAdded(secret.Name, secret.Namespace, watch.Secret, mdbSearch.NamespacedName())
+			}
+		}
 	}
 	if shardedSource, ok := searchSource.(searchcontroller.SearchSourceShardedDeployment); ok {
 		for _, cluster := range mdbSearch.Spec.Clusters {

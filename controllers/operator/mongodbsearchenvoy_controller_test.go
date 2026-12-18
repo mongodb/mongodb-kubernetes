@@ -590,6 +590,7 @@ func (m *mockShardedSourceForEnvoy) Validate() error                      { retu
 func (m *mockShardedSourceForEnvoy) ResourceType() mdbv1.ResourceType {
 	return mdbv1.ShardedCluster
 }
+func (m *mockShardedSourceForEnvoy) ClusterDomain() string { return "cluster.local" }
 
 func TestBuildRoutesForCluster_Sharded_PerClusterShardSNI(t *testing.T) {
 	one := int32(1)

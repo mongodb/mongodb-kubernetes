@@ -40,6 +40,7 @@ func (r *externalSearchResource) TLSConfig() *TLSSourceConfig {
 	return &TLSSourceConfig{
 		CAFileName: tlsCACertName,
 		CAVolume:   statefulset.CreateVolumeFromConfigMap("ca", r.spec.TLS.CA.Name),
+		CARef:      SourceCARef{Kind: watch.ConfigMap, Name: types.NamespacedName{Namespace: r.namespace, Name: r.spec.TLS.CA.Name}, Key: tlsCACertName},
 		ResourcesToWatch: map[watch.Type][]types.NamespacedName{
 			watch.ConfigMap: {
 				{Namespace: r.namespace, Name: r.spec.TLS.CA.Name},
@@ -62,4 +63,8 @@ func (r *externalSearchResource) HostSeeds(shardName string) ([]string, error) {
 	}
 
 	return r.spec.HostAndPorts, nil
+}
+
+func (r *externalSearchResource) ClusterDomain() string {
+	return defaultClusterDomain
 }

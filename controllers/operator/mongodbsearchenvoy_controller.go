@@ -414,14 +414,10 @@ func buildShardRoutes(search *searchv1.MongoDBSearch, shardNames []string, clust
 	allUpstreams := make([]string, 0, len(shardNames))
 
 	for _, shardName := range shardNames {
-		sniServiceName := search.ProxyServiceNameForClusterShard(clusterIndex, shardName).Name
 		mongotServiceName := search.MongotServiceForClusterShard(clusterIndex, shardName).Name
 		upstreamFQDN := fmt.Sprintf("%s.%s.svc.cluster.local", mongotServiceName, namespace)
 
-		sniHostname := fmt.Sprintf("%s.%s.svc.cluster.local", sniServiceName, namespace)
-		if endpoint := search.GetManagedLBEndpointForClusterShard(clusterName, shardName); endpoint != "" {
-			sniHostname = endpoint
-		}
+		sniHostname := searchcontroller.EnvoyShardRouteSNI(search, clusterIndex, clusterName, shardName)
 
 		_, ok := readySet[shardName]
 		isPending := !ok
@@ -492,11 +488,7 @@ func buildReplicaSetRouteForCluster(search *searchv1.MongoDBSearch, clusterIndex
 	namespace := search.Namespace
 	mongotPort := search.GetMongotGrpcPort()
 
-	sniServiceName := search.ProxyServiceNamespacedNameForCluster(clusterIndex).Name
-	sniHostname := fmt.Sprintf("%s.%s.svc.cluster.local", sniServiceName, namespace)
-	if endpoint := search.GetManagedLBEndpointForCluster(clusterName); endpoint != "" {
-		sniHostname = endpoint
-	}
+	sniHostname := searchcontroller.EnvoyReplicaSetRouteSNI(search, clusterIndex, clusterName)
 
 	return envoyRoute{
 		Name:          "rs",

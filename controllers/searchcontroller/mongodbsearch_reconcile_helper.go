@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/ghodss/yaml"
@@ -109,6 +110,12 @@ type MongoDBSearchReconcileHelper struct {
 	// state is the per-CR persisted state from the search state ConfigMap: the
 	// routing-ready switch. Refreshed after every successful switch write.
 	state *SearchDeploymentState
+
+	// now overrides the clock in tests; nil means time.Now.
+	now func() time.Time
+	// tlsResult is set once reconcile has checked the TLS certificates. It stays nil when reconcile
+	// exits before the check, and Reconcile then leaves the stored status warnings unchanged.
+	tlsResult *tlsCheckResult
 }
 
 // NewMongoDBSearchReconcileHelper constructs a reconcile helper. Nil state is
@@ -479,10 +486,31 @@ func (r *MongoDBSearchReconcileHelper) buildShardedPlan(shardedSource SearchSour
 func (r *MongoDBSearchReconcileHelper) Reconcile(ctx context.Context, log *zap.SugaredLogger) workflow.Status {
 	workflowStatus := r.reconcile(ctx, log)
 
+	if r.tlsResult != nil {
+		r.mdbSearch.SetWarnings(r.tlsResult.Warnings)
+	}
 	if _, err := commoncontroller.UpdateStatus(ctx, r.client, r.mdbSearch, workflowStatus, log); err != nil {
 		return workflow.Failed(err)
 	}
 	return workflowStatus
+}
+
+func (r *MongoDBSearchReconcileHelper) clock() time.Time {
+	if r.now == nil {
+		return time.Now()
+	}
+	return r.now()
+}
+
+// okRequeueSeconds is the requeue after an OK reconcile: 24h, or a minute after the earliest
+// certificate expiry when that is sooner, so the expiry shows up in status.warnings.
+func (r *MongoDBSearchReconcileHelper) okRequeueSeconds() int {
+	seconds := int(util.TWENTY_FOUR_HOURS.Seconds())
+	if r.tlsResult == nil || r.tlsResult.EarliestNotAfter.IsZero() {
+		return seconds
+	}
+	untilExpiry := int(r.tlsResult.EarliestNotAfter.Sub(r.clock()).Seconds()) + 60
+	return min(seconds, max(60, untilExpiry))
 }
 
 // MessageFromStatus extracts the user-visible message from a workflow.Status.
@@ -543,6 +571,8 @@ func (r *MongoDBSearchReconcileHelper) reconcile(ctx context.Context, log *zap.S
 	if err != nil {
 		return workflow.Failed(err)
 	}
+	tlsResult := r.computeTLSWarnings(ctx, log, plan, r.clock())
+	r.tlsResult = &tlsResult
 
 	// Clusters named in spec.clusters with no registered client are skipped
 	// coherently below (TLS preflight, unit fan-out, cluster-level Services):
@@ -692,7 +722,7 @@ func (r *MongoDBSearchReconcileHelper) reconcile(ctx context.Context, log *zap.S
 		return workflow.Pending("Waiting for managed load balancer to be ready").
 			WithAdditionalOptions(versionOption, clusterStatusesOption)
 	}
-	return workflow.OK().WithAdditionalOptions(versionOption, clusterStatusesOption)
+	return workflow.OK().WithRetry(r.okRequeueSeconds()).WithAdditionalOptions(versionOption, clusterStatusesOption)
 }
 
 // reconcileUnitMods bundles the topology-agnostic modifications applied to
@@ -2738,6 +2768,26 @@ func proxyServiceHostAndPortForShard(search *searchv1.MongoDBSearch, clusterInde
 	proxyName := search.ProxyServiceNameForClusterShard(clusterIndex, shardName)
 	port := search.GetEffectiveMongotPort()
 	return fmt.Sprintf("%s.%s.svc.%s:%d", proxyName.Name, proxyName.Namespace, clusterDomain, port)
+}
+
+// EnvoyReplicaSetRouteSNI returns the SNI hostname the Envoy replica-set route matches.
+func EnvoyReplicaSetRouteSNI(search *searchv1.MongoDBSearch, clusterIndex int, clusterName string) string {
+	if endpoint := search.GetManagedLBEndpointForCluster(clusterName); endpoint != "" {
+		return endpoint
+	}
+	return envoyProxyServiceFQDN(search.ProxyServiceNamespacedNameForCluster(clusterIndex))
+}
+
+// EnvoyShardRouteSNI returns the SNI hostname the Envoy per-shard route matches.
+func EnvoyShardRouteSNI(search *searchv1.MongoDBSearch, clusterIndex int, clusterName, shardName string) string {
+	if endpoint := search.GetManagedLBEndpointForClusterShard(clusterName, shardName); endpoint != "" {
+		return endpoint
+	}
+	return envoyProxyServiceFQDN(search.ProxyServiceNameForClusterShard(clusterIndex, shardName))
+}
+
+func envoyProxyServiceFQDN(svc types.NamespacedName) string {
+	return fmt.Sprintf("%s.%s.svc.cluster.local", svc.Name, svc.Namespace)
 }
 
 func (r *MongoDBSearchReconcileHelper) ValidateSingleMongoDBSearchForSearchSource(ctx context.Context) error {

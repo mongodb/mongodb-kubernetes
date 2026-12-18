@@ -91,6 +91,7 @@ type SearchSourceDBResource interface {
 	HostSeeds(shardName string) ([]string, error)
 	Validate() error
 	ResourceType() mdb.ResourceType
+	ClusterDomain() string
 }
 
 // SearchSourceShardedDeployment extends SearchSourceDBResource for sharded MongoDB clusters.
@@ -113,9 +114,19 @@ func validateSearchSourceExternalDomain(spec *mdb.MongoDbSpec) error {
 	return nil
 }
 
+// SourceCARef identifies the object and key holding the source's CA bundle.
+type SourceCARef struct {
+	Kind watch.Type
+	Name types.NamespacedName
+	Key  string
+}
+
+const defaultClusterDomain = "cluster.local"
+
 type TLSSourceConfig struct {
 	CAFileName       string
 	CAVolume         corev1.Volume
+	CARef            SourceCARef
 	ResourcesToWatch map[watch.Type][]types.NamespacedName
 }
 

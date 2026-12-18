@@ -70,6 +70,7 @@ func (r *ShardedExternalSearchSource) TLSConfig() *TLSSourceConfig {
 	return &TLSSourceConfig{
 		CAFileName: tlsCACertName,
 		CAVolume:   statefulset.CreateVolumeFromConfigMap("ca", r.spec.TLS.CA.Name),
+		CARef:      SourceCARef{Kind: watch.ConfigMap, Name: types.NamespacedName{Namespace: r.namespace, Name: r.spec.TLS.CA.Name}, Key: tlsCACertName},
 		ResourcesToWatch: map[watch.Type][]types.NamespacedName{
 			watch.ConfigMap: {
 				{Namespace: r.namespace, Name: r.spec.TLS.CA.Name},
@@ -129,4 +130,8 @@ func (r *ShardedExternalSearchSource) MongosHostsAndPorts() []string {
 // since unmanaged LB configuration is not applicable - the operator is not managing neither LB nor MongoDB cluster.
 func (r *ShardedExternalSearchSource) GetUnmanagedLBEndpointForShard(shardName string) string {
 	return ""
+}
+
+func (r *ShardedExternalSearchSource) ClusterDomain() string {
+	return defaultClusterDomain
 }
