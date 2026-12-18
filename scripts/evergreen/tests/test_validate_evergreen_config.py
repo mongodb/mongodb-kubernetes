@@ -1,13 +1,10 @@
 """Tests for validate_evergreen_config.py (KUBE-443 evergreen-validate gate)."""
 
-from pathlib import Path
-
 from scripts.evergreen.validate_evergreen_config import (
     UNUSED_TASK_ALLOWLIST,
     format_report,
     main,
     parse_validation_output,
-    project_root_files,
 )
 
 STRICT_LINE = (
@@ -94,18 +91,6 @@ class TestFormatReport:
         assert "e2e_rogue" in report
 
 
-class TestProjectRootFiles:
-    def test_included_file_is_not_a_root(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-        Path(".evergreen.yml").write_text("include:\n  - filename: .evergreen-tasks.yml\n")
-        Path(".evergreen-tasks.yml").write_text("tasks: []\n")
-        Path(".evergreen-periodic-builds.yaml").write_text("tasks: []\n")
-        assert [path.name for path in project_root_files()] == [
-            ".evergreen-periodic-builds.yaml",
-            ".evergreen.yml",
-        ]
-
-
 class TestMain:
     def _stub_cli(self, monkeypatch):
         monkeypatch.setattr(
@@ -121,8 +106,8 @@ class TestMain:
 
     def _stub_evaluate(self, monkeypatch, output, returncode):
         monkeypatch.setattr(
-            "scripts.evergreen.validate_evergreen_config.evaluate_project_roots",
-            lambda: [(".evergreen-periodic-builds.yaml", output, returncode)],
+            "scripts.evergreen.validate_evergreen_config.evaluate_periodic_config",
+            lambda: (output, returncode),
         )
 
     def test_missing_cli_is_fatal(self, monkeypatch):
