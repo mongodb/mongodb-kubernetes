@@ -114,6 +114,7 @@ deploy_test_app() {
         "--set" "registry=${REGISTRY}"
         "--set" "mdbDefaultArchitecture=${MDB_DEFAULT_ARCHITECTURE:-non-static}"
         "--set" "mdbDefaultImageType=${MDB_DEFAULT_IMAGE_TYPE:-}"
+        "--set" "staticGAInternal=${MDB_STATIC_GA_INTERNAL:-false}"
         "--set" "mongodbProxyImage=${MDB_MONGODB_PROXY_IMAGE:-}"
         "--set" "clusterDomain=${CLUSTER_DOMAIN:-cluster.local}"
         "--set" "kindMetallbRanges.single=${KIND_METALLB_RANGE_SINGLE}"

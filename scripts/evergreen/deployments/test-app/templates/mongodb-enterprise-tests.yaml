@@ -183,6 +183,8 @@ spec:
       value: "{{ .Values.mdbDefaultArchitecture }}"
     - name: MDB_DEFAULT_IMAGE_TYPE
       value: "{{ .Values.mdbDefaultImageType }}"
+    - name: MDB_STATIC_GA_INTERNAL
+      value: "{{ .Values.staticGAInternal }}"
     {{ if .Values.mongodbProxyImage }}
     - name: MDB_MONGODB_PROXY_IMAGE
       value: {{ .Values.mongodbProxyImage | quote }}

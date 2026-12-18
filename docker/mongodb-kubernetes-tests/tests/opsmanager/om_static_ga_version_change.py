@@ -5,12 +5,14 @@ from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
 from pytest import fixture, mark
 from tests.opsmanager.static_ga_rollout import (
+    ReplicaSetRolloutSampler,
     assert_custom_agent_url_configured,
     assert_on_delete_update_strategy,
+    assert_replica_set_election_order,
     assert_rollout_handshake,
     build_ops_manager,
     build_static_ga_replica_set,
-    read_rollout_baseline,
+    read_replica_set_baseline,
     wait_for_execution_steps,
     wait_for_rollout,
 )
@@ -70,8 +72,8 @@ def test_insert_test_data(replica_set: MongoDB):
 
 
 @mark.e2e_om_static_ga_version_change
-def test_mongodb_upgrade(replica_set: MongoDB, namespace: str, custom_mdb_version: str, custom_mdb_prev_version: str):
-    baseline = read_rollout_baseline(replica_set)
+def test_mongodb_upgrade(replica_set: MongoDB, custom_mdb_version: str, custom_mdb_prev_version: str):
+    baseline = read_replica_set_baseline(replica_set)
 
     replica_set.load()
     replica_set.set_version(custom_mdb_version)
@@ -79,21 +81,23 @@ def test_mongodb_upgrade(replica_set: MongoDB, namespace: str, custom_mdb_versio
     replica_set["spec"]["featureCompatibilityVersion"] = fcv_from_version(custom_mdb_prev_version)
     replica_set.update()
 
-    sampler = wait_for_rollout(replica_set, namespace, baseline)
-    assert_rollout_handshake(replica_set, namespace, baseline, sampler)
+    sampler = wait_for_rollout(ReplicaSetRolloutSampler(replica_set, baseline))
+    assert_rollout_handshake(replica_set, baseline, sampler)
+    assert_replica_set_election_order(replica_set, baseline)
     replica_set.tester().assert_version(custom_mdb_version)
 
 
 @mark.e2e_om_static_ga_version_change
-def test_mongodb_downgrade(replica_set: MongoDB, namespace: str, custom_mdb_prev_version: str):
-    baseline = read_rollout_baseline(replica_set)
+def test_mongodb_downgrade(replica_set: MongoDB, custom_mdb_prev_version: str):
+    baseline = read_replica_set_baseline(replica_set)
 
     replica_set.load()
     replica_set.set_version(custom_mdb_prev_version)
     replica_set.update()
 
-    sampler = wait_for_rollout(replica_set, namespace, baseline)
-    assert_rollout_handshake(replica_set, namespace, baseline, sampler)
+    sampler = wait_for_rollout(ReplicaSetRolloutSampler(replica_set, baseline))
+    assert_rollout_handshake(replica_set, baseline, sampler)
+    assert_replica_set_election_order(replica_set, baseline)
     replica_set.tester().assert_version(custom_mdb_prev_version)
 
 

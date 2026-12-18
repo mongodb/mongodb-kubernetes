@@ -3,13 +3,16 @@ from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
 from pytest import fixture, mark
 from tests.opsmanager.static_ga_rollout import (
+    REPLICA_SET_NAME,
+    ReplicaSetRolloutSampler,
     assert_custom_agent_url_configured,
     assert_infra_revisions_match,
     assert_on_delete_update_strategy,
+    assert_replica_set_election_order,
     assert_rollout_handshake,
     build_ops_manager,
     build_static_ga_replica_set,
-    read_rollout_baseline,
+    read_replica_set_baseline,
     wait_for_execution_steps,
     wait_for_rollout,
 )
@@ -49,19 +52,19 @@ def test_statefulset_uses_on_delete_update_strategy(replica_set: MongoDB):
 
 
 @mark.e2e_om_static_ga_infra_revision
-def test_infra_revision_matches_desired_infra_revision(replica_set: MongoDB, namespace: str):
-    assert_infra_revisions_match(replica_set, namespace)
+def test_infra_revision_matches_desired_infra_revision(replica_set: MongoDB):
+    assert_infra_revisions_match(replica_set, [REPLICA_SET_NAME])
 
 
 @mark.e2e_om_static_ga_infra_revision
-def test_desired_infra_revision_follows_template_change(replica_set: MongoDB, namespace: str):
+def test_desired_infra_revision_follows_template_change(replica_set: MongoDB):
     """Rolls the members onto a new revision one at a time, primary last, with at most one election.
 
     Needs an agent implementing the WaitNodeReplacement replacement handshake. The operator takes the agent version
     from --param mdb_custom_agent_url=<agent tarball URL> and pulls the mongodb-agent image of that version, which
     the manual_release_specific_agent patch variant builds from the same tarball.
     """
-    baseline = read_rollout_baseline(replica_set)
+    baseline = read_replica_set_baseline(replica_set)
 
     # An agent container env var change is enough to produce a new StatefulSet revision.
     replica_set.load()
@@ -70,5 +73,6 @@ def test_desired_infra_revision_follows_template_change(replica_set: MongoDB, na
     }
     replica_set.update()
 
-    sampler = wait_for_rollout(replica_set, namespace, baseline)
-    assert_rollout_handshake(replica_set, namespace, baseline, sampler)
+    sampler = wait_for_rollout(ReplicaSetRolloutSampler(replica_set, baseline))
+    assert_rollout_handshake(replica_set, baseline, sampler)
+    assert_replica_set_election_order(replica_set, baseline)

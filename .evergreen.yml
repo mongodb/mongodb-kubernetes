@@ -1667,6 +1667,7 @@ task_groups:
     tasks:
       - e2e_om_static_ga_infra_revision
       - e2e_om_static_ga_version_change
+      - e2e_om_static_ga_sharded_upgrade_downgrade
 
   - name: e2e_smoke_task_group
     max_hosts: -1
