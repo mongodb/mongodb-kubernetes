@@ -78,6 +78,23 @@ func NewEmptyFakeClientWithInterceptor(omConnectionFactory *om.CachedOMConnectio
 
 // NewEmptyFakeClientBuilder return fully prepared fake client builder without any default resources or interceptors.
 func NewEmptyFakeClientBuilder() *fake.ClientBuilder {
+	builder := NewEmptyFakeClientBuilderWithoutSearchIndex()
+	if builder == nil {
+		return nil
+	}
+	return builder.WithIndex(&searchv1.MongoDBSearch{}, searchv1.MongoDBSearchIndexFieldName, func(obj client.Object) []string {
+		mdbSearch := obj.(*searchv1.MongoDBSearch)
+		resourceRef := mdbSearch.GetMongoDBResourceRef()
+		if resourceRef == nil {
+			return []string{}
+		}
+		return []string{resourceRef.Namespace + "/" + resourceRef.Name}
+	})
+}
+
+// NewEmptyFakeClientBuilderWithoutSearchIndex matches an operator that doesn't watch mongodbsearch,
+// where the MongoDBSearch field index is never registered.
+func NewEmptyFakeClientBuilderWithoutSearchIndex() *fake.ClientBuilder {
 	builder := fake.ClientBuilder{}
 	s, err := v1.SchemeBuilder.Build()
 	if err != nil {
@@ -121,14 +138,7 @@ func NewEmptyFakeClientBuilder() *fake.ClientBuilder {
 	builder.WithStatusSubresource(&mdbv1.MongoDB{}, &mdbmulti.MongoDBMultiCluster{}, &omv1.MongoDBOpsManager{}, &user.MongoDBUser{}, &searchv1.MongoDBSearch{}, &mdbcv1.MongoDBCommunity{}, &rolev1.ClusterMongoDBRole{}, &vaiv1.VoyageAI{}, &certmanagerv1.Certificate{})
 
 	ot := testing.NewObjectTracker(s, scheme.Codecs.UniversalDecoder())
-	return builder.WithScheme(s).WithObjectTracker(ot).WithIndex(&searchv1.MongoDBSearch{}, searchv1.MongoDBSearchIndexFieldName, func(obj client.Object) []string {
-		mdbSearch := obj.(*searchv1.MongoDBSearch)
-		resourceRef := mdbSearch.GetMongoDBResourceRef()
-		if resourceRef == nil {
-			return []string{}
-		}
-		return []string{resourceRef.Namespace + "/" + resourceRef.Name}
-	})
+	return builder.WithScheme(s).WithObjectTracker(ot)
 }
 
 func GetFakeClientInterceptorGetFunc(omConnectionFactory *om.CachedOMConnectionFactory, markStsAsReady bool, addOMHosts bool) func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {

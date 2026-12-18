@@ -3437,3 +3437,20 @@ func TestApplySearchParametersForShards_AuthGateAllRoutingModes(t *testing.T) {
 		assert.True(t, wired(run(t, sc, newSearch(nil, false))))
 	})
 }
+
+func TestLookupCorrespondingSearchResource_Sharded_SearchNotWatched(t *testing.T) {
+	ctx := context.Background()
+	kubeClient := mock.NewEmptyFakeClientBuilderWithoutSearchIndex().Build()
+	helper := &ShardedClusterReconcileHelper{
+		sc:               test.DefaultClusterBuilder().Build(),
+		commonController: NewReconcileCommonController(ctx, kubeClient, nil),
+	}
+
+	_, err := helper.lookupCorrespondingSearchResource(ctx)
+	require.Error(t, err, "listing by the search index must fail when the index isn't registered")
+
+	helper.commonController.skipMongoDBSearchLookup = true
+	search, err := helper.lookupCorrespondingSearchResource(ctx)
+	require.NoError(t, err)
+	assert.Nil(t, search)
+}
