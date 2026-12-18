@@ -6,13 +6,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/xerrors"
+
+	"github.com/mongodb/mongodb-kubernetes/pkg/tls"
 )
 
 type encodeState struct {
@@ -53,11 +54,11 @@ var shortNamesByOID = map[string]string{
 	businessCategoryOID:     "businessCategory",
 }
 
+// GetCertificateSubject reads the subject of the first "CERTIFICATE" block in certPEM.
 func GetCertificateSubject(certPEM string) (subject string, unknownOIDs []string, err error) {
-	rem := []byte(certPEM)
-	block, _ := pem.Decode(rem)
-	if block == nil {
-		return "", []string{}, xerrors.Errorf("no certificate found")
+	block, err := tls.FirstCertificateBlock(certPEM)
+	if err != nil {
+		return "", []string{}, err
 	}
 
 	x509Cert, err := x509.ParseCertificate(block.Bytes)
