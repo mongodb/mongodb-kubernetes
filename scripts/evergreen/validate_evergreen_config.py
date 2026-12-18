@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Gate that fails CI when an Evergreen project config does not parse or validate.
 
-``evergreen validate`` loads ``.evergreen.yml`` only. The periodic build loads
-``.evergreen-periodic-builds.yaml`` on its own, so this gate also runs
-``evergreen evaluate`` on that file. A non-zero exit is a parse failure.
+``evergreen validate`` loads ``.evergreen.yml`` only. Other project files, such
+as the periodic build file, are loaded on their own. This gate runs
+``evergreen evaluate`` on every ``.evergreen*`` file that no other
+``.evergreen*`` file includes. A non-zero exit is a parse failure.
 ``evergreen validate`` exits 0 even when it prints ``WARNING`` lines, so CI
 cannot rely on its exit code alone. This gate runs both, parses the validator
 output, and fails (non-zero exit) on:
@@ -33,11 +34,11 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 PROJECT = "mongodb-kubernetes"
 CONFIG_FILE = ".evergreen.yml"
-# Evergreen loads this file on its own. `evergreen validate` does not.
-PERIODIC_CONFIG_FILE = ".evergreen-periodic-builds.yaml"
+_INCLUDE_RE = re.compile(r"filename:\s*(\.evergreen\S+)")
 _AUTH_MISS_MARKERS = (
     "could not find client configuration file",
     "oauth configuration is incomplete",
@@ -132,15 +133,37 @@ def parse_validation_output(output: str, allowlist: dict[str, str] = UNUSED_TASK
     )
 
 
-def evaluate_periodic_config() -> tuple[str, int]:
-    """Evaluate the periodic project file. Returns (output, exit code)."""
-    completed = subprocess.run(
-        ["evergreen", "evaluate", "-f", PERIODIC_CONFIG_FILE],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return completed.stdout + completed.stderr, completed.returncode
+def evergreen_config_files() -> list[Path]:
+    """Return every top-level Evergreen config file, sorted."""
+    files = [path for pattern in (".evergreen*.yml", ".evergreen*.yaml") for path in Path(".").glob(pattern)]
+    return sorted({path for path in files if path.is_file()}, key=lambda path: path.name)
+
+
+def project_root_files(files: list[Path] | None = None) -> list[Path]:
+    """Return config files that no other config file includes.
+
+    Evergreen loads these on their own. An included file is a fragment, and
+    evaluating it alone reports selectors that the including file defines.
+    """
+    files = evergreen_config_files() if files is None else files
+    included = set()
+    for path in files:
+        included.update(_INCLUDE_RE.findall(path.read_text()))
+    return [path for path in files if path.name not in included]
+
+
+def evaluate_project_roots() -> list[tuple[str, str, int]]:
+    """Evaluate each project root. Each item is (path, output, exit code)."""
+    results = []
+    for path in project_root_files():
+        completed = subprocess.run(
+            ["evergreen", "evaluate", "-f", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        results.append((str(path), completed.stdout + completed.stderr, completed.returncode))
+    return results
 
 
 def is_auth_miss(output: str) -> bool:
@@ -201,12 +224,13 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    evaluate_output, evaluate_code = evaluate_periodic_config()
-    if evaluate_code != 0:
+    for path, evaluate_output, evaluate_code in evaluate_project_roots():
+        if evaluate_code == 0:
+            continue
         if is_auth_miss(evaluate_output):
             return skip_for_missing_auth()
         print(
-            f"evergreen evaluate {PERIODIC_CONFIG_FILE} exited {evaluate_code}:\n{evaluate_output}",
+            f"evergreen evaluate {path} exited {evaluate_code}:\n{evaluate_output}",
             file=sys.stderr,
         )
         return 1
