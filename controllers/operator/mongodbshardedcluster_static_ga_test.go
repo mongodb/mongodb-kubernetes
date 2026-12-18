@@ -26,6 +26,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/process"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/recovery"
 	"github.com/mongodb/mongodb-kubernetes/pkg/dns"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
@@ -764,4 +765,179 @@ func TestShardedClusterStaticGARevisionOnlyChangePublishesLast(t *testing.T) {
 	require.NoError(t, kubeClient.Get(ctx, sc.ObjectKey(), sc))
 	assert.Equal(t, status.PhaseRunning, sc.Status.Phase)
 	assert.NotEqual(t, processesBefore, shardedStaticGAProcessesWithoutRevision(t, conn.GetProcesses()), "the automation config is published once every tier has rolled out")
+}
+
+// shardedStaticGAStateConfigMap reads the state configmap of a sharded cluster and the deployment state in it.
+func shardedStaticGAStateConfigMap(ctx context.Context, t *testing.T, c client.Client, sc *mdbv1.MongoDB) (*corev1.ConfigMap, ShardedClusterDeploymentState) {
+	t.Helper()
+	var stateCM corev1.ConfigMap
+	require.NoError(t, c.Get(ctx, kube.ObjectKey(sc.Namespace, sc.Name+"-state"), &stateCM))
+	var deploymentState ShardedClusterDeploymentState
+	require.NoError(t, json.Unmarshal([]byte(stateCM.Data[stateKey]), &deploymentState))
+	return &stateCM, deploymentState
+}
+
+// shardedStaticGABackdateRecovery makes the sharded cluster Pending for longer than the automatic recovery backoff.
+func shardedStaticGABackdateRecovery(ctx context.Context, t *testing.T, c client.Client, sc *mdbv1.MongoDB) {
+	t.Helper()
+	stateCM, deploymentState := shardedStaticGAStateConfigMap(ctx, t, c, sc)
+	deploymentState.Status.Phase = status.PhasePending
+	deploymentState.Status.LastTransition = time.Now().Add(-2 * recovery.DefaultAutomaticRecoveryBackoffTimeSeconds * time.Second).Format(time.RFC3339)
+	stateData, err := json.Marshal(deploymentState)
+	require.NoError(t, err)
+	stateCM.Data[stateKey] = string(stateData)
+	require.NoError(t, c.Update(ctx, stateCM))
+}
+
+// TestShardedClusterStaticGAHoldsRemovalDuringRollout checks that a scale-down or a shard removal waits while a pod is
+// outdated or missing. The rollout goes on under the hold, and nothing is removed until every pod is replaced.
+func TestShardedClusterStaticGAHoldsRemovalDuringRollout(t *testing.T) {
+	ctx := context.Background()
+	newSC := func(annotations map[string]string) *mdbv1.MongoDB {
+		return test.DefaultClusterBuilder().SetAnnotations(annotations).Build()
+	}
+	sc := newSC(shardedStaticGAAnnotations)
+	configPod := fmt.Sprintf("%s-0", sc.ConfigRsName())
+	shardPod := fmt.Sprintf("%s-0", sc.ShardName(0))
+
+	tests := []struct {
+		name                 string
+		annotations          map[string]string
+		scale                func(sc *mdbv1.MongoDB)
+		outdated             []string
+		prepared             []string
+		missing              []string
+		pending              bool
+		expectedMessage      string
+		expectedDeleted      []string
+		expectedStatefulSets map[string]int32
+		expectedRemoved      int
+	}{
+		{
+			name:                 "a shard scale-down holds while a config server pod is outdated and prepared, and replaces that pod",
+			annotations:          shardedStaticGAAnnotations,
+			scale:                func(sc *mdbv1.MongoDB) { sc.Spec.MongodsPerShardCount = 2 },
+			outdated:             []string{sc.ConfigRsName()},
+			prepared:             []string{configPod},
+			expectedMessage:      fmt.Sprintf("Holding the scale-down of sharded cluster %s until every pod is replaced (0/3 updated)", sc.Name),
+			expectedDeleted:      []string{configPod},
+			expectedStatefulSets: map[string]int32{sc.ShardName(0): 3},
+		},
+		{
+			name:                 "a mongos scale-down with nothing outdated runs",
+			annotations:          shardedStaticGAAnnotations,
+			scale:                func(sc *mdbv1.MongoDB) { sc.Spec.MongosCount = 3 },
+			expectedStatefulSets: map[string]int32{sc.MongosRsName(): 3},
+			expectedRemoved:      1,
+		},
+		{
+			name:                 "a shard removal holds while a shard pod is outdated and prepared, and no shard starts draining",
+			annotations:          shardedStaticGAAnnotations,
+			scale:                func(sc *mdbv1.MongoDB) { sc.Spec.ShardCount = 1 },
+			outdated:             []string{sc.ShardName(0)},
+			prepared:             []string{shardPod},
+			expectedMessage:      fmt.Sprintf("Holding the shard removal of sharded cluster %s until every pod is replaced (0/3 updated)", sc.Name),
+			expectedDeleted:      []string{shardPod},
+			expectedStatefulSets: map[string]int32{sc.ShardName(1): 3},
+		},
+		{
+			name:                 "a scale-down holds while a shard has a missing pod and the rest are updated",
+			annotations:          shardedStaticGAAnnotations,
+			scale:                func(sc *mdbv1.MongoDB) { sc.Spec.MongodsPerShardCount = 2 },
+			missing:              []string{fmt.Sprintf("%s-2", sc.ShardName(0))},
+			expectedMessage:      fmt.Sprintf("Holding the scale-down of sharded cluster %s until every pod is replaced (2/3 updated)", sc.Name),
+			expectedStatefulSets: map[string]int32{sc.ShardName(0): 3},
+		},
+		{
+			name:                 "a scale-down with outdated pods runs under legacy static",
+			annotations:          map[string]string{architectures.ArchitectureAnnotation: string(architectures.Static)},
+			scale:                func(sc *mdbv1.MongoDB) { sc.Spec.MongosCount = 3 },
+			outdated:             []string{sc.MongosRsName()},
+			expectedStatefulSets: map[string]int32{sc.MongosRsName(): 3},
+			expectedRemoved:      1,
+		},
+		{
+			name:                 "a scale-down holds past the recovery threshold, and recovery does not apply it",
+			annotations:          shardedStaticGAAnnotations,
+			scale:                func(sc *mdbv1.MongoDB) { sc.Spec.MongodsPerShardCount = 2 },
+			outdated:             []string{sc.ConfigRsName()},
+			prepared:             []string{configPod},
+			pending:              true,
+			expectedMessage:      fmt.Sprintf("Holding the scale-down of sharded cluster %s until every pod is replaced (0/3 updated)", sc.Name),
+			expectedDeleted:      []string{configPod},
+			expectedStatefulSets: map[string]int32{sc.ShardName(0): 3},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := newSC(tt.annotations)
+			reconciler, _, kubeClient, omConnectionFactory, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
+			require.NoError(t, err)
+			memberClients := []client.Client{kubeClient}
+			prepared := map[string]bool{}
+			omConnectionFactory.SetPostCreateHook(func(conn om.Connection) {
+				shardedStaticGAReportMembers(t, conn.(*om.MockedOmConnection), shardedStaticGAExpectedHosts(sc), shardedStaticGAHostnameOf(shardedStaticGAExpectedHosts(sc)), memberClients, prepared, map[string]bool{})
+			})
+			shardedStaticGAReconcileUntilRunning(ctx, t, reconciler, kubeClient, sc, memberClients)
+
+			// A template change produces a new revision: the outdated pods stay on the previous one.
+			shardedStaticGAPodsOutdated(ctx, t, kubeClient, tt.outdated)
+			for _, name := range tt.prepared {
+				prepared[name] = true
+			}
+			for _, name := range tt.missing {
+				require.NoError(t, kubeClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sc.Namespace}}))
+			}
+			if tt.pending {
+				shardedStaticGABackdateRecovery(ctx, t, kubeClient, sc)
+			}
+
+			require.NoError(t, kubeClient.Get(ctx, sc.ObjectKey(), sc))
+			tt.scale(sc)
+			require.NoError(t, kubeClient.Update(ctx, sc))
+			conn := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+			processesBefore := len(conn.GetProcesses())
+
+			_, err = reconciler.Reconcile(ctx, requestFromObject(sc))
+			require.NoError(t, err)
+			require.NoError(t, kubeClient.Get(ctx, sc.ObjectKey(), sc))
+			if tt.expectedMessage == "" {
+				assert.NotContains(t, sc.Status.Message, "Holding")
+			} else {
+				assert.Equal(t, status.PhasePending, sc.Status.Phase)
+				assert.Equal(t, tt.expectedMessage, sc.Status.Message)
+			}
+			for _, name := range tt.expectedDeleted {
+				assert.True(t, apiErrors.IsNotFound(kubeClient.Get(ctx, kube.ObjectKey(sc.Namespace, name), &corev1.Pod{})), name)
+			}
+			for name, replicas := range tt.expectedStatefulSets {
+				assert.Equal(t, replicas, *shardedStaticGAStatefulSet(ctx, t, kubeClient, name).Spec.Replicas, name)
+			}
+			assert.Len(t, conn.GetProcesses(), processesBefore-tt.expectedRemoved)
+			_, deploymentState := shardedStaticGAStateConfigMap(ctx, t, kubeClient, sc)
+			assert.Empty(t, deploymentState.ShardsInRemoval)
+		})
+	}
+}
+
+// TestShardedClusterStaticGAHoldNotFoundStatefulSetIsSkipped checks that a member cluster whose config server StatefulSet
+// does not exist yet does not fail the hold: the group is held on the cluster that has it.
+func TestShardedClusterStaticGAHoldNotFoundStatefulSetIsSkipped(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().SetVersion("3.6.4").SetAnnotations(shardedStaticGAAnnotations).Build()
+	helper := shardedStaticGAWaitHelper(t, sc, false, false, []shardedTier{tierConfigServers}, nil)
+	// A member cluster added in the same spec edit: its config server StatefulSet is not created yet.
+	helper.configSrvMemberClusters = append(helper.configSrvMemberClusters, multicluster.MemberCluster{
+		Name:    "member-cluster-added",
+		Index:   1,
+		Healthy: true,
+		Client:  kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build()),
+	})
+
+	held, st := helper.removalHeldForRollout(ctx, nil, zap.S())
+
+	assert.True(t, held)
+	assert.Equal(t, status.PhasePending, st.Phase(), statusMessage(st))
+	assert.Equal(t, fmt.Sprintf("Holding the scale-down of sharded cluster %s until every pod is replaced (0/3 updated)", sc.Name), statusMessage(st))
 }

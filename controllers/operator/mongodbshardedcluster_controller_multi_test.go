@@ -2342,6 +2342,39 @@ func TestCheckForMongosDeadlock(t *testing.T) {
 			expectedProcessStatesSize: 0,
 		},
 		{
+			name: "Mongos waiting for an external node restart",
+			clusterState: agents.MongoDBClusterStateInOM{
+				GoalVersion: goalVersion,
+				ProcessStateMap: map[string]agents.ProcessState{
+					"1": {
+						Hostname:            "",
+						LastAgentPing:       healthyPingTime,
+						GoalVersionAchieved: goalVersion - 1,
+						Plan:                []string{om.ExecutionMoveExternalNodeRestart},
+						ProcessName:         mongosReplicaSetName,
+					},
+					"2": {
+						Hostname:            "",
+						LastAgentPing:       unHealthyPingTime, // We need at least one stale process
+						GoalVersionAchieved: goalVersion,
+						Plan:                nil,
+						ProcessName:         "shard",
+					},
+					"3": {
+						Hostname:            "",
+						LastAgentPing:       healthyPingTime,
+						GoalVersionAchieved: goalVersion,
+						Plan:                nil,
+						ProcessName:         "shard",
+					},
+				},
+			},
+			mongosReplicaSetName:      mongosReplicaSetName,
+			isScaling:                 true,
+			expectedDeadlock:          false,
+			expectedProcessStatesSize: 0,
+		},
+		{
 			name: "Not scaling",
 			clusterState: agents.MongoDBClusterStateInOM{
 				GoalVersion: goalVersion,

@@ -191,6 +191,20 @@ func (g restartGroup) rolledOut() bool {
 	return true
 }
 
+// outdated reports whether a replica is missing or has a pod that is not on the revision of its StatefulSet. Readiness
+// is not checked, so a crashed member does not hold back the removal that takes it out.
+func (g restartGroup) outdated() bool {
+	if len(g.pods) < int(g.replicas) {
+		return true
+	}
+	for i := range g.pods {
+		if g.pods[i].Labels[controllerRevisionHashLabel] != g.revision {
+			return true
+		}
+	}
+	return false
+}
+
 // coordinateRestarts runs one restart pass over the StatefulSets of a resource, which may live in different clusters.
 // rollout is the non-blocking progress status (nil when no StatefulSet is rolling out); status is what the reconcile
 // must return now.

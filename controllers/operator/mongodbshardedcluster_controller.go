@@ -1407,6 +1407,11 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 		return status
 	}
 
+	// A removal waits for a static-ga rollout; recovery below would otherwise apply it too.
+	if held, status := r.removalHeldForRollout(ctx, conn, log); held {
+		return status
+	}
+
 	// Recovery prevents some deadlocks that can occur during reconciliation, e.g. the setting of an incorrect automation
 	// configuration and a subsequent attempt to overwrite it later, the operator would be stuck in Pending phase.
 	// See CLOUDP-189433 and CLOUDP-229222 for more details.
@@ -1854,6 +1859,76 @@ func (r *ShardedClusterReconcileHelper) tierOrder(s *mdbv1.MongoDB) []shardedTie
 		slices.Reverse(tiers)
 	}
 	return tiers
+}
+
+// removalHeldForRollout holds a static-ga scale-down or shard removal while a pod of the sharded cluster is outdated or
+// missing. The first tier with an outdated group keeps rolling out, and the removal waits until every pod is replaced.
+func (r *ShardedClusterReconcileHelper) removalHeldForRollout(ctx context.Context, conn om.Connection, log *zap.SugaredLogger) (bool, workflow.Status) {
+	if !construct.UsesInfraRevisionHandshake(r.sc, r.defaultArchitecture) {
+		return false, workflow.OK()
+	}
+	shardRemoval := r.sc.Spec.ShardCount < r.deploymentState.Status.ShardCount
+	scalingDown := slices.ContainsFunc(r.getAllScalers(), func(s interfaces.MultiClusterReplicaSetScaler) bool { return scale.IsScalingDown(s) })
+	if !shardRemoval && !scalingDown {
+		return false, workflow.OK()
+	}
+
+	for _, tier := range r.tierOrder(r.sc) {
+		var outdated []tierGroup
+		updated, expected := 0, 0
+		for _, group := range r.tierStatefulSets(ctx, log, tier) {
+			var groups []restartGroup
+			for _, target := range group.targets {
+				rg, err := readRestartGroup(ctx, target.client, target.key, nil)
+				if err != nil {
+					return true, workflow.Failed(err)
+				}
+				groups = append(groups, rg)
+			}
+			if !slices.ContainsFunc(groups, restartGroup.outdated) {
+				continue
+			}
+			outdated = append(outdated, group)
+			for _, rg := range groups {
+				expected += int(rg.replicas)
+				for _, pod := range rg.pods {
+					if pod.Labels[controllerRevisionHashLabel] == rg.revision {
+						updated++
+					}
+				}
+			}
+		}
+		if len(outdated) == 0 {
+			continue
+		}
+
+		for _, group := range outdated {
+			// A StatefulSet not created yet (a member cluster added in this edit) must not hold the rollout: the hold returns
+			// before it would be created.
+			var targets []restartTarget
+			for _, target := range group.targets {
+				sts, err := target.client.GetStatefulSet(ctx, target.key)
+				if errors.IsNotFound(err) {
+					continue
+				}
+				if err != nil {
+					return true, workflow.Failed(err)
+				}
+				target.expectedGeneration = sts.Generation
+				targets = append(targets, target)
+			}
+			if status := r.coordinateGroupRestarts(ctx, conn, group.name, targets, group.desiredRevisions, log); status.Phase() == mdbstatus.PhaseFailed {
+				return true, status
+			}
+		}
+
+		change := "scale-down"
+		if shardRemoval {
+			change = "shard removal"
+		}
+		return true, workflow.Pending("Holding the %s of sharded cluster %s until every pod is replaced (%d/%d updated)", change, r.sc.Name, updated, expected).WithRetry(10)
+	}
+	return false, workflow.OK()
 }
 
 func (r *ShardedClusterReconcileHelper) createOrUpdateMongos(ctx context.Context, s *mdbv1.MongoDB, opts deploymentOptions, conn om.Connection, log *zap.SugaredLogger) workflow.Status {
@@ -4016,53 +4091,75 @@ func (r *ShardedClusterReconcileHelper) startedTiers(ctx context.Context, log *z
 		return tiers
 	}
 	for i, tier := range tiers {
-		for _, target := range r.tierStatefulSets(tier) {
-			group, err := readRestartGroup(ctx, target.client, target.key, nil)
-			if err != nil {
-				log.Warnf("Waiting for all tiers: failed to read the pods of StatefulSet %s: %s", target.key.Name, err)
-				return tiers
-			}
-			if !group.rolledOut() {
-				return tiers[:i+1]
+		for _, tg := range r.tierStatefulSets(ctx, log, tier) {
+			for _, target := range tg.targets {
+				group, err := readRestartGroup(ctx, target.client, target.key, nil)
+				if err != nil {
+					log.Warnf("Waiting for all tiers: failed to read the pods of StatefulSet %s: %s", target.key.Name, err)
+					return tiers
+				}
+				if !group.rolledOut() {
+					return tiers[:i+1]
+				}
 			}
 		}
 	}
 	return tiers
 }
 
-// tierStatefulSets lists the StatefulSets of a tier in the healthy member clusters. Like the rollout gate, it leaves out
-// the groups deployed for the first time.
-func (r *ShardedClusterReconcileHelper) tierStatefulSets(tier shardedTier) []restartTarget {
-	var targets []restartTarget
-	add := func(memberCluster multicluster.MemberCluster, stsName string) {
-		targets = append(targets, restartTarget{client: memberCluster.Client, key: kube.ObjectKey(r.sc.Namespace, stsName)})
+// tierGroup is the StatefulSets of one shard, or of the config servers or mongos, one per healthy member cluster.
+// They are rolled out as a unit, with the desired revisions of the group.
+type tierGroup struct {
+	name             string
+	targets          []restartTarget
+	desiredRevisions func(d om.Deployment) map[string]string
+}
+
+// tierStatefulSets lists the groups of a tier in the healthy member clusters. Like the rollout gate, it leaves out the
+// groups deployed for the first time.
+func (r *ShardedClusterReconcileHelper) tierStatefulSets(ctx context.Context, log *zap.SugaredLogger, tier shardedTier) []tierGroup {
+	targetsOf := func(memberClusters []multicluster.MemberCluster, stsName func(multicluster.MemberCluster) string) []restartTarget {
+		var targets []restartTarget
+		for _, memberCluster := range getHealthyMemberClusters(memberClusters) {
+			targets = append(targets, restartTarget{client: memberCluster.Client, key: kube.ObjectKey(r.sc.Namespace, stsName(memberCluster))})
+		}
+		return targets
 	}
+	var groups []tierGroup
 	switch tier {
 	case tierConfigServers:
 		if r.GetConfigSrvScaler(r.configSrvMemberClusters[0]).ScalingFirstTime() {
 			break
 		}
-		for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
-			add(memberCluster, r.GetConfigSrvStsName(memberCluster))
-		}
+		groups = append(groups, tierGroup{
+			name:             r.sc.ConfigRsName(),
+			targets:          targetsOf(r.configSrvMemberClusters, r.GetConfigSrvStsName),
+			desiredRevisions: func(d om.Deployment) map[string]string { return r.configSrvDesiredInfraRevisions(ctx, d, log) },
+		})
 	case tierShards:
 		for shardIdx := range r.sc.Spec.ShardCount {
 			if r.GetShardScaler(shardIdx, r.shardsMemberClustersMap[shardIdx][0]).ScalingFirstTime() {
 				continue
 			}
-			for _, memberCluster := range getHealthyMemberClusters(r.shardsMemberClustersMap[shardIdx]) {
-				add(memberCluster, r.GetShardStsName(shardIdx, memberCluster))
-			}
+			groups = append(groups, tierGroup{
+				name: r.sc.ShardName(shardIdx),
+				targets: targetsOf(r.shardsMemberClustersMap[shardIdx], func(memberCluster multicluster.MemberCluster) string {
+					return r.GetShardStsName(shardIdx, memberCluster)
+				}),
+				desiredRevisions: func(d om.Deployment) map[string]string { return r.shardDesiredInfraRevisions(ctx, shardIdx, d, log) },
+			})
 		}
 	case tierMongos:
 		if r.GetMongosScaler(r.mongosMemberClusters[0]).ScalingFirstTime() {
 			break
 		}
-		for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
-			add(memberCluster, r.GetMongosStsName(memberCluster))
-		}
+		groups = append(groups, tierGroup{
+			name:             r.sc.MongosRsName(),
+			targets:          targetsOf(r.mongosMemberClusters, r.GetMongosStsName),
+			desiredRevisions: func(d om.Deployment) map[string]string { return r.mongosDesiredInfraRevisions(ctx, d, log) },
+		})
 	}
-	return targets
+	return groups
 }
 
 func (r *ShardedClusterReconcileHelper) getHealthyProcessNamesToWaitForReadyState(ctx context.Context, existingDeployment om.Deployment, conn om.Connection, log *zap.SugaredLogger) []string {
