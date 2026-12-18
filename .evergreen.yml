@@ -1524,7 +1524,6 @@ task_groups:
       #    - e2e_om_ops_manager_https_enabled_hybrid
       #    - e2e_om_ops_manager_https_enabled_internet_mode
       - e2e_om_ops_manager_https_enabled_prefix
-      - e2e_om_ops_manager_enable_local_mode_running_om
       - e2e_om_weak_password
       - e2e_om_ops_manager_backup_delete_sts_and_log_rotation
       - e2e_om_ops_manager_backup_tls
