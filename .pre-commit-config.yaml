@@ -150,7 +150,7 @@ repos:
         entry: scripts/evergreen/validate_evergreen_config.py
         language: system
         pass_filenames: false
-        files: ^\.evergreen.*\.yml$
+        files: ^\.evergreen.*\.ya?ml$
         stages: [pre-commit]
         priority: 6
 
