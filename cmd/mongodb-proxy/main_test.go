@@ -50,7 +50,7 @@ func setupFakeMongod(t *testing.T) (string, string) {
 	require.NoError(t, os.WriteFile(bin, []byte(fakeMongodScript), 0o755)) //nolint:gosec
 	cfg := filepath.Join(dir, "mongod.conf")
 	require.NoError(t, os.WriteFile(cfg, []byte("run"), 0o600))
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
 	return dir, cfg
 }
 

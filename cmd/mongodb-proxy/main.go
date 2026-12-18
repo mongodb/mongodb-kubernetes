@@ -131,7 +131,8 @@ func drainAfterTerminate(log *zap.SugaredLogger, observed <-chan struct{}, serve
 
 	for {
 		select {
-		case <-serveErr:
+		case err := <-serveErr:
+			log.Warnw("server stopped during shutdown drain", "error", err)
 			return
 		case <-maxTimer.C:
 			log.Infow("shutdown drain window elapsed", "maxDrain", maxDrain.String())
