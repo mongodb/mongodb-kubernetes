@@ -2912,3 +2912,20 @@ func TestManagedMemberSANs(t *testing.T) {
 		assert.Equal(t, &extC, sans[2].ExternalDomain)
 	})
 }
+
+func TestMultiReplicaSetDeletesLegacyHostnameConfigMaps(t *testing.T) {
+	ctx := context.Background()
+	mrs := mdbmulti.DefaultMultiReplicaSetBuilder().SetClusterSpecList(clusters).Build()
+	reconciler, centralClient, memberClients, _ := defaultMultiReplicaSetReconciler(ctx, nil, "", "", mrs, architectures.NonStatic)
+	cmKey := kube.ObjectKey(mrs.Namespace, mrs.Name+"-hostname-override")
+	for _, item := range mrs.Spec.ClusterSpecList {
+		require.NoError(t, memberClients[item.ClusterName].Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cmKey.Name, Namespace: cmKey.Namespace, Labels: mrs.GetOwnerLabels()}}))
+	}
+
+	checkMultiReconcileSuccessful(ctx, t, reconciler, mrs, centralClient, false)
+
+	for _, item := range mrs.Spec.ClusterSpecList {
+		err := memberClients[item.ClusterName].Get(ctx, cmKey, &corev1.ConfigMap{})
+		assert.True(t, apiErrors.IsNotFound(err), "cluster %s: a successful reconcile removes the legacy ConfigMap", item.ClusterName)
+	}
+}
