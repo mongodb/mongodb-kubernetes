@@ -234,6 +234,14 @@ tasks:
     commands:
       - func: "e2e_test"
 
+  - name: e2e_replica_set_static_to_static_ga
+    tags: [ "e2e_light" ]
+    depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
+    commands:
+      - func: "e2e_test"
+
   - name: e2e_replica_set_container_image_type
     tags: [ "patch-run" ]
     commands:
@@ -331,6 +339,22 @@ tasks:
 
   - name: e2e_sharded_cluster_migration
     tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_sharded_cluster_static_to_static_ga
+    tags: [ "e2e_light" ]
+    depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_sharded_cluster_mc_static_to_static_ga
+    tags: [ "e2e_light" ]
+    depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
     commands:
       - func: "e2e_test"
 

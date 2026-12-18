@@ -1,3 +1,5 @@
+import os
+
 import pymongo
 import pytest
 from kubetester import try_load
@@ -5,11 +7,25 @@ from kubetester.kubetester import assert_statefulset_architecture, ensure_ent_ve
 from kubetester.kubetester import fixture as load_fixture
 from kubetester.kubetester import get_migration_target_architecture
 from kubetester.mongodb import MongoDB
+from kubetester.mongodb_proxy import wait_for_proxies
 from kubetester.mongotester import MongoDBBackgroundTester, MongoTester
 from kubetester.phase import Phase
 from pytest import fixture
+from tests.vm_migration.vm_migration_common_helper import assert_migration_data_exists, insert_migration_data
 
 MDB_RESOURCE_NAME = "replica-set-migration"
+
+skip_unless_static_ga = pytest.mark.skipif(
+    os.getenv("MDB_STATIC_GA_INTERNAL", "false").lower() != "true",
+    reason="Runs only where the operator selects static-ga",
+)
+
+
+def _new_cluster(namespace: str, version: str) -> MongoDB:
+    resource = MongoDB.from_yaml(load_fixture("replica-set.yaml"), namespace=namespace, name="rs-static-to-static-ga")
+    resource.set_version(ensure_ent_version(version))
+    resource["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = "static"
+    return resource
 
 
 @fixture(scope="module")
@@ -32,9 +48,11 @@ def mongo_tester(mdb: MongoDB):
     return mdb.tester()
 
 
-@fixture(scope="module")
-def mdb_health_checker(mongo_tester: MongoTester) -> MongoDBBackgroundTester:
-    return MongoDBBackgroundTester(mongo_tester)
+@fixture(scope="class")
+def mdb_health_checker(mongo_tester: MongoTester):
+    checker = MongoDBBackgroundTester(mongo_tester)
+    yield checker
+    checker.stop()
 
 
 @pytest.mark.e2e_replica_set_migration
@@ -64,3 +82,50 @@ class TestReplicaSetMigrationStatic:
 
     def test_mdb_healthy_throughout_change_version(self, mdb_health_checker):
         mdb_health_checker.assert_healthiness()
+
+
+@fixture(scope="module")
+def static_to_static_ga_mdb(namespace, custom_mdb_version: str) -> MongoDB:
+    return _new_cluster(namespace, custom_mdb_version)
+
+
+@fixture(scope="class")
+def static_to_static_ga_health_checker(static_to_static_ga_mdb: MongoDB):
+    checker = MongoDBBackgroundTester(static_to_static_ga_mdb.tester())
+    yield checker
+    checker.stop()
+
+
+@skip_unless_static_ga
+@pytest.mark.e2e_replica_set_static_to_static_ga
+class TestReplicaSetMigrationStaticToStaticGA:
+    def test_create_cluster(self, static_to_static_ga_mdb: MongoDB):
+        static_to_static_ga_mdb.update()
+        static_to_static_ga_mdb.assert_reaches_phase(Phase.Running)
+
+    def test_cluster_starts_on_legacy_static(self, static_to_static_ga_mdb: MongoDB):
+        assert_statefulset_architecture(static_to_static_ga_mdb.read_statefulset(), "static")
+
+    def test_write_migration_data(self, static_to_static_ga_mdb: MongoDB):
+        insert_migration_data(static_to_static_ga_mdb.tester())
+
+    def test_start_health_checker(self, static_to_static_ga_health_checker: MongoDBBackgroundTester):
+        static_to_static_ga_health_checker.start()
+
+    def test_migrate_to_static_ga(self, static_to_static_ga_mdb: MongoDB):
+        static_to_static_ga_mdb.trigger_architecture_migration("static-ga")
+        static_to_static_ga_mdb.load()
+        assert static_to_static_ga_mdb["metadata"]["annotations"]["mongodb.com/v1.architecture"] == "static-ga"
+        static_to_static_ga_mdb.assert_abandons_phase(Phase.Running, timeout=1000)
+        static_to_static_ga_mdb.assert_reaches_phase(Phase.Running, timeout=1000)
+        assert_statefulset_architecture(static_to_static_ga_mdb.read_statefulset(), "static-ga")
+
+    def test_proxy_serves_the_process(self, static_to_static_ga_mdb: MongoDB, namespace: str):
+        mdb = static_to_static_ga_mdb
+        wait_for_proxies(namespace, [(f"{mdb.name}-{member}", None) for member in range(mdb.get_members())])
+
+    def test_migration_data_survived(self, static_to_static_ga_mdb: MongoDB):
+        assert_migration_data_exists(static_to_static_ga_mdb.tester())
+
+    def test_mdb_healthy_throughout_change_version(self, static_to_static_ga_health_checker: MongoDBBackgroundTester):
+        static_to_static_ga_health_checker.assert_healthiness()

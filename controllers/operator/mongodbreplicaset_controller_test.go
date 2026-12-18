@@ -395,6 +395,52 @@ func buildReplicaSetWithCustomProjectName(rsName string) (*mdbv1.MongoDB, *corev
 		mock.GetProjectConfigMap(configMapName, projectName, ""), projectName
 }
 
+func TestReplicaSetStaticToStaticGAMigration(t *testing.T) {
+	ctx := context.Background()
+	imageURLs := images.ImageUrls{
+		util.AgentImageUrlEnv:        "registry.example/agent",
+		util.MongodbImageEnv:         "registry.example/mongodb",
+		util.InitDatabaseImageUrlEnv: "registry.example/init",
+		util.MongodbProxyImageEnv:    "registry.example/proxy:test",
+	}
+	rs := DefaultReplicaSetBuilder().Build()
+	rs.SetAnnotations(map[string]string{architectures.ArchitectureAnnotation: string(architectures.Static)})
+	reconciler, kubeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, imageURLs, "test", "test", rs, architectures.Static)
+	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+		connection.(*om.MockedOmConnection).SetAgentVersion("12.0.30.7791-1", "")
+	})
+
+	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
+
+	sts := &appsv1.StatefulSet{}
+	require.NoError(t, kubeClient.Get(ctx, kube.ObjectKey(rs.Namespace, rs.Name), sts))
+	assert.Nil(t, findVolumeByName(sts.Spec.Template.Spec.Volumes, "mongodb-proxy"))
+	var agentEnv []corev1.EnvVar
+	for _, container := range sts.Spec.Template.Spec.Containers {
+		if container.Name == util.AgentContainerName {
+			agentEnv = container.Env
+		}
+	}
+	assert.Contains(t, agentEnv, corev1.EnvVar{Name: construct.StaticContainersArchitectureEnv, Value: "true"})
+
+	rs.SetAnnotations(map[string]string{architectures.ArchitectureAnnotation: string(architectures.StaticGA)})
+	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
+	require.NoError(t, kubeClient.Get(ctx, kube.ObjectKey(rs.Namespace, rs.Name), sts))
+
+	var databaseCommand []string
+	for _, container := range sts.Spec.Template.Spec.Containers {
+		if container.Name == util.DatabaseContainerName {
+			databaseCommand = container.Command
+		}
+	}
+	assert.Equal(t, []string{"/mnt/proxy/proxy"}, databaseCommand)
+
+	proxyVolume := findVolumeByName(sts.Spec.Template.Spec.Volumes, "mongodb-proxy")
+	require.NotNil(t, proxyVolume, "the static-ga pod mounts the proxy as an image volume")
+	require.NotNil(t, proxyVolume.Image)
+	assert.Equal(t, imageURLs[util.MongodbProxyImageEnv], proxyVolume.Image.Reference)
+}
+
 func TestReplicaSetServiceName(t *testing.T) {
 	ctx := context.Background()
 	rs := DefaultReplicaSetBuilder().SetService("rs-svc").Build()
@@ -1576,7 +1622,8 @@ func defaultReplicaSetReconcilerWithConnectionFactory(ctx context.Context, image
 	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
 		connection.(*om.MockedOmConnection).Hostnames = calculateReplicaSetExternalHostnames(rs)
 	})
-	return newReplicaSetReconciler(ctx, kubeClient, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, false, "", "", corev1.PullNever, arch, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{}), kubeClient, omConnectionFactory
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, false, "", imageUrls[util.MongodbProxyImageEnv], corev1.PullNever, arch, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
+	return reconciler, kubeClient, omConnectionFactory
 }
 
 func defaultReplicaSetReconciler(ctx context.Context, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, rs *mdbv1.MongoDB, arch architectures.DefaultArchitecture) (*ReconcileMongoDbReplicaSet, kubernetesClient.Client, *om.CachedOMConnectionFactory) {
