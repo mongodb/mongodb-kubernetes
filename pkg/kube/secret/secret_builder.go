@@ -72,15 +72,13 @@ func (b *builder) SetDataType(dataType corev1.SecretType) *builder {
 
 func (b builder) Build() corev1.Secret {
 	return corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            b.name,
-			Namespace:       b.namespace,
-			OwnerReferences: b.ownerReferences,
-			Labels:          b.labels,
-			Annotations:     b.annotations,
-		},
-		Data: b.data,
-		Type: b.dataType,
+		Name:            b.name,
+		Namespace:       b.namespace,
+		OwnerReferences: b.ownerReferences,
+		Labels:          b.labels,
+		Annotations:     b.annotations,
+		Data:            b.data,
+		Type:            b.dataType,
 	}
 }
 

@@ -29,7 +29,7 @@ import (
 
 func newVoyageAI(name, namespace string, model vaiv1.VoyageAIModel, version string) *vaiv1.VoyageAI {
 	return &vaiv1.VoyageAI{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Spec: vaiv1.VoyageAISpec{
 			Model:   model,
 			Version: version,
@@ -43,8 +43,8 @@ func newVoyageAI(name, namespace string, model vaiv1.VoyageAIModel, version stri
 // seed it.
 func newTLSSecret(name, namespace string) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Type:       corev1.SecretTypeTLS,
+		Name: name, Namespace: namespace,
+		Type: corev1.SecretTypeTLS,
 		Data: map[string][]byte{
 			"tls.crt": []byte("cert"),
 			"tls.key": []byte("key"),
@@ -88,7 +88,7 @@ func markDeploymentReady(ctx context.Context, t *testing.T, c client.Client, nam
 func reconcileVoyageAI(ctx context.Context, t *testing.T, reconciler *VoyageAIReconciler, name, namespace string) (reconcile.Result, error) {
 	t.Helper()
 	return reconciler.Reconcile(ctx, reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 	})
 }
 
@@ -1136,7 +1136,7 @@ func TestVoyageAI_MapSecretToVoyageAI_MatchesTLSCertRef(t *testing.T) {
 	reconciler, _ := newVoyageAIReconcilerForTest(vai)
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "tls-secret", Namespace: mock.TestNamespace},
+		Name: "tls-secret", Namespace: mock.TestNamespace,
 	}
 
 	requests := reconciler.mapSecretToVoyageAI(ctx, secret)
@@ -1154,7 +1154,7 @@ func TestVoyageAI_MapSecretToVoyageAI_NoMatch(t *testing.T) {
 	reconciler, _ := newVoyageAIReconcilerForTest(vai)
 
 	other := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "some-other-secret", Namespace: mock.TestNamespace},
+		Name: "some-other-secret", Namespace: mock.TestNamespace,
 	}
 
 	assert.Empty(t, reconciler.mapSecretToVoyageAI(ctx, other))
@@ -1166,7 +1166,7 @@ func TestVoyageAI_MapSecretToVoyageAI_NoTLSConfigured(t *testing.T) {
 	reconciler, _ := newVoyageAIReconcilerForTest(vai)
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "anything", Namespace: mock.TestNamespace},
+		Name: "anything", Namespace: mock.TestNamespace,
 	}
 
 	assert.Empty(t, reconciler.mapSecretToVoyageAI(ctx, secret))
@@ -1182,7 +1182,7 @@ func TestVoyageAI_MapSecretToVoyageAI_NamespaceIsolation(t *testing.T) {
 
 	// Secret with the right name but in a different namespace must not match.
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "tls-secret", Namespace: "other-namespace"},
+		Name: "tls-secret", Namespace: "other-namespace",
 	}
 
 	assert.Empty(t, reconciler.mapSecretToVoyageAI(ctx, secret))
@@ -1201,7 +1201,7 @@ func TestVoyageAI_MapSecretToVoyageAI_MultipleDependents(t *testing.T) {
 	reconciler, _ := newVoyageAIReconcilerForTest(vaiA, vaiB)
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "shared-secret", Namespace: mock.TestNamespace},
+		Name: "shared-secret", Namespace: mock.TestNamespace,
 	}
 
 	requests := reconciler.mapSecretToVoyageAI(ctx, secret)

@@ -408,11 +408,9 @@ func TestBuildAppDbAutomationConfig_ManagedCACertificatePath(t *testing.T) {
 	publishBundle := func(t *testing.T, kubeClient kubernetesClient.Client, opsManager *omv1.MongoDBOpsManager, hash string) {
 		t.Helper()
 		cm := corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      certs.ManagedServerCABundleConfigMapName(opsManager.Spec.AppDB.Name()),
-				Namespace: opsManager.Namespace,
-			},
-			Data: map[string]string{util.LatestHashSecretKey: hash},
+			Name:      certs.ManagedServerCABundleConfigMapName(opsManager.Spec.AppDB.Name()),
+			Namespace: opsManager.Namespace,
+			Data:      map[string]string{util.LatestHashSecretKey: hash},
 		}
 		require.NoError(t, kubeClient.Create(ctx, &cm))
 	}
@@ -441,11 +439,9 @@ func TestBuildAppDbAutomationConfig_ManagedCACertificatePath(t *testing.T) {
 		publishBundle(t, kubeClient, opsManager, "hash-one")
 
 		require.NoError(t, kubeClient.UpdateConfigMap(ctx, corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      certs.ManagedServerCABundleConfigMapName(opsManager.Spec.AppDB.Name()),
-				Namespace: opsManager.Namespace,
-			},
-			Data: map[string]string{util.LatestHashSecretKey: "hash-two"},
+			Name:      certs.ManagedServerCABundleConfigMapName(opsManager.Spec.AppDB.Name()),
+			Namespace: opsManager.Namespace,
+			Data:      map[string]string{util.LatestHashSecretKey: "hash-two"},
 		}))
 
 		ac, err := reconciler.buildAppDbAutomationConfig(ctx, opsManager, podVars, "", multicluster.LegacyCentralClusterName, zap.S())
@@ -492,11 +488,9 @@ func TestGetAppDBConfig_ManagedCABundleHash(t *testing.T) {
 	}
 	bundle := func(opsManager *omv1.MongoDBOpsManager, hash string) *corev1.ConfigMap {
 		return &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      certs.ManagedServerCABundleConfigMapName(opsManager.Spec.AppDB.Name()),
-				Namespace: opsManager.Namespace,
-			},
-			Data: map[string]string{util.LatestHashSecretKey: hash},
+			Name:      certs.ManagedServerCABundleConfigMapName(opsManager.Spec.AppDB.Name()),
+			Namespace: opsManager.Namespace,
+			Data:      map[string]string{util.LatestHashSecretKey: hash},
 		}
 	}
 
@@ -557,12 +551,12 @@ func TestManagedOpsManagerCABundleHash(t *testing.T) {
 	}
 	bundle := func(opsManager *omv1.MongoDBOpsManager, hash string) *corev1.ConfigMap {
 		return &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: opsManager.GetOpsManagerCA(), Namespace: opsManager.Namespace},
-			Data:       map[string]string{util.LatestHashSecretKey: hash},
+			Name: opsManager.GetOpsManagerCA(), Namespace: opsManager.Namespace,
+			Data: map[string]string{util.LatestHashSecretKey: hash},
 		}
 	}
 	podVarsFor := func(opsManager *omv1.MongoDBOpsManager) *env.PodEnvVars {
-		return &env.PodEnvVars{ProjectID: "abc123", AgentAPIKey: "my-api-key", SSLProjectConfig: env.SSLProjectConfig{SSLMMSCAConfigMap: opsManager.GetOpsManagerCA()}}
+		return &env.PodEnvVars{ProjectID: "abc123", AgentAPIKey: "my-api-key", SSLMMSCAConfigMap: opsManager.GetOpsManagerCA()}
 	}
 
 	t.Run("managed certificates carry the published bundle hash", func(t *testing.T) {
@@ -602,7 +596,7 @@ func TestManagedOpsManagerCABundleHash(t *testing.T) {
 		opsManager := DefaultOpsManagerBuilder().Build()
 		_, reconciler := newReconciler(t, opsManager)
 
-		podVars := &env.PodEnvVars{ProjectID: "abc123", SSLProjectConfig: env.SSLProjectConfig{SSLMMSCAConfigMap: "user-om-ca"}}
+		podVars := &env.PodEnvVars{ProjectID: "abc123", SSLMMSCAConfigMap: "user-om-ca"}
 		hash, err := reconciler.managedOpsManagerCABundleHash(ctx, opsManager, podVars)
 		require.NoError(t, err)
 		assert.Empty(t, hash)
@@ -613,12 +607,12 @@ func TestManagedAppDBCABundleOrdering(t *testing.T) {
 	ctx := t.Context()
 	replicas := int32(1)
 	legacyMounts := []corev1.Volume{{
-		Name:         util.SecretVolumeName,
-		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-omdb-cert-pem"}},
+		Name:   util.SecretVolumeName,
+		Secret: &corev1.SecretVolumeSource{SecretName: "test-omdb-cert-pem"},
 	}}
 	managedMount := corev1.Volume{
-		Name:         util.SecretVolumeName,
-		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "test-omdb-managed-cert-pem"}},
+		Name:   util.SecretVolumeName,
+		Secret: &corev1.SecretVolumeSource{SecretName: "test-omdb-managed-cert-pem"},
 	}
 
 	for _, tc := range []struct {
@@ -666,7 +660,7 @@ func TestManagedAppDBCABundleOrdering(t *testing.T) {
 			require.NoError(t, err)
 
 			require.NoError(t, kubeClient.Create(ctx, &appsv1.StatefulSet{
-				ObjectMeta: metav1.ObjectMeta{Name: opsManager.Spec.AppDB.Name(), Namespace: opsManager.Namespace},
+				Name: opsManager.Spec.AppDB.Name(), Namespace: opsManager.Namespace,
 				Spec: appsv1.StatefulSetSpec{
 					Replicas: &replicas,
 					Template: corev1.PodTemplateSpec{
@@ -2371,10 +2365,8 @@ func TestAppDB_PVCStatusClearedAfterSuccessfulResize(t *testing.T) {
 		var pvcs []corev1.PersistentVolumeClaim
 		for i := range 3 {
 			p := corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      fmt.Sprintf("data-%s-%d", stsName, i),
-					Namespace: opsManager.Namespace,
-				},
+				Name:      fmt.Sprintf("data-%s-%d", stsName, i),
+				Namespace: opsManager.Namespace,
 				Spec: corev1.PersistentVolumeClaimSpec{
 					Resources: corev1.VolumeResourceRequirements{
 						Requests: corev1.ResourceList{corev1.ResourceStorage: initialStorage},
@@ -2585,7 +2577,7 @@ func TestEnsureAppDBStatefulSetOwnership(t *testing.T) {
 			},
 			centralObjects: func(testOm *omv1.MongoDBOpsManager) []client.Object {
 				return []client.Object{&mdbmultiv1.MongoDBMultiCluster{
-					ObjectMeta: metav1.ObjectMeta{Name: testOm.Spec.AppDB.Name(), Namespace: testOm.Namespace},
+					Name: testOm.Spec.AppDB.Name(), Namespace: testOm.Namespace,
 				}}
 			},
 			expectedOwned:             false,
@@ -2634,7 +2626,7 @@ func TestEnsureAppDBStatefulSetOwnership(t *testing.T) {
 			},
 			centralObjects: func(testOm *omv1.MongoDBOpsManager) []client.Object {
 				return []client.Object{&mdbmultiv1.MongoDBMultiCluster{
-					ObjectMeta: metav1.ObjectMeta{Name: testOm.Spec.AppDB.Name(), Namespace: testOm.Namespace},
+					Name: testOm.Spec.AppDB.Name(), Namespace: testOm.Namespace,
 				}}
 			},
 			expectedOwned:             false,
@@ -2909,7 +2901,7 @@ func TestEnsureAppDBStatefulSetOwnership_MultiCluster(t *testing.T) {
 
 	// cluster-1: the external AppDB CR still exists, so its StatefulSet must be released, not reclaimed
 	liveOwner := &mdbmultiv1.MongoDBMultiCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: testOm.Spec.AppDB.Name(), Namespace: testOm.Namespace},
+		Name: testOm.Spec.AppDB.Name(), Namespace: testOm.Namespace,
 	}
 	require.NoError(t, kubeClient.Create(ctx, liveOwner))
 
@@ -3016,17 +3008,17 @@ func TestAllStatefulSetsExistsInValidState(t *testing.T) {
 			}
 
 			if tt.createACSecret {
-				require.NoError(t, memberClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				require.NoError(t, memberClient.Create(ctx, &corev1.Secret{
 					Name:      opsManager.Spec.AppDB.AutomationConfigSecretName(),
 					Namespace: opsManager.Namespace,
-				}}))
+				}))
 			}
 
 			if tt.createACConfigMap {
-				require.NoError(t, memberClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				require.NoError(t, memberClient.Create(ctx, &corev1.ConfigMap{
 					Name:      opsManager.Spec.AppDB.AutomationConfigConfigMapName(),
 					Namespace: opsManager.Namespace,
-				}}))
+				}))
 			}
 
 			reconciler, err := newAppDbMultiReconciler(ctx, kubeClient, opsManager, memberClustersMap, zap.S(), omConnectionFactory.GetConnectionFunc)
@@ -3100,13 +3092,13 @@ func TestAppDBManagedCertificateMigrationSameCA(t *testing.T) {
 	migrationCA, issue := managedTestCAWithDNSNames(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, appDBManagedHostnames(opsManager)...)
 	legacyCRT, legacyKey := issue()
 	legacyTLSSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: legacySecretName, Namespace: mock.TestNamespace},
-		Type:       corev1.SecretTypeTLS,
-		Data:       map[string][]byte{"tls.crt": legacyCRT, "tls.key": legacyKey},
+		Name: legacySecretName, Namespace: mock.TestNamespace,
+		Type: corev1.SecretTypeTLS,
+		Data: map[string][]byte{"tls.crt": legacyCRT, "tls.key": legacyKey},
 	}
 	legacyCAConfigMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "legacy-appdb-ca", Namespace: mock.TestNamespace},
-		Data:       map[string]string{tlspkg.CAConfigMapKey: string(migrationCA)},
+		Name: "legacy-appdb-ca", Namespace: mock.TestNamespace,
+		Data: map[string]string{tlspkg.CAConfigMapKey: string(migrationCA)},
 	}
 
 	// Capture the managed PEM secret as it is right before the first StatefulSet write.
@@ -3386,8 +3378,8 @@ func TestAppDBManagedCertificateMigrationPreconditions(t *testing.T) {
 					legacyName = "custom-prefix-managed-om-db-cert"
 				}
 				require.NoError(t, kubeClient.Create(ctx, &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: legacyName + certs.OperatorGeneratedCertSuffix, Namespace: mock.TestNamespace},
-					Data:       test.legacyPEM,
+					Name: legacyName + certs.OperatorGeneratedCertSuffix, Namespace: mock.TestNamespace,
+					Data: test.legacyPEM,
 				}))
 				if test.wantSeeded != "" {
 					hash := string(test.legacyPEM[util.LatestHashSecretKey])
@@ -3395,12 +3387,12 @@ func TestAppDBManagedCertificateMigrationPreconditions(t *testing.T) {
 					ca, issue := managedTestCAWithDNSNames(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 					test.legacyPEM[hash] = migrationServerCertificate(t, issue)
 					require.NoError(t, kubeClient.Update(ctx, &corev1.Secret{
-						ObjectMeta: metav1.ObjectMeta{Name: legacyName + certs.OperatorGeneratedCertSuffix, Namespace: mock.TestNamespace},
-						Data:       test.legacyPEM,
+						Name: legacyName + certs.OperatorGeneratedCertSuffix, Namespace: mock.TestNamespace,
+						Data: test.legacyPEM,
 					}))
 					require.NoError(t, kubeClient.Create(ctx, &corev1.ConfigMap{
-						ObjectMeta: metav1.ObjectMeta{Name: opsManager.Spec.AppDB.GetCAConfigMapName(), Namespace: opsManager.Namespace},
-						Data:       map[string]string{util.LatestHashSecretKey: "active", "active": string(ca)},
+						Name: opsManager.Spec.AppDB.GetCAConfigMapName(), Namespace: opsManager.Namespace,
+						Data: map[string]string{util.LatestHashSecretKey: "active", "active": string(ca)},
 					}))
 				}
 			}
@@ -3476,8 +3468,8 @@ func writeAppDBPublishedCertificateFile(t *testing.T, ctx context.Context, c kub
 	data, err := json.Marshal(ac)
 	require.NoError(t, err)
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: om.Spec.AppDB.AutomationConfigSecretName(), Namespace: om.Namespace},
-		Data:       map[string][]byte{automationconfig.ConfigKey: data},
+		Name: om.Spec.AppDB.AutomationConfigSecretName(), Namespace: om.Namespace,
+		Data: map[string][]byte{automationconfig.ConfigKey: data},
 	}))
 }
 
@@ -3506,8 +3498,8 @@ func TestAppDBManagedCertificateMigrationSeedFailsOnMissingSource(t *testing.T) 
 			om, lastSecurity, currentSecurity := newAppDBMigrationSeedTestOM(t)
 			c := newManagedCertificateKubeClient(t, om)
 			require.NoError(t, c.Create(ctx, &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: om.Spec.AppDB.GetCAConfigMapName(), Namespace: om.Namespace},
-				Data:       map[string]string{util.LatestHashSecretKey: "active", "active": string(managedCA)},
+				Name: om.Spec.AppDB.GetCAConfigMapName(), Namespace: om.Namespace,
+				Data: map[string]string{util.LatestHashSecretKey: "active", "active": string(managedCA)},
 			}))
 			if tc.source != nil {
 				tc.source(t, c, om, lastSecurity)
@@ -3539,7 +3531,7 @@ func TestAppDBManagedCertificateMigrationSeedLeavesExistingDestinationAlone(t *t
 		c := newManagedCertificateKubeClient(t, om)
 		writeMigrationLegacyPEM(t, ctx, c, legacyBaseName, legacyTrusted)
 		destination := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: managedBaseName + certs.OperatorGeneratedCertSuffix, Namespace: om.Namespace},
+			Name: managedBaseName + certs.OperatorGeneratedCertSuffix, Namespace: om.Namespace,
 			Data: map[string][]byte{
 				util.LatestHashSecretKey:   []byte("managed"),
 				"managed":                  managedLeaf,
@@ -3566,7 +3558,7 @@ func TestAppDBManagedCertificateMigrationSeedLeavesExistingDestinationAlone(t *t
 	t.Run("seeding is a no-op without the legacy source on retry", func(t *testing.T) {
 		om, lastSecurity, c, r, destination := setup(t)
 		legacySource := lastSecurity.MemberCertificateSecretName(om.Spec.AppDB.Name()) + certs.OperatorGeneratedCertSuffix
-		require.NoError(t, c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: legacySource, Namespace: om.Namespace}}))
+		require.NoError(t, c.Delete(ctx, &corev1.Secret{Name: legacySource, Namespace: om.Namespace}))
 		before := destination.DeepCopy()
 
 		require.True(t, r.seedManagedPEMSecretsFromLegacy(ctx, om, zap.S()).IsOK())
@@ -3599,14 +3591,14 @@ func TestAppDBManagedCertificateMigrationSeedingIsStable(t *testing.T) {
 	legacyPEMName := "appdb-managed-om-db-cert" + certs.OperatorGeneratedCertSuffix
 	ca, issue := managedTestCAWithDNSNames(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	legacyPEM := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: legacyPEMName, Namespace: mock.TestNamespace},
-		Data:       map[string][]byte{util.LatestHashSecretKey: []byte("legacy"), "legacy": migrationServerCertificate(t, issue)},
+		Name: legacyPEMName, Namespace: mock.TestNamespace,
+		Data: map[string][]byte{util.LatestHashSecretKey: []byte("legacy"), "legacy": migrationServerCertificate(t, issue)},
 	}
 	require.NoError(t, kubeClient.Create(ctx, legacyPEM))
 	writeAppDBPublishedCertificateFile(t, ctx, kubeClient, opsManager, "legacy")
 	require.NoError(t, kubeClient.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: opsManager.Spec.AppDB.GetCAConfigMapName(), Namespace: opsManager.Namespace},
-		Data:       map[string]string{util.LatestHashSecretKey: "active", "active": string(ca)},
+		Name: opsManager.Spec.AppDB.GetCAConfigMapName(), Namespace: opsManager.Namespace,
+		Data: map[string]string{util.LatestHashSecretKey: "active", "active": string(ca)},
 	}))
 
 	seed := func() *ReconcileAppDbReplicaSet {
@@ -3693,7 +3685,7 @@ func TestAppDBManagedCertificateMigrationMultiClusterSeedsEveryHealthyCluster(t 
 		require.NoError(t, err)
 		for name, memberClient := range omReconciler.memberClustersMap {
 			require.NoError(t, memberClient.Create(ctx, &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: legacyBaseName + certs.OperatorGeneratedCertSuffix, Namespace: mock.TestNamespace},
+				Name: legacyBaseName + certs.OperatorGeneratedCertSuffix, Namespace: mock.TestNamespace,
 				Data: map[string][]byte{
 					util.LatestHashSecretKey: []byte("legacy-hash"), "legacy-hash": legacyLeaf,
 					util.PreviousHashSecretKey: []byte("previous-hash"), "previous-hash": legacyLeaf,
@@ -3701,14 +3693,14 @@ func TestAppDBManagedCertificateMigrationMultiClusterSeedsEveryHealthyCluster(t 
 			}), name)
 			// The automation config is published per member cluster, not into the operator's cluster.
 			require.NoError(t, memberClient.Create(ctx, &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: opsManager.Spec.AppDB.AutomationConfigSecretName(), Namespace: opsManager.Namespace},
-				Data:       map[string][]byte{automationconfig.ConfigKey: acBytes},
+				Name: opsManager.Spec.AppDB.AutomationConfigSecretName(), Namespace: opsManager.Namespace,
+				Data: map[string][]byte{automationconfig.ConfigKey: acBytes},
 			}), name)
 		}
 		// The validator resolves the managed CA bundle through the operator's cluster.
 		require.NoError(t, central.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: opsManager.Spec.AppDB.GetCAConfigMapName(), Namespace: opsManager.Namespace},
-			Data:       map[string]string{util.LatestHashSecretKey: "active", "active": string(managedCA)},
+			Name: opsManager.Spec.AppDB.GetCAConfigMapName(), Namespace: opsManager.Namespace,
+			Data: map[string]string{util.LatestHashSecretKey: "active", "active": string(managedCA)},
 		}))
 
 		reconciler, err := newAppDbMultiReconciler(ctx, central, opsManager, omReconciler.memberClustersMap, zap.S(), nil)

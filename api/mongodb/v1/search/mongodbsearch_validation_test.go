@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
@@ -221,8 +220,8 @@ func TestValidateX509AuthConfig(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			search := &MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "test-search", Namespace: "test-ns"},
-				Spec:       MongoDBSearchSpec{Source: tt.searchSource},
+				Name: "test-search", Namespace: "test-ns",
+				Spec: MongoDBSearchSpec{Source: tt.searchSource},
 			}
 
 			result := validateX509AuthConfig(search)
@@ -352,8 +351,8 @@ func TestValidateOIDCAuthConfig(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			search := &MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "test-search", Namespace: "test-ns"},
-				Spec:       MongoDBSearchSpec{Source: tt.searchSource},
+				Name: "test-search", Namespace: "test-ns",
+				Spec: MongoDBSearchSpec{Source: tt.searchSource},
 			}
 
 			result := validateOIDCAuthConfig(search)
@@ -393,8 +392,8 @@ func TestValidateClustersUniqueClusterName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			clusters := tt.clusters
 			s := &MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
-				Spec:       MongoDBSearchSpec{Clusters: clusters},
+				Name: "s", Namespace: "ns",
+				Spec: MongoDBSearchSpec{Clusters: clusters},
 			}
 			res := validateClustersUniqueClusterName(s)
 			if tt.errorContains != "" {
@@ -418,8 +417,8 @@ func TestValidateMCExternalHostnames(t *testing.T) {
 			clusters = append(clusters, c)
 		}
 		s := &MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
-			Spec:       MongoDBSearchSpec{Clusters: clusters},
+			Name: "s", Namespace: "ns",
+			Spec: MongoDBSearchSpec{Clusters: clusters},
 		}
 		if sharded {
 			s.Spec.Source = &MongoDBSource{
@@ -498,7 +497,7 @@ func TestValidateRouterHostname(t *testing.T) {
 			c := ClusterSpec{Name: "cluster-" + strconv.Itoa(i), LoadBalancer: &LoadBalancerConfig{Managed: &ManagedLBConfig{ExternalHostname: "{shardName}.c" + strconv.Itoa(i) + ".example.com", RouterHostname: rh}}}
 			clusters = append(clusters, c)
 		}
-		s := &MongoDBSearch{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"}, Spec: MongoDBSearchSpec{Clusters: clusters}}
+		s := &MongoDBSearch{Name: "s", Namespace: "ns", Spec: MongoDBSearchSpec{Clusters: clusters}}
 		if sharded {
 			s.Spec.Source = &MongoDBSource{ExternalMongoDBSource: &ExternalMongoDBSource{ShardedCluster: &ExternalShardedClusterConfig{
 				Router: ExternalRouterConfig{Hosts: []string{"mongos.example.com:27017"}},
@@ -545,8 +544,8 @@ func TestValidateExternalHostnameDNSLength(t *testing.T) {
 			clusters = append(clusters, c)
 		}
 		s := &MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
-			Spec:       MongoDBSearchSpec{Clusters: clusters},
+			Name: "s", Namespace: "ns",
+			Spec: MongoDBSearchSpec{Clusters: clusters},
 		}
 		if shardNames != nil {
 			shards := make([]ExternalShardConfig, 0, len(shardNames))
@@ -662,7 +661,7 @@ func TestValidateMCRequiresManagedLB(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
+				Name: "s", Namespace: "ns",
 				Spec: MongoDBSearchSpec{Clusters: []ClusterSpec{
 					{Name: "us-east-k8s", LoadBalancer: tt.lb},
 					{Name: "eu-west-k8s", LoadBalancer: tt.lb},
@@ -715,8 +714,8 @@ func TestValidateClustersClusterNameNonEmpty(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
-				Spec:       MongoDBSearchSpec{Clusters: tt.clusters},
+				Name: "s", Namespace: "ns",
+				Spec: MongoDBSearchSpec{Clusters: tt.clusters},
 			}
 			// Multi-cluster specs need an external source to pass
 			// validateMCRequiresExternalSource so the clusterName check is the
@@ -774,8 +773,8 @@ func TestValidateClustersClusterIndexRequired(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			clusters := append([]ClusterSpec(nil), tt.clusters...)
 			s := &MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
-				Spec:       MongoDBSearchSpec{Clusters: clusters},
+				Name: "s", Namespace: "ns",
+				Spec: MongoDBSearchSpec{Clusters: clusters},
 			}
 			// Multi-cluster specs need an external source + managed LB on every
 			// cluster so the clusterIndex check is the rule under test, not the MC
@@ -810,7 +809,7 @@ func managedLBWithHostname(hostname string) *LoadBalancerConfig {
 
 func newSearch(name string, shards []ExternalShardConfig, tlsPrefix string, isTLS, isLBManaged bool) *MongoDBSearch {
 	search := &MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-namespace"},
+		Name: name, Namespace: "test-namespace",
 		Spec: MongoDBSearchSpec{
 			Clusters: []ClusterSpec{{}},
 			Source: &MongoDBSource{
@@ -929,8 +928,8 @@ func TestValidateLBConfig(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
-				Spec:       MongoDBSearchSpec{Clusters: tt.clusters},
+				Name: "s", Namespace: "ns",
+				Spec: MongoDBSearchSpec{Clusters: tt.clusters},
 			}
 			res := validateLBConfig(s)
 			if tt.errorContains != "" {
@@ -989,7 +988,7 @@ func TestValidateClustersEnvoyResourceNames(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &MongoDBSearch{ObjectMeta: metav1.ObjectMeta{Name: tt.searchName, Namespace: "ns"}}
+			s := &MongoDBSearch{Name: tt.searchName, Namespace: "ns"}
 			s.Spec.Clusters = tt.clusters
 			res := validateClustersEnvoyResourceNames(s)
 			if tt.errorContains != "" {
@@ -1006,16 +1005,16 @@ func TestValidateClustersEnvoyResourceNames(t *testing.T) {
 // Required+MinItems=1 rule: an empty spec.clusters surfaces as an error.
 func TestValidateClustersNonEmpty(t *testing.T) {
 	empty := &MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
-		Spec:       MongoDBSearchSpec{},
+		Name: "s", Namespace: "ns",
+		Spec: MongoDBSearchSpec{},
 	}
 	err := empty.ValidateSpec()
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "at least one entry")
 
 	ok := &MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
-		Spec:       MongoDBSearchSpec{Clusters: []ClusterSpec{{}}},
+		Name: "s", Namespace: "ns",
+		Spec: MongoDBSearchSpec{Clusters: []ClusterSpec{{}}},
 	}
 	assert.NoError(t, ok.ValidateSpec())
 }
@@ -1066,8 +1065,8 @@ func TestValidateMultipleReplicasRequireLB(t *testing.T) {
 				}
 			}
 			s := &MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
-				Spec:       MongoDBSearchSpec{Clusters: clusters},
+				Name: "s", Namespace: "ns",
+				Spec: MongoDBSearchSpec{Clusters: clusters},
 			}
 			res := validateMultipleReplicasRequireLB(s)
 			if tt.errorContains != "" {
@@ -1133,7 +1132,7 @@ func TestValidateUnmanagedEndpointTemplate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "ns"},
+				Name: "s", Namespace: "ns",
 				Spec: MongoDBSearchSpec{
 					Source: tt.source,
 					Clusters: []ClusterSpec{
@@ -1164,7 +1163,7 @@ func TestValidateShardOverrides(t *testing.T) {
 
 	t.Run("override on non-sharded source is rejected", func(t *testing.T) {
 		s := &MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{Name: "my-search", Namespace: "ns"},
+			Name: "my-search", Namespace: "ns",
 			Spec: MongoDBSearchSpec{
 				Source: &MongoDBSource{ExternalMongoDBSource: &ExternalMongoDBSource{HostAndPorts: []string{"h:27017"}}},
 				Clusters: []ClusterSpec{

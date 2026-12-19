@@ -61,11 +61,9 @@ func TestVersion_ApplyOption(t *testing.T) {
 
 func newReplicaSet(members int, version string, name, namespace string) mdbv1.MongoDBCommunity {
 	return mdbv1.MongoDBCommunity{
-		TypeMeta: metav1.TypeMeta{},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		TypeMeta:  metav1.TypeMeta{},
+		Name:      name,
+		Namespace: namespace,
 		Spec: mdbv1.MongoDBCommunitySpec{
 			Members: members,
 			Version: version,

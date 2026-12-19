@@ -1,8 +1,6 @@
 package role
 
 import (
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 )
 
@@ -35,11 +33,9 @@ func DefaultClusterMongoDBRoleBuilder() *ClusterMongoDBRoleBuilder {
 
 func (b *ClusterMongoDBRoleBuilder) Build() *ClusterMongoDBRole {
 	return &ClusterMongoDBRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        b.name,
-			Finalizers:  b.finalizers,
-			Annotations: b.annotations,
-		},
+		Name:        b.name,
+		Finalizers:  b.finalizers,
+		Annotations: b.annotations,
 		Spec: ClusterMongoDBRoleSpec{
 			MongoDBRole: b.mongoDBRole,
 		},

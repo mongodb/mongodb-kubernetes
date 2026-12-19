@@ -24,7 +24,6 @@ import (
 
 	certsv1 "k8s.io/api/certificates/v1beta1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
@@ -629,7 +628,7 @@ func TestConfigureLdapDeploymentAuthentication_WithAuthzQueryTemplate_AndUserToD
 // addKubernetesTlsResources ensures all the required TLS secrets exist for the given MongoDB resource
 func addKubernetesTlsResources(ctx context.Context, client kubernetesClient.Client, mdb *mdbv1.MongoDB) {
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: mock.TestCredentialsSecretName, Namespace: mock.TestNamespace},
+		Name: mock.TestCredentialsSecretName, Namespace: mock.TestNamespace,
 		Data: map[string][]byte{
 			"publicApiKey": []byte("someapi"),
 			"user":         []byte("someuser"),
@@ -704,11 +703,9 @@ func createMockCertAndKeyBytes(certOpts ...func(cert *x509.Certificate)) (cert, 
 func createReplicaSetTLSData(ctx context.Context, client client.Client, mdb *mdbv1.MongoDB) {
 	// Lets create a secret with Certificates and private keys!
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-cert", mdb.Name),
-			Namespace: mock.TestNamespace,
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      fmt.Sprintf("%s-cert", mdb.Name),
+		Namespace: mock.TestNamespace,
+		Type:      corev1.SecretTypeTLS,
 	}
 
 	certs := map[string][]byte{}
@@ -721,17 +718,15 @@ func createReplicaSetTLSData(ctx context.Context, client client.Client, mdb *mdb
 	_ = client.Create(ctx, secret)
 
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-clusterfile", mdb.Name), Namespace: mock.TestNamespace},
-		Data:       clientCerts,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-clusterfile", mdb.Name), Namespace: mock.TestNamespace,
+		Data: clientCerts,
+		Type: corev1.SecretTypeTLS,
 	})
 
 	agentCerts := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "agent-certs",
-			Namespace: mock.TestNamespace,
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      "agent-certs",
+		Namespace: mock.TestNamespace,
+		Type:      corev1.SecretTypeTLS,
 	}
 
 	subjectModifier := func(cert *x509.Certificate) {
@@ -756,14 +751,14 @@ func createShardedClusterTLSData(ctx context.Context, client kubernetesClient.Cl
 		shardData["tls.crt"], shardData["tls.key"] = createMockCertAndKeyBytes()
 
 		_ = client.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: mock.TestNamespace},
-			Data:       shardData,
-			Type:       corev1.SecretTypeTLS,
+			Name: secretName, Namespace: mock.TestNamespace,
+			Data: shardData,
+			Type: corev1.SecretTypeTLS,
 		})
 		_ = client.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d-clusterfile", mdb.Name, i), Namespace: mock.TestNamespace},
-			Data:       shardData,
-			Type:       corev1.SecretTypeTLS,
+			Name: fmt.Sprintf("%s-%d-clusterfile", mdb.Name, i), Namespace: mock.TestNamespace,
+			Data: shardData,
+			Type: corev1.SecretTypeTLS,
 		})
 	}
 
@@ -774,15 +769,15 @@ func createShardedClusterTLSData(ctx context.Context, client kubernetesClient.Cl
 	// create the mongos secret
 	mongosSecretName := fmt.Sprintf("%s-mongos-cert", mdb.Name)
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: mongosSecretName, Namespace: mock.TestNamespace},
-		Data:       mongosData,
-		Type:       corev1.SecretTypeTLS,
+		Name: mongosSecretName, Namespace: mock.TestNamespace,
+		Data: mongosData,
+		Type: corev1.SecretTypeTLS,
 	})
 
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-mongos-clusterfile", mdb.Name), Namespace: mock.TestNamespace},
-		Data:       mongosData,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-mongos-clusterfile", mdb.Name), Namespace: mock.TestNamespace,
+		Data: mongosData,
+		Type: corev1.SecretTypeTLS,
 	})
 
 	// create secret for config server
@@ -790,22 +785,20 @@ func createShardedClusterTLSData(ctx context.Context, client kubernetesClient.Cl
 	configData["tls.crt"], configData["tls.key"] = createMockCertAndKeyBytes()
 
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-config-cert", mdb.Name), Namespace: mock.TestNamespace},
-		Data:       configData,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-config-cert", mdb.Name), Namespace: mock.TestNamespace,
+		Data: configData,
+		Type: corev1.SecretTypeTLS,
 	})
 
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-config-clusterfile", mdb.Name), Namespace: mock.TestNamespace},
-		Data:       configData,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-config-clusterfile", mdb.Name), Namespace: mock.TestNamespace,
+		Data: configData,
+		Type: corev1.SecretTypeTLS,
 	})
 	agentCerts := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "agent-certs",
-			Namespace: mock.TestNamespace,
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      "agent-certs",
+		Namespace: mock.TestNamespace,
+		Type:      corev1.SecretTypeTLS,
 	}
 
 	subjectModifier := func(cert *x509.Certificate) {
@@ -824,10 +817,8 @@ func createShardedClusterTLSData(ctx context.Context, client kubernetesClient.Cl
 func createMultiClusterReplicaSetTLSData(t *testing.T, ctx context.Context, client client.Client, mdbm *mdbmulti.MongoDBMultiCluster, caName string) {
 	// Create CA configmap
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      caName,
-			Namespace: mock.TestNamespace,
-		},
+		Name:      caName,
+		Namespace: mock.TestNamespace,
 	}
 	cm.Data = map[string]string{
 		"ca-pem":     "capublickey",
@@ -842,11 +833,9 @@ func createMultiClusterReplicaSetTLSData(t *testing.T, ctx context.Context, clie
 	}
 
 	secret := &corev1.Secret{
-		Type: corev1.SecretTypeTLS,
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: mock.TestNamespace,
-		},
+		Type:      corev1.SecretTypeTLS,
+		Name:      secretName,
+		Namespace: mock.TestNamespace,
 	}
 
 	certs := map[string][]byte{}
@@ -873,11 +862,9 @@ func TestInvalidPEM_SecretDoesNotContainKey(t *testing.T) {
 
 	// Replace the secret with an empty one
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-cert", rs.Name),
-			Namespace: mock.TestNamespace,
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      fmt.Sprintf("%s-cert", rs.Name),
+		Namespace: mock.TestNamespace,
+		Type:      corev1.SecretTypeTLS,
 	}
 
 	_ = kubeClient.Update(ctx, secret)
@@ -960,7 +947,7 @@ func addCsrs(ctx context.Context, client kubernetesClient.Client, csrs ...certsv
 // createCSR creates a CSR object which can be set to either CertificateApproved or CertificateDenied
 func createCSR(name, ns string, conditionType certsv1.RequestConditionType) certsv1.CertificateSigningRequest {
 	return certsv1.CertificateSigningRequest{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s.%s", name, ns)},
+		Name: fmt.Sprintf("%s.%s", name, ns),
 		Spec: certsv1.CertificateSigningRequestSpec{
 			Request: createMockCSRBytes(),
 		},

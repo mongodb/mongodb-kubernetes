@@ -126,14 +126,12 @@ func TestManagedAppDBForwardMigrationTargetGateReclaims(t *testing.T) {
 
 func newAppDBStatefulSetStatefulSet(name string, state appDBStatefulSetState) *appsv1.StatefulSet {
 	return &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            name,
-			Namespace:       mock.TestNamespace,
-			OwnerReferences: state.ownerReferences,
-			Annotations:     state.annotations,
-			Labels:          state.labels,
-		},
-		Spec: appsv1.StatefulSetSpec{Replicas: new(int32(3))},
+		Name:            name,
+		Namespace:       mock.TestNamespace,
+		OwnerReferences: state.ownerReferences,
+		Annotations:     state.annotations,
+		Labels:          state.labels,
+		Spec:            appsv1.StatefulSetSpec{Replicas: new(int32(3))},
 	}
 }
 
@@ -315,12 +313,10 @@ func TestEnsureAppDBStatefulSetOwnership_StripsOwnershipAndAnnotates(t *testing.
 	mdb := validExternalAppDBMongoDB()
 
 	sts := appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            "test-om-db",
-			Namespace:       mock.TestNamespace,
-			OwnerReferences: kube.BaseOwnerReference(testOm),
-			Labels:          testOm.GetOwnerLabels(),
-		},
+		Name:            "test-om-db",
+		Namespace:       mock.TestNamespace,
+		OwnerReferences: kube.BaseOwnerReference(testOm),
+		Labels:          testOm.GetOwnerLabels(),
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: new(int32(3)),
 		},
@@ -369,12 +365,10 @@ func TestEnsureAppDBStatefulSetOwnership_IsIdempotent(t *testing.T) {
 	mdb := validExternalAppDBMongoDB()
 
 	sts := appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            "test-om-db",
-			Namespace:       mock.TestNamespace,
-			OwnerReferences: kube.BaseOwnerReference(testOm),
-			Labels:          testOm.GetOwnerLabels(),
-		},
+		Name:            "test-om-db",
+		Namespace:       mock.TestNamespace,
+		OwnerReferences: kube.BaseOwnerReference(testOm),
+		Labels:          testOm.GetOwnerLabels(),
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: new(int32(3)),
 		},
@@ -1102,11 +1096,9 @@ func TestGetAppDBConfig_HandoverKeepsOpsManagerPodTemplate(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, createOpsManagerUserPasswordSecret(ctx, kubeClient, internalOm, "shared-password"))
 	require.NoError(t, kubeClient.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      certs.ManagedServerCABundleConfigMapName(internalOm.Spec.AppDB.Name()),
-			Namespace: internalOm.Namespace,
-		},
-		Data: map[string]string{util.LatestHashSecretKey: "bundle-hash"},
+		Name:      certs.ManagedServerCABundleConfigMapName(internalOm.Spec.AppDB.Name()),
+		Namespace: internalOm.Namespace,
+		Data:      map[string]string{util.LatestHashSecretKey: "bundle-hash"},
 	}))
 	internalConfig, err := internalReconciler.GetAppDBConfig(ctx, internalOm, zap.S())
 	require.NoError(t, err)
@@ -1181,12 +1173,10 @@ func TestExternalAppDBManagedCA(t *testing.T) {
 				require.NoError(t, central.Create(ctx, external))
 				ca, _ := managedOMTestCA(t)
 				bundle := &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-om-db-managed-server-ca-bundle", Namespace: testOm.Namespace, UID: types.UID("bundle-uid"),
-						Labels:          ownerLabels,
-						OwnerReferences: []metav1.OwnerReference{{APIVersion: "mongodb.com/v1", Kind: kind, Name: "test-om-db", UID: external.GetUID(), Controller: new(true)}},
-					},
-					Data: map[string]string{"ca-pem": string(ca), util.LatestHashSecretKey: "bundle-hash"},
+					Name: "test-om-db-managed-server-ca-bundle", Namespace: testOm.Namespace, UID: types.UID("bundle-uid"),
+					Labels:          ownerLabels,
+					OwnerReferences: []metav1.OwnerReference{{APIVersion: "mongodb.com/v1", Kind: kind, Name: "test-om-db", UID: external.GetUID(), Controller: new(true)}},
+					Data:            map[string]string{"ca-pem": string(ca), util.LatestHashSecretKey: "bundle-hash"},
 				}
 				require.NoError(t, central.Create(ctx, bundle))
 				if topology == mdbv1.ClusterTopologyMultiCluster {
@@ -1198,7 +1188,7 @@ func TestExternalAppDBManagedCA(t *testing.T) {
 					sharedBundle.Annotations = map[string]string{"appdb-managed": "true"}
 					require.NoError(t, memberClients["om-cluster-2"].Create(ctx, sharedBundle))
 				}
-				leaf := &certmanagerv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: "test-om-db-managed-cert", Namespace: testOm.Namespace, OwnerReferences: bundle.OwnerReferences}}
+				leaf := &certmanagerv1.Certificate{Name: "test-om-db-managed-cert", Namespace: testOm.Namespace, OwnerReferences: bundle.OwnerReferences}
 				require.NoError(t, central.Create(ctx, leaf))
 				require.NoError(t, central.CreateSecret(ctx, secret.Builder().SetName("test-om-db-om-password").SetNamespace(testOm.Namespace).SetField(util.OpsManagerPasswordKey, "test-password").Build()))
 
@@ -1351,12 +1341,10 @@ func TestEnsureAppDBStatefulSetOwnership_OnlyDetachesOMOwnedStatefulSet(t *testi
 
 			originalOwnerRefs := tt.stsOwnerRefs(testOm)
 			sts := appsv1.StatefulSet{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:            "test-om-db",
-					Namespace:       mock.TestNamespace,
-					OwnerReferences: originalOwnerRefs,
-					Labels:          tt.stsLabels(testOm),
-				},
+				Name:            "test-om-db",
+				Namespace:       mock.TestNamespace,
+				OwnerReferences: originalOwnerRefs,
+				Labels:          tt.stsLabels(testOm),
 				Spec: appsv1.StatefulSetSpec{
 					Replicas: new(int32(3)),
 				},

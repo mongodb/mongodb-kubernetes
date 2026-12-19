@@ -6,8 +6,6 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
@@ -70,9 +68,9 @@ func GenerateUserCRs(ac *om.AutomationConfig, mongodbResourceName, namespace str
 		}
 
 		results = append(results, &userv1.MongoDBUser{
-			TypeMeta:   metav1.TypeMeta{APIVersion: "mongodb.com/v1", Kind: "MongoDBUser"},
-			ObjectMeta: metav1.ObjectMeta{Name: crName, Namespace: namespace},
-			Spec:       spec,
+			APIVersion: "mongodb.com/v1", Kind: "MongoDBUser",
+			Name: crName, Namespace: namespace,
+			Spec: spec,
 		})
 	}
 

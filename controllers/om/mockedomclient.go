@@ -563,7 +563,7 @@ func (oc *MockedOmConnection) ReadOrganizations(_ context.Context, page int) (Pa
 	for k := range oc.OrganizationsWithGroups {
 		allOrgs = append(allOrgs, k)
 	}
-	response := OrganizationsResponse{Organizations: allOrgs, OMPaginated: OMPaginated{TotalCount: len(oc.OrganizationsWithGroups)}}
+	response := OrganizationsResponse{Organizations: allOrgs, TotalCount: len(oc.OrganizationsWithGroups)}
 	return &response, nil
 }
 
@@ -593,7 +593,7 @@ func (oc *MockedOmConnection) ReadProjectsInOrganization(_ context.Context, orgI
 	if err != nil {
 		return nil, err
 	}
-	response := &ProjectsResponse{Groups: oc.OrganizationsWithGroups[org], OMPaginated: OMPaginated{TotalCount: len(oc.OrganizationsWithGroups[org])}}
+	response := &ProjectsResponse{Groups: oc.OrganizationsWithGroups[org], TotalCount: len(oc.OrganizationsWithGroups[org])}
 	return response, nil
 }
 

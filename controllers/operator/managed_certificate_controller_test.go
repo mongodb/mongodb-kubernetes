@@ -100,9 +100,9 @@ func issueManagedCertificates(ctx context.Context, t *testing.T, c kubernetesCli
 		})
 		ca, _ := createMockCertAndKeyBytes()
 		secret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: cert.Spec.SecretName, Namespace: namespace},
-			Type:       corev1.SecretTypeTLS,
-			Data:       map[string][]byte{corev1.TLSCertKey: crt, corev1.TLSPrivateKeyKey: key, corev1.ServiceAccountRootCAKey: ca},
+			Name: cert.Spec.SecretName, Namespace: namespace,
+			Type: corev1.SecretTypeTLS,
+			Data: map[string][]byte{corev1.TLSCertKey: crt, corev1.TLSPrivateKeyKey: key, corev1.ServiceAccountRootCAKey: ca},
 		}
 		if err := c.Create(ctx, secret); err != nil {
 			require.True(t, apiErrors.IsAlreadyExists(err), "unexpected error: %v", err)
@@ -204,7 +204,7 @@ func TestManagedCABundlePodsRolled(t *testing.T) {
 
 	replicas := int32(2)
 	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: stsName, Namespace: namespace},
+		Name: stsName, Namespace: namespace,
 		Spec: appsv1.StatefulSetSpec{
 			Replicas:       &replicas,
 			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType},
@@ -217,11 +217,11 @@ func TestManagedCABundlePodsRolled(t *testing.T) {
 	require.NoError(t, kubeClient.Create(ctx, sts))
 
 	pod := func(ordinal int, serverHash, clientHash string) *corev1.Pod {
-		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		return &corev1.Pod{
 			Name:        fmt.Sprintf("%s-%d", stsName, ordinal),
 			Namespace:   namespace,
-			Annotations: map[string]string{operatorConstruct.ManagedServerCABundleHashAnnotation: serverHash, operatorConstruct.ManagedClientCABundleHashAnnotation: clientHash},
-		}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
+			Annotations: map[string]string{operatorConstruct.ManagedServerCABundleHashAnnotation: serverHash, operatorConstruct.ManagedClientCABundleHashAnnotation: clientHash}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		}
 	}
 
 	require.NoError(t, kubeClient.Create(ctx, pod(0, "new-server", "new-client")))
@@ -248,7 +248,7 @@ func TestPublishAutomationConfigFirstOnManagedCABundleChange(t *testing.T) {
 
 	managedSts := func(annotations map[string]string, mounts ...corev1.Volume) *appsv1.StatefulSet {
 		sts := &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: mock.TestNamespace},
+			Name: name, Namespace: mock.TestNamespace,
 			Spec: appsv1.StatefulSetSpec{
 				Replicas: &replicas,
 				Template: corev1.PodTemplateSpec{
@@ -264,17 +264,17 @@ func TestPublishAutomationConfigFirstOnManagedCABundleChange(t *testing.T) {
 	}
 	legacyMounts := []corev1.Volume{
 		{
-			Name:         util.SecretVolumeName,
-			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name + "-cert-pem"}},
+			Name:   util.SecretVolumeName,
+			Secret: &corev1.SecretVolumeSource{SecretName: name + "-cert-pem"},
 		},
 		{
-			Name:         util.ConfigMapVolumeCAMountPath,
-			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "legacy-ca"}}},
+			Name:      util.ConfigMapVolumeCAMountPath,
+			ConfigMap: &corev1.ConfigMapVolumeSource{Name: "legacy-ca"},
 		},
 	}
 	managedMount := corev1.Volume{
-		Name:         util.SecretVolumeName,
-		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name + "-managed-cert-pem"}},
+		Name:   util.SecretVolumeName,
+		Secret: &corev1.SecretVolumeSource{SecretName: name + "-managed-cert-pem"},
 	}
 
 	for _, tc := range []struct {
@@ -329,7 +329,7 @@ func TestPublishAutomationConfigFirstOnManagedCABundleChange(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			kubeClient, _ := mock.NewDefaultFakeClient()
 			require.NoError(t, kubeClient.Create(ctx, &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "legacy-ca", Namespace: mock.TestNamespace},
+				Name: "legacy-ca", Namespace: mock.TestNamespace,
 			}))
 			require.NoError(t, kubeClient.Create(ctx, tc.sts))
 
@@ -358,7 +358,7 @@ func TestShardedAnyStatefulSetNeedsToPublishStateUsesMemberClusterSTS(t *testing
 	const stsName = "sc-0"
 	replicas := int32(1)
 	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: stsName, Namespace: sc.Namespace},
+		Name: stsName, Namespace: sc.Namespace,
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: &replicas,
 			Template: corev1.PodTemplateSpec{
@@ -401,7 +401,7 @@ func TestShardedAnyStatefulSetNeedsToPublishStateOnLegacyMigration(t *testing.T)
 	const stsName = "sc-0"
 	replicas := int32(1)
 	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: stsName, Namespace: sc.Namespace},
+		Name: stsName, Namespace: sc.Namespace,
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: &replicas,
 			Template: corev1.PodTemplateSpec{
@@ -409,19 +409,19 @@ func TestShardedAnyStatefulSetNeedsToPublishStateOnLegacyMigration(t *testing.T)
 					Containers: []corev1.Container{{Name: util.DatabaseContainerName}},
 					Volumes: []corev1.Volume{
 						{
-							Name:         util.SecretVolumeName,
-							VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: stsName + "-cert-pem"}},
+							Name:   util.SecretVolumeName,
+							Secret: &corev1.SecretVolumeSource{SecretName: stsName + "-cert-pem"},
 						},
 						{
-							Name:         util.ConfigMapVolumeCAMountPath,
-							VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "legacy-ca"}}},
+							Name:      util.ConfigMapVolumeCAMountPath,
+							ConfigMap: &corev1.ConfigMapVolumeSource{Name: "legacy-ca"},
 						},
 					},
 				},
 			},
 		},
 	}
-	require.NoError(t, member.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "legacy-ca", Namespace: sc.Namespace}}))
+	require.NoError(t, member.Create(ctx, &corev1.ConfigMap{Name: "legacy-ca", Namespace: sc.Namespace}))
 	require.NoError(t, member.Create(ctx, sts))
 
 	opts := operatorConstruct.DatabaseStatefulSetOptions{
@@ -461,8 +461,8 @@ func TestShardedManagedCABundleRolloutGateIncludesEveryDeclaredCluster(t *testin
 	sc.Spec.Security = &mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}
 	kubeClient, _ := mock.NewDefaultFakeClient()
 	require.NoError(t, kubeClient.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: certs.ManagedServerCABundleConfigMapName(sc.Name), Namespace: sc.Namespace},
-		Data:       map[string]string{util.LatestHashSecretKey: "new-server"},
+		Name: certs.ManagedServerCABundleConfigMapName(sc.Name), Namespace: sc.Namespace,
+		Data: map[string]string{util.LatestHashSecretKey: "new-server"},
 	}))
 
 	member := multicluster.GetLegacyCentralMemberCluster(1, 0, kubeClient, secrets.SecretClient{KubeClient: kubeClient})
@@ -478,7 +478,7 @@ func TestShardedManagedCABundleRolloutGateIncludesEveryDeclaredCluster(t *testin
 	replicas := int32(1)
 	for _, name := range []string{sc.ShardName(0), sc.ConfigRsName(), sc.MongosRsName()} {
 		require.NoError(t, kubeClient.Create(ctx, &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sc.Namespace},
+			Name: name, Namespace: sc.Namespace,
 			Spec: appsv1.StatefulSetSpec{
 				Replicas:       &replicas,
 				UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType},
@@ -487,11 +487,11 @@ func TestShardedManagedCABundleRolloutGateIncludesEveryDeclaredCluster(t *testin
 				}}},
 			},
 		}))
-		require.NoError(t, kubeClient.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		require.NoError(t, kubeClient.Create(ctx, &corev1.Pod{
 			Name:        fmt.Sprintf("%s-0", name),
 			Namespace:   sc.Namespace,
-			Annotations: map[string]string{operatorConstruct.ManagedServerCABundleHashAnnotation: "new-server"},
-		}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}))
+			Annotations: map[string]string{operatorConstruct.ManagedServerCABundleHashAnnotation: "new-server"}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		}))
 	}
 
 	rolled, err := helper.managedCABundleRolloutComplete(ctx, sc, zap.S())
@@ -1310,7 +1310,7 @@ func halfMigratedReplicaSet(ctx context.Context, t *testing.T, memberPEM func(le
 	for k, v := range memberPEM(legacyHash) {
 		data[k] = []byte(v)
 	}
-	require.NoError(t, kubeClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: rs.Name + "-managed-cert-pem", Namespace: rs.Namespace}, Data: data}))
+	require.NoError(t, kubeClient.Create(ctx, &corev1.Secret{Name: rs.Name + "-managed-cert-pem", Namespace: rs.Namespace, Data: data}))
 
 	sts := &appsv1.StatefulSet{}
 	require.NoError(t, kubeClient.Get(ctx, kube.ObjectKey(rs.Namespace, rs.Name), sts))
@@ -1418,7 +1418,7 @@ func TestIsUnfinishedMigrationRollback(t *testing.T) {
 	managed := &mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}
 	stsMounting := func(secretName string) appsv1.StatefulSet {
 		return appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{
-			{Name: util.SecretVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: secretName}}},
+			{Name: util.SecretVolumeName, Secret: &corev1.SecretVolumeSource{SecretName: secretName}},
 		}}}}}
 	}
 	onManaged := stsMounting("my-rs-managed-cert-pem")
@@ -1464,7 +1464,7 @@ func TestShardedClusterManagedCertificate_UnfinishedMigrationRollback(t *testing
 		for k, v := range memberPEM(legacyHash) {
 			data[k] = []byte(v)
 		}
-		require.NoError(t, kubeClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: shard + "-managed-cert-pem", Namespace: sc.Namespace}, Data: data}))
+		require.NoError(t, kubeClient.Create(ctx, &corev1.Secret{Name: shard + "-managed-cert-pem", Namespace: sc.Namespace, Data: data}))
 
 		sts := &appsv1.StatefulSet{}
 		require.NoError(t, kubeClient.Get(ctx, kube.ObjectKey(sc.Namespace, shard), sts))
@@ -1533,8 +1533,8 @@ func TestMultiReplicaSetManagedCertificate_UnfinishedMigrationRollbackRefused(t 
 	memberClient := reconciler.memberClusterClientsMap[clusterName]
 	managedPEM := mrs.Name + "-managed-cert-pem"
 	require.NoError(t, memberClient.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: managedPEM, Namespace: mrs.Namespace},
-		Data:       map[string][]byte{util.LatestHashSecretKey: []byte("RENEWEDHASH"), "RENEWEDHASH": []byte("renewed member cert")},
+		Name: managedPEM, Namespace: mrs.Namespace,
+		Data: map[string][]byte{util.LatestHashSecretKey: []byte("RENEWEDHASH"), "RENEWEDHASH": []byte("renewed member cert")},
 	}))
 	stsKey := kube.ObjectKey(mrs.Namespace, mrs.MultiStatefulsetName(mrs.ClusterNum(clusterName)))
 	sts := &appsv1.StatefulSet{}

@@ -913,11 +913,9 @@ func TestExtractAdditionalMongodConfig_TLSModeRequireNotIncluded(t *testing.T) {
 func TestExtractAgentConfig_LogRotateFromEndpoint(t *testing.T) {
 	projectProcessConfigs := &ProjectConfigs{
 		SystemLogRotate: &automationconfig.AcLogRotate{
-			LogRotate: automationconfig.LogRotate{
-				TimeThresholdHrs: 24,
-				NumUncompressed:  5,
-			},
-			SizeThresholdMB: 1000,
+			TimeThresholdHrs: 24,
+			NumUncompressed:  5,
+			SizeThresholdMB:  1000,
 		},
 	}
 
@@ -931,10 +929,8 @@ func TestExtractAgentConfig_LogRotateFromEndpoint(t *testing.T) {
 func TestExtractAgentConfig_AuditLogRotateFromEndpoint(t *testing.T) {
 	projectProcessConfigs := &ProjectConfigs{
 		AuditLogRotate: &automationconfig.AcLogRotate{
-			LogRotate: automationconfig.LogRotate{
-				TimeThresholdHrs: 48,
-			},
-			SizeThresholdMB: 500,
+			TimeThresholdHrs: 48,
+			SizeThresholdMB:  500,
 		},
 	}
 
@@ -968,8 +964,8 @@ func TestExtractAgentConfig_EmptyEndpointData(t *testing.T) {
 func TestExtractAgentConfig_AgentLogRotateMatchesMongod(t *testing.T) {
 	projectProcessConfigs := &ProjectConfigs{
 		SystemLogRotate: &automationconfig.AcLogRotate{
-			LogRotate:       automationconfig.LogRotate{TimeThresholdHrs: 24},
-			SizeThresholdMB: 1000,
+			TimeThresholdHrs: 24,
+			SizeThresholdMB:  1000,
 		},
 	}
 

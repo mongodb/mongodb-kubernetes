@@ -219,11 +219,11 @@ func TestManagedCertificateIssuedSecretKeepsCertManagerOwner(t *testing.T) {
 
 	t.Run("cert-manager writes the secret first", func(t *testing.T) {
 		cert := createCertificate("cert-manager-first")
-		require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		require.NoError(t, c.Create(ctx, &corev1.Secret{
 			Name:            "cert-manager-first",
 			Namespace:       managedCertTestNamespace,
 			OwnerReferences: []metav1.OwnerReference{certManagerRef(cert)},
-		}}))
+		}))
 
 		status := ensureIssuedSecretsAreOwned(ctx, c, res, []string{"cert-manager-first"})
 		require.True(t, status.IsOK(), status.Message())
@@ -235,10 +235,10 @@ func TestManagedCertificateIssuedSecretKeepsCertManagerOwner(t *testing.T) {
 
 	t.Run("the operator owns the secret first", func(t *testing.T) {
 		cert := createCertificate("operator-first")
-		require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		require.NoError(t, c.Create(ctx, &corev1.Secret{
 			Name:      "operator-first",
 			Namespace: managedCertTestNamespace,
-		}}))
+		}))
 		require.True(t, ensureIssuedSecretsAreOwned(ctx, c, res, []string{"operator-first"}).IsOK())
 		s := getSecret(t, c, "operator-first")
 		assert.Equal(t, []metav1.OwnerReference{certificateOwnerRef(cert)}, s.OwnerReferences)
@@ -247,12 +247,10 @@ func TestManagedCertificateIssuedSecretKeepsCertManagerOwner(t *testing.T) {
 		// apply, which is how cert-manager writes the secret. The API server has to accept it and keep
 		// one reference, now with cert-manager's controller field.
 		apply := &corev1.Secret{
-			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            "operator-first",
-				Namespace:       managedCertTestNamespace,
-				OwnerReferences: []metav1.OwnerReference{certManagerRef(cert)},
-			},
+			APIVersion: "v1", Kind: "Secret",
+			Name:            "operator-first",
+			Namespace:       managedCertTestNamespace,
+			OwnerReferences: []metav1.OwnerReference{certManagerRef(cert)},
 		}
 		require.NoError(t, c.Patch(ctx, apply, client.Apply, client.FieldOwner("cert-manager-certificates-issuing"), client.ForceOwnership),
 			"cert-manager has to be able to make the Certificate the controller of its secret")
@@ -431,11 +429,9 @@ func managedCertSecurity() *mdbv1.Security {
 // it, so it is assembled here, with the same cluster list the multi-cluster sharded builder uses.
 func multiClusterReplicaSet(name string, security *mdbv1.Security) *mdbmulti.MongoDBMultiCluster {
 	mrs := &mdbmulti.MongoDBMultiCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: managedCertTestNamespace,
-			UID:       managedCertTestUID,
-		},
+		Name:      name,
+		Namespace: managedCertTestNamespace,
+		UID:       managedCertTestUID,
 		Spec: mdbmulti.MongoDBMultiSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{
 				Version:      "6.0.0",
@@ -501,13 +497,11 @@ func assertRemovedByLabels(t *testing.T, obj metav1.Object, res CertificateOwner
 func createCertManagerSecret(t *testing.T, c kubernetesClient.Client, name string, labels map[string]string) {
 	t.Helper()
 	require.NoError(t, c.Create(context.Background(), &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: managedCertTestNamespace,
-			Labels:    labels,
-		},
-		Type: corev1.SecretTypeTLS,
-		Data: selfSignedCertAndKey(t),
+		Name:      name,
+		Namespace: managedCertTestNamespace,
+		Labels:    labels,
+		Type:      corev1.SecretTypeTLS,
+		Data:      selfSignedCertAndKey(t),
 	}))
 }
 

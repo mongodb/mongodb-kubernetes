@@ -17,7 +17,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
@@ -442,7 +441,7 @@ func TestStandalonePortIsConfigurable_WithAdditionalMongoConfig(t *testing.T) {
 func TestStandaloneCustomPodSpecTemplate(t *testing.T) {
 	ctx := context.Background()
 	st := DefaultStandaloneBuilder().SetPodSpecTemplate(corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"first": "val"}},
+		Labels: map[string]string{"first": "val"},
 	}).Build()
 
 	reconciler, kubeClient, _ := defaultStandaloneReconciler(ctx, nil, "", "", om.NewEmptyMockedOmConnection, st, architectures.NonStatic)
@@ -564,29 +563,23 @@ type StandaloneBuilder struct {
 
 func DefaultStandaloneBuilder() *StandaloneBuilder {
 	spec := mdbv1.MongoDbSpec{
-		DbCommonSpec: mdbv1.DbCommonSpec{
-			Version:    "4.0.0",
-			Persistent: new(true),
-			ConnectionSpec: mdbv1.ConnectionSpec{
-				SharedConnectionSpec: mdbv1.SharedConnectionSpec{
-					OpsManagerConfig: &mdbv1.PrivateCloudConfig{
-						ConfigMapRef: mdbv1.ConfigMapRef{
-							Name: mock.TestProjectConfigMapName,
-						},
-					},
-				}, Credentials: mock.TestCredentialsSecretName,
+		Version:    "4.0.0",
+		Persistent: new(true),
+		OpsManagerConfig: &mdbv1.PrivateCloudConfig{
+			ConfigMapRef: mdbv1.ConfigMapRef{
+				Name: mock.TestProjectConfigMapName,
 			},
-			Security: &mdbv1.Security{
-				Authentication: &mdbv1.Authentication{
-					Modes: []mdbv1.AuthMode{},
-				},
-				TLSConfig: &mdbv1.TLSConfig{},
+		}, Credentials: mock.TestCredentialsSecretName,
+		Security: &mdbv1.Security{
+			Authentication: &mdbv1.Authentication{
+				Modes: []mdbv1.AuthMode{},
 			},
-			ResourceType: mdbv1.Standalone,
+			TLSConfig: &mdbv1.TLSConfig{},
 		},
-		Members: 1,
+		ResourceType: mdbv1.Standalone,
+		Members:      1,
 	}
-	resource := &mdbv1.MongoDB{ObjectMeta: metav1.ObjectMeta{Name: "dublin", Namespace: mock.TestNamespace}, Spec: spec}
+	resource := &mdbv1.MongoDB{Name: "dublin", Namespace: mock.TestNamespace, Spec: spec}
 	return &StandaloneBuilder{resource}
 }
 

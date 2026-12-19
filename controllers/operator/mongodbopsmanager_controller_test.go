@@ -152,26 +152,26 @@ func TestOpsManagerReconciler_ExternalAppDBRefMongoDBMultiClusterEventHandlerRou
 	}{
 		{
 			name: "referenced MongoDBMultiCluster spec change enqueues OM",
-			objectOld: &mdbmulti.MongoDBMultiCluster{ObjectMeta: metav1.ObjectMeta{
+			objectOld: &mdbmulti.MongoDBMultiCluster{
 				Name:      testOm.Spec.ExternalAppDBRef.Name,
 				Namespace: testOm.Namespace,
-			}},
-			objectNew: &mdbmulti.MongoDBMultiCluster{ObjectMeta: metav1.ObjectMeta{
+			},
+			objectNew: &mdbmulti.MongoDBMultiCluster{
 				Name:      testOm.Spec.ExternalAppDBRef.Name,
-				Namespace: testOm.Namespace,
-			}, Spec: mdbmulti.MongoDBMultiSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.1"}}},
+				Namespace: testOm.Namespace, Spec: mdbmulti.MongoDBMultiSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.1"}},
+			},
 			watched: true,
 		},
 		{
 			name: "unrelated MongoDBMultiCluster does not enqueue OM",
-			objectOld: &mdbmulti.MongoDBMultiCluster{ObjectMeta: metav1.ObjectMeta{
+			objectOld: &mdbmulti.MongoDBMultiCluster{
 				Name:      "other",
 				Namespace: testOm.Namespace,
-			}},
-			objectNew: &mdbmulti.MongoDBMultiCluster{ObjectMeta: metav1.ObjectMeta{
+			},
+			objectNew: &mdbmulti.MongoDBMultiCluster{
 				Name:      "other",
-				Namespace: testOm.Namespace,
-			}, Spec: mdbmulti.MongoDBMultiSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.1"}}},
+				Namespace: testOm.Namespace, Spec: mdbmulti.MongoDBMultiSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.1"}},
+			},
 			watched: false,
 		},
 	}
@@ -353,9 +353,9 @@ func TestOpsManagerManagedCAInputsAreWatchedAndUnwatched(t *testing.T) {
 				assert.Equal(t, testOm.ObjectKey(), request.NamespacedName)
 				queue.Done(request)
 
-				testOm.Spec.Security.ManagedCertificate = &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{
+				testOm.Spec.Security.ManagedCertificate = &omv1.ManagedCertificate{
 					AdditionalTrustedCAs: []mdbv1.CARef{{Name: "replacement-ca", Kind: tt.kind, Key: "ca.crt"}},
-				}}
+				}
 				reconciler.configureWatchersForDynamicResources(ctx, testOm, zap.S())
 				assert.NotContains(t, reconciler.resourceWatcher.GetWatchedResources(), key)
 				replacementKey := getWatch(testOm.Namespace, "replacement-ca", tt.resourceType)
@@ -418,11 +418,11 @@ func TestOpsManagerOnDelete_RemovesManagedCertificateObjects(t *testing.T) {
 
 	seed := func(t *testing.T, c client.Client, namespace, prefix string, deletedLabels, recreatedLabels, nameLabels map[string]string) {
 		t.Helper()
-		require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-leaf", Namespace: namespace, Labels: deletedLabels}}))
-		require.NoError(t, c.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-ca", Namespace: namespace, Labels: deletedLabels}}))
-		require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-recreated", Namespace: namespace, Labels: recreatedLabels}}))
-		require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-named", Namespace: namespace, Labels: nameLabels}}))
-		require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-user", Namespace: namespace}}))
+		require.NoError(t, c.Create(ctx, &corev1.Secret{Name: prefix + "-leaf", Namespace: namespace, Labels: deletedLabels}))
+		require.NoError(t, c.Create(ctx, &corev1.ConfigMap{Name: prefix + "-ca", Namespace: namespace, Labels: deletedLabels}))
+		require.NoError(t, c.Create(ctx, &corev1.Secret{Name: prefix + "-recreated", Namespace: namespace, Labels: recreatedLabels}))
+		require.NoError(t, c.Create(ctx, &corev1.Secret{Name: prefix + "-named", Namespace: namespace, Labels: nameLabels}))
+		require.NoError(t, c.Create(ctx, &corev1.Secret{Name: prefix + "-user", Namespace: namespace}))
 	}
 	gone := func(t *testing.T, c client.Client, obj client.Object) {
 		t.Helper()
@@ -492,11 +492,11 @@ func TestOpsManagerOnDelete_RemovesManagedCertificateObjects(t *testing.T) {
 			reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), memberClustersMap, images.ImageUrls{}, "", "", architectures.NonStatic, "", "", corev1.PullNever, om.NewOpsManagerConnection, nil, nil)
 			reconciler.OnDelete(ctx, opsManager, zap.S())
 
-			centralLeaf := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "central-leaf", Namespace: opsManager.Namespace}}
-			centralCA := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "central-ca", Namespace: opsManager.Namespace}}
-			centralRecreated := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "central-recreated", Namespace: opsManager.Namespace}}
-			centralNamed := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "central-named", Namespace: opsManager.Namespace}}
-			centralUser := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "central-user", Namespace: opsManager.Namespace}}
+			centralLeaf := &corev1.Secret{Name: "central-leaf", Namespace: opsManager.Namespace}
+			centralCA := &corev1.ConfigMap{Name: "central-ca", Namespace: opsManager.Namespace}
+			centralRecreated := &corev1.Secret{Name: "central-recreated", Namespace: opsManager.Namespace}
+			centralNamed := &corev1.Secret{Name: "central-named", Namespace: opsManager.Namespace}
+			centralUser := &corev1.Secret{Name: "central-user", Namespace: opsManager.Namespace}
 			if tc.managed && !tc.disabled {
 				gone(t, central, centralLeaf)
 				gone(t, central, centralCA)
@@ -512,8 +512,8 @@ func TestOpsManagerOnDelete_RemovesManagedCertificateObjects(t *testing.T) {
 				return
 			}
 			for clusterName, member := range memberClustersMap {
-				leaf := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: clusterName + "-leaf", Namespace: opsManager.Namespace}}
-				ca := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: clusterName + "-ca", Namespace: opsManager.Namespace}}
+				leaf := &corev1.Secret{Name: clusterName + "-leaf", Namespace: opsManager.Namespace}
+				ca := &corev1.ConfigMap{Name: clusterName + "-ca", Namespace: opsManager.Namespace}
 				if tc.managed && !tc.disabled {
 					gone(t, member, leaf)
 					gone(t, member, ca)
@@ -521,7 +521,7 @@ func TestOpsManagerOnDelete_RemovesManagedCertificateObjects(t *testing.T) {
 					stays(t, member, leaf)
 					stays(t, member, ca)
 				}
-				stays(t, member, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: clusterName + "-recreated", Namespace: opsManager.Namespace}})
+				stays(t, member, &corev1.Secret{Name: clusterName + "-recreated", Namespace: opsManager.Namespace})
 			}
 		})
 	}
@@ -546,9 +546,9 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 		pemName := opsManager.Spec.AppDB.Name() + "-managed-cert-pem"
 		bundleName := opsManager.Spec.AppDB.Name() + "-managed-server-ca-bundle"
 		east := mock.NewEmptyFakeClientBuilder().Build()
-		require.NoError(t, east.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: pemName, Namespace: opsManager.Namespace, Labels: labels}}))
-		require.NoError(t, east.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: bundleName, Namespace: opsManager.Namespace, Labels: labels}}))
-		require.NoError(t, east.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "recreated-pem", Namespace: opsManager.Namespace, Labels: certspkg.ManagedCertificateOwnerLabels(&metav1.ObjectMeta{UID: "recreated-uid"})}}))
+		require.NoError(t, east.Create(ctx, &corev1.Secret{Name: pemName, Namespace: opsManager.Namespace, Labels: labels}))
+		require.NoError(t, east.Create(ctx, &corev1.ConfigMap{Name: bundleName, Namespace: opsManager.Namespace, Labels: labels}))
+		require.NoError(t, east.Create(ctx, &corev1.Secret{Name: "recreated-pem", Namespace: opsManager.Namespace, Labels: certspkg.ManagedCertificateOwnerLabels(&metav1.ObjectMeta{UID: "recreated-uid"})}))
 
 		central := mock.NewEmptyFakeClientBuilder().WithObjects(opsManager.DeepCopy()).Build()
 		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), map[string]client.Client{"east": east}, images.ImageUrls{}, "", "", architectures.NonStatic, "", "", corev1.PullNever, om.NewOpsManagerConnection, nil, nil)
@@ -571,7 +571,7 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 
 		labels := certspkg.ManagedCertificateOwnerLabels(opsManager)
 		east := mock.NewEmptyFakeClientBuilder().Build()
-		require.NoError(t, east.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "appdb-pem", Namespace: opsManager.Namespace, Labels: labels}}))
+		require.NoError(t, east.Create(ctx, &corev1.Secret{Name: "appdb-pem", Namespace: opsManager.Namespace, Labels: labels}))
 		central := mock.NewEmptyFakeClientBuilder().WithObjects(opsManager.DeepCopy()).Build()
 		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), map[string]client.Client{"appdb-east": east}, images.ImageUrls{}, "", "", architectures.NonStatic, "", "", corev1.PullNever, om.NewOpsManagerConnection, nil, nil)
 		reconciler.OnDelete(ctx, opsManager, zap.S())
@@ -589,8 +589,8 @@ func TestOpsManagerOnDelete_AppDB(t *testing.T) {
 		opsManagerLabels := certspkg.ManagedCertificateOwnerLabels(opsManager)
 		central := mock.NewEmptyFakeClientBuilder().WithObjects(
 			opsManager.DeepCopy(),
-			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "external-appdb-cert", Namespace: opsManager.Namespace, Labels: databaseLabels}},
-			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "om-uid-secret", Namespace: opsManager.Namespace, Labels: opsManagerLabels}},
+			&corev1.Secret{Name: "external-appdb-cert", Namespace: opsManager.Namespace, Labels: databaseLabels},
+			&corev1.Secret{Name: "om-uid-secret", Namespace: opsManager.Namespace, Labels: opsManagerLabels},
 		).Build()
 		reconciler := NewOpsManagerReconciler(ctx, kubernetesClient.NewClient(central), nil, images.ImageUrls{}, "", "", architectures.NonStatic, "", "", corev1.PullNever, om.NewOpsManagerConnection, nil, nil)
 		reconciler.OnDelete(ctx, opsManager, zap.S())
@@ -814,7 +814,7 @@ func TestOpsManagerReconciler_prepareOpsManagerDuplicatedUser(t *testing.T) {
 	// for some reason the admin removed the public Api key secret so the call will be done to OM to create a user -
 	// it will fail as the user already exists
 	_ = client.Delete(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: OperatorNamespace, Name: APIKeySecretName},
+		Namespace: OperatorNamespace, Name: APIKeySecretName,
 	})
 
 	reconcileStatus, admin := reconciler.prepareOpsManager(ctx, testOm, testOm.CentralURL(), zap.S())
@@ -872,7 +872,7 @@ func TestOpsManagerUsersPassword_SpecifiedInSpec(t *testing.T) {
 	_, client, _ := defaultTestOmReconciler(ctx, t, nil, "", "", testOm, nil, omConnectionFactory, architectures.NonStatic)
 
 	s := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: testOm.Spec.AppDB.PasswordSecretKeyRef.Name, Namespace: testOm.Namespace},
+		Name: testOm.Spec.AppDB.PasswordSecretKeyRef.Name, Namespace: testOm.Namespace,
 		Data: map[string][]byte{
 			testOm.Spec.AppDB.PasswordSecretKeyRef.Key: []byte("my-password"), // create the secret with the password
 		},
@@ -967,7 +967,7 @@ func TestOpsManagerReleaseWithoutTheLicenseSecretIsReportedOnce(t *testing.T) {
 	ctx := context.Background()
 	testOm, reconciler, kubeClient := newLicensedOpsManager(ctx, t)
 
-	require.NoError(t, kubeClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testOm.Namespace, Name: "om-license"}}))
+	require.NoError(t, kubeClient.Delete(ctx, &corev1.Secret{Namespace: testOm.Namespace, Name: "om-license"}))
 	testOm.Spec.License.SecretRef = nil
 	require.NoError(t, kubeClient.Update(ctx, testOm))
 
@@ -1711,12 +1711,12 @@ func TestTriggerOmChangedEventIfNeeded(t *testing.T) {
 const stuckTerminatingFinalizer = "test.mongodb.com/keep-terminating"
 
 func backupDaemonPod(om *omv1.MongoDBOpsManager, finalizers ...string) *corev1.Pod {
-	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+	return &corev1.Pod{
 		Name:       om.BackupDaemonStatefulSetName() + "-0",
 		Namespace:  om.Namespace,
 		Labels:     map[string]string{"app": om.BackupDaemonServiceName()},
 		Finalizers: finalizers,
-	}}
+	}
 }
 
 func TestStopBackupDaemonIfNeeded(t *testing.T) {
@@ -1764,8 +1764,8 @@ func TestStopBackupDaemonIfNeeded(t *testing.T) {
 			reconciler, kubeClient, _ := defaultTestOmReconciler(ctx, t, nil, "", "", testOm, nil, om.NewDefaultCachedOMConnectionFactory(), architectures.NonStatic)
 
 			require.NoError(t, kubeClient.Create(ctx, &appsv1.StatefulSet{
-				ObjectMeta: metav1.ObjectMeta{Name: testOm.BackupDaemonStatefulSetName(), Namespace: testOm.Namespace},
-				Spec:       appsv1.StatefulSetSpec{Replicas: new(int32(1))},
+				Name: testOm.BackupDaemonStatefulSetName(), Namespace: testOm.Namespace,
+				Spec: appsv1.StatefulSetSpec{Replicas: new(int32(1))},
 			}))
 			require.NoError(t, kubeClient.Create(ctx, backupDaemonPod(testOm, tt.podFinalizers...)))
 
@@ -1825,8 +1825,8 @@ func TestStopBackupDaemonIfNeeded_MultiCluster(t *testing.T) {
 	// the first cluster is stuck terminating, the second one stops right away
 	for i, memberCluster := range helper.getHealthyMemberClusters() {
 		require.NoError(t, memberCluster.Client.Create(ctx, &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: helper.BackupDaemonStatefulSetNameForMemberCluster(memberCluster), Namespace: testOm.Namespace},
-			Spec:       appsv1.StatefulSetSpec{Replicas: new(int32(1))},
+			Name: helper.BackupDaemonStatefulSetNameForMemberCluster(memberCluster), Namespace: testOm.Namespace,
+			Spec: appsv1.StatefulSetSpec{Replicas: new(int32(1))},
 		}))
 
 		pod := backupDaemonPod(testOm)
@@ -2313,7 +2313,7 @@ func DefaultOpsManagerBuilder() *omv1.OpsManagerBuilder {
 		AppDB:       omv1.DefaultAppDbBuilder().Build(),
 		AdminSecret: "om-admin",
 	}
-	resource := omv1.MongoDBOpsManager{Spec: spec, ObjectMeta: metav1.ObjectMeta{Name: "test-om", Namespace: mock.TestNamespace}}
+	resource := omv1.MongoDBOpsManager{Spec: spec, Name: "test-om", Namespace: mock.TestNamespace}
 	return omv1.NewOpsManagerBuilderFromResource(resource)
 }
 
@@ -2375,20 +2375,16 @@ func addKMIPTestResources(ctx context.Context, client client.Client, om *omv1.Mo
 	mockCert, mockKey := createMockCertAndKeyBytes()
 
 	ca := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      om.Spec.Backup.Encryption.Kmip.Server.CA,
-			Namespace: om.Namespace,
-		},
+		Name:      om.Spec.Backup.Encryption.Kmip.Server.CA,
+		Namespace: om.Namespace,
 	}
 	ca.Data = map[string]string{}
 	ca.Data["ca.pem"] = string(mockCert)
 	_ = client.Create(ctx, ca)
 
 	clientCertificate := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      mdb.GetBackupSpec().Encryption.Kmip.Client.ClientCertificateSecretName(mdb.GetName()),
-			Namespace: om.Namespace,
-		},
+		Name:      mdb.GetBackupSpec().Encryption.Kmip.Client.ClientCertificateSecretName(mdb.GetName()),
+		Namespace: om.Namespace,
 	}
 	clientCertificate.Data = map[string][]byte{}
 	clientCertificate.Data["tls.key"] = mockKey
@@ -2396,10 +2392,8 @@ func addKMIPTestResources(ctx context.Context, client client.Client, om *omv1.Mo
 	_ = client.Create(ctx, clientCertificate)
 
 	clientCertificatePassword := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      mdb.GetBackupSpec().Encryption.Kmip.Client.ClientCertificatePasswordSecretName(mdb.GetName()),
-			Namespace: om.Namespace,
-		},
+		Name:      mdb.GetBackupSpec().Encryption.Kmip.Client.ClientCertificatePasswordSecretName(mdb.GetName()),
+		Namespace: om.Namespace,
 	}
 	clientCertificatePassword.Data = map[string]string{
 		mdb.GetBackupSpec().Encryption.Kmip.Client.ClientCertificatePasswordKeyName(): "test",
@@ -2410,10 +2404,8 @@ func addKMIPTestResources(ctx context.Context, client client.Client, om *omv1.Mo
 func addAppDBTLSResources(ctx context.Context, client client.Client, secretName string) {
 	// Let's create a secret with Certificates and private keys!
 	certSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: mock.TestNamespace,
-		},
+		Name:      secretName,
+		Namespace: mock.TestNamespace,
 	}
 
 	certs := map[string][]byte{}
@@ -2591,10 +2583,8 @@ func TestOpsManagerReconcile_ExternalAppDBRef_TLS_MountsAppDBCAVolume(t *testing
 func addOMTLSResources(ctx context.Context, client client.Client, secretName string) {
 	// Let's create a secret with Certificates and private keys!
 	certSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: mock.TestNamespace,
-		},
+		Name:      secretName,
+		Namespace: mock.TestNamespace,
 	}
 
 	certs := map[string][]byte{}
@@ -2836,7 +2826,7 @@ func TestOpsManagerManagedQueryableConsumers(t *testing.T) {
 			om.Spec.Backup.ManagedCertificate = &omv1.ManagedCertificate{}
 			om.Spec.Topology = mdbv1.ClusterTopologyMultiCluster
 			data := map[string][]byte{"queryable.pem": []byte("managed PEM")}
-			c := newManagedCertificateKubeClient(t, om, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "managed-om-managed-backup-pem", Namespace: om.Namespace}, Data: data})
+			c := newManagedCertificateKubeClient(t, om, &corev1.Secret{Name: "managed-om-managed-backup-pem", Namespace: om.Namespace, Data: data})
 			member := newManagedCertificateKubeClient(t)
 			r := newManagedCertificateTestReconciler(ctx, c)
 			helper := &OpsManagerReconcilerHelper{opsManager: om, memberClusters: []multicluster.MemberCluster{{Name: "member-a", Index: 3, Healthy: true, Active: true, Client: member, SecretClient: secrets.SecretClient{KubeClient: member}}}}
@@ -2864,8 +2854,8 @@ func TestOpsManagerManagedQueryableCopyLabelsAnExistingSecret(t *testing.T) {
 	om.Spec.Backup.ManagedCertificate = &omv1.ManagedCertificate{}
 	om.Spec.Topology = mdbv1.ClusterTopologyMultiCluster
 	data := map[string][]byte{"queryable.pem": []byte("managed PEM")}
-	c := newManagedCertificateKubeClient(t, om, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "managed-om-managed-backup-pem", Namespace: om.Namespace}, Data: data})
-	member := newManagedCertificateKubeClient(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "managed-om-managed-backup-pem", Namespace: om.Namespace}, Data: data})
+	c := newManagedCertificateKubeClient(t, om, &corev1.Secret{Name: "managed-om-managed-backup-pem", Namespace: om.Namespace, Data: data})
+	member := newManagedCertificateKubeClient(t, &corev1.Secret{Name: "managed-om-managed-backup-pem", Namespace: om.Namespace, Data: data})
 	r := newManagedCertificateTestReconciler(ctx, c)
 	helper := &OpsManagerReconcilerHelper{opsManager: om, memberClusters: []multicluster.MemberCluster{{Name: "member-a", Healthy: true, Client: member, SecretClient: secrets.SecretClient{KubeClient: member}}}}
 
@@ -2886,8 +2876,8 @@ func TestOpsManagerUserSuppliedCertificateCopiesHaveNoOwnerUIDLabel(t *testing.T
 	om.Spec.Topology = mdbv1.ClusterTopologyMultiCluster
 	om.SetUID("user-supplied-uid")
 
-	ca := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "user-om-ca", Namespace: om.Namespace, UID: "user-ca"}, Data: map[string]string{"mms-ca.crt": "user ca"}}
-	pem := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "user-queryable", Namespace: om.Namespace, UID: "user-pem"}, Data: map[string][]byte{"queryable.pem": []byte("user pem")}}
+	ca := &corev1.ConfigMap{Name: "user-om-ca", Namespace: om.Namespace, UID: "user-ca", Data: map[string]string{"mms-ca.crt": "user ca"}}
+	pem := &corev1.Secret{Name: "user-queryable", Namespace: om.Namespace, UID: "user-pem", Data: map[string][]byte{"queryable.pem": []byte("user pem")}}
 	c := newManagedCertificateKubeClient(t, om, ca, pem)
 	member := newManagedCertificateKubeClient(t)
 	r := newManagedCertificateTestReconciler(ctx, c)
@@ -2927,11 +2917,9 @@ func TestOpsManagerQueryableReplicationPreservesSourceAndRolloutHash(t *testing.
 				manager.Spec.Backup.QueryableBackupSecretRef = omv1.SecretRef{Name: "byo-queryable"}
 			}
 			source := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: manager.QueryableBackupTLSSecretName(), Namespace: manager.Namespace,
-					UID: types.UID("source-pem"), OwnerReferences: kube.BaseOwnerReference(manager),
-					Labels: map[string]string{"retain": "source-label"}, Annotations: map[string]string{"retain": "source-annotation"},
-				},
+				Name: manager.QueryableBackupTLSSecretName(), Namespace: manager.Namespace,
+				UID: types.UID("source-pem"), OwnerReferences: kube.BaseOwnerReference(manager),
+				Labels: map[string]string{"retain": "source-label"}, Annotations: map[string]string{"retain": "source-annotation"},
 				Type: corev1.SecretTypeOpaque,
 				Data: map[string][]byte{"queryable.pem": []byte(tt.pem)},
 			}
@@ -2992,8 +2980,8 @@ func TestOpsManagerQueryableReplicationDoesNotRevertConcurrentRenewal(t *testing
 	manager.Spec.Backup.ManagedCertificate = &omv1.ManagedCertificate{}
 	key := kube.ObjectKey(manager.Namespace, manager.QueryableBackupTLSSecretName())
 	source := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, UID: types.UID("source-pem"), OwnerReferences: kube.BaseOwnerReference(manager)},
-		Data:       map[string][]byte{"queryable.pem": []byte("original\n")},
+		Name: key.Name, Namespace: key.Namespace, UID: types.UID("source-pem"), OwnerReferences: kube.BaseOwnerReference(manager),
+		Data: map[string][]byte{"queryable.pem": []byte("original\n")},
 	}
 	rotated := false
 	var renewedSource *corev1.Secret
@@ -3039,7 +3027,7 @@ func TestOpsManagerQueryableBYODisabledCompatibility(t *testing.T) {
 	om.Spec.Backup.QueryableBackupSecretRef.Name = "byo-queryable"
 	om.Spec.Topology = mdbv1.ClusterTopologyMultiCluster
 	data := map[string][]byte{"queryable.pem": []byte("BYO PEM")}
-	c := newManagedCertificateKubeClient(t, om, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "byo-queryable", Namespace: om.Namespace}, Data: data})
+	c := newManagedCertificateKubeClient(t, om, &corev1.Secret{Name: "byo-queryable", Namespace: om.Namespace, Data: data})
 	member := newManagedCertificateKubeClient(t)
 	r := newManagedCertificateTestReconciler(ctx, c)
 	helper := &OpsManagerReconcilerHelper{opsManager: om, memberClusters: []multicluster.MemberCluster{{Name: "member-a", Index: 3, Healthy: true, Active: true, Client: member, SecretClient: secrets.SecretClient{KubeClient: member}}}}
@@ -3071,9 +3059,9 @@ func TestOpsManagerManagedQueryableCAValidation(t *testing.T) {
 			ctx := t.Context()
 			om := newManagedCertificateTestOM()
 			om.Spec.Backup.ManagedCertificate = &omv1.ManagedCertificate{}
-			objects := []client.Object{om, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: om.QueryableBackupCertificateSecretName(), Namespace: om.Namespace}, Data: map[string][]byte{"tls.crt": crt, "tls.key": key}}}
+			objects := []client.Object{om, &corev1.Secret{Name: om.QueryableBackupCertificateSecretName(), Namespace: om.Namespace, Data: map[string][]byte{"tls.crt": crt, "tls.key": key}}}
 			if tc.ca != nil {
-				objects = append(objects, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: om.ManagedBackupCABundleConfigMapName(), Namespace: om.Namespace}, Data: map[string]string{util.CaCertMMS: string(tc.ca)}})
+				objects = append(objects, &corev1.ConfigMap{Name: om.ManagedBackupCABundleConfigMapName(), Namespace: om.Namespace, Data: map[string]string{util.CaCertMMS: string(tc.ca)}})
 			}
 			c := newManagedCertificateKubeClient(t, objects...)
 			r := newManagedCertificateTestReconciler(ctx, c)
@@ -3098,7 +3086,7 @@ func TestOpsManagerManagedQueryablePEMUpdateRollsPodTemplates(t *testing.T) {
 	om := newManagedCertificateTestOM()
 	om.Spec.Security = nil
 	om.Spec.Backup.ManagedCertificate = &omv1.ManagedCertificate{}
-	derived := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "managed-om-managed-backup-pem", Namespace: om.Namespace}, Data: map[string][]byte{"queryable.pem": []byte("first PEM")}}
+	derived := &corev1.Secret{Name: "managed-om-managed-backup-pem", Namespace: om.Namespace, Data: map[string][]byte{"queryable.pem": []byte("first PEM")}}
 	c := newManagedCertificateKubeClient(t, om, derived)
 	r := newManagedCertificateTestReconciler(ctx, c)
 	helper, err := NewOpsManagerReconcilerHelper(ctx, r, om, nil, zap.S())
@@ -3153,10 +3141,10 @@ func TestOpsManagerManagedCertificateComponentWatches(t *testing.T) {
 		CA:                   &mdbv1.CARef{Name: "appdb-ca", Kind: "Secret", Key: "ca.crt"},
 		AdditionalTrustedCAs: []mdbv1.CARef{{Name: "appdb-extra", Kind: "ConfigMap", Key: "ca.crt"}},
 	}}}
-	om.Spec.Backup.ManagedCertificate = &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{
+	om.Spec.Backup.ManagedCertificate = &omv1.ManagedCertificate{
 		CA:                   &mdbv1.CARef{Name: "backup-ca", Kind: "ConfigMap", Key: "ca.crt"},
 		AdditionalTrustedCAs: []mdbv1.CARef{{Name: "backup-extra", Kind: "Secret", Key: "ca.crt"}},
-	}}
+	}
 	c := newManagedCertificateKubeClient(t, om)
 	r := newManagedCertificateTestReconciler(ctx, c)
 
@@ -3418,8 +3406,8 @@ func createSecretsForManagedCertificates(t *testing.T, ctx context.Context, c ku
 			secretName = certificate.Name
 		}
 		issued := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: certificate.Namespace},
-			Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte("CA-" + certificate.Name)},
+			Name: secretName, Namespace: certificate.Namespace,
+			Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte("CA-" + certificate.Name)},
 		}
 		if len(caPEM) > 0 {
 			issued.Data["ca.crt"] = caPEM[0]
@@ -3933,9 +3921,9 @@ func TestOpsManagerManagedHTTPSRenewal(t *testing.T) {
 	createSecretsForManagedCertificates(t, ctx, c, ca)
 	crt, key := issue()
 	issued := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "managed-om-managed-om-cert", Namespace: opsManager.Namespace},
-		Type:       corev1.SecretTypeTLS,
-		Data:       map[string][]byte{"tls.crt": crt, "tls.key": key, "ca.crt": ca},
+		Name: "managed-om-managed-om-cert", Namespace: opsManager.Namespace,
+		Type: corev1.SecretTypeTLS,
+		Data: map[string][]byte{"tls.crt": crt, "tls.key": key, "ca.crt": ca},
 	}
 	existing := &corev1.Secret{}
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(issued), existing))
@@ -4001,14 +3989,14 @@ func TestOpsManagerManagedCAConsumableByMongoDBProjectConfig(t *testing.T) {
 				rs.Namespace = opsManager.Namespace
 				rs.Spec.Security.ManagedCertificate = &mdbv1.ManagedCertificate{}
 				rs.Spec.OpsManagerConfig.ConfigMapRef.Name = "managed-project"
-				projectCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "managed-project", Namespace: rs.Namespace}, Data: map[string]string{
+				projectCM := &corev1.ConfigMap{Name: "managed-project", Namespace: rs.Namespace, Data: map[string]string{
 					"baseUrl": opsManager.CentralURL(), "orgId": "", "projectName": "workload-project", "sslMMSCAConfigMap": "managed-om-managed-om-ca-bundle",
 				}}
 				if verification != "" {
 					projectCM.Data["sslRequireValidMMSServerCertificates"] = verification
 				}
 				require.NoError(t, c.Create(ctx, projectCM))
-				require.NoError(t, c.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "workload-managed-server-ca-bundle", Namespace: rs.Namespace}, Data: map[string]string{"ca-pem": string(mdbCA)}}))
+				require.NoError(t, c.Create(ctx, &corev1.ConfigMap{Name: "workload-managed-server-ca-bundle", Namespace: rs.Namespace, Data: map[string]string{"ca-pem": string(mdbCA)}}))
 				cfg, err := project.ReadProjectConfig(ctx, c, kube.ObjectKey(rs.Namespace, rs.Spec.OpsManagerConfig.ConfigMapRef.Name), rs.Name)
 				require.NoError(t, err)
 				assert.True(t, cfg.SSLRequireValidMMSServerCertificates)
@@ -4105,7 +4093,7 @@ func TestOpsManagerManagedCertificateEvents(t *testing.T) {
 				assert.Equal(t, opsManager.ObjectKey(), request.NamespacedName)
 				q.Done(request)
 			}
-			checkEvent(&certmanagerv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: opsManager.TLSCertificateSecretName(), Namespace: opsManager.Namespace, OwnerReferences: kube.BaseOwnerReference(opsManager)}}, ready)
+			checkEvent(&certmanagerv1.Certificate{Name: opsManager.TLSCertificateSecretName(), Namespace: opsManager.Namespace, OwnerReferences: kube.BaseOwnerReference(opsManager)}, ready)
 		})
 	}
 }
@@ -4188,7 +4176,7 @@ func TestOpsManagerManagedCertificate_DisallowedIssuerFailsEveryComponent(t *tes
 	t.Run("queryable backup", func(t *testing.T) {
 		om := newManagedCertificateTestOM()
 		om.Spec.Security = nil
-		om.Spec.Backup.ManagedCertificate = &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{IssuerRef: disallowedIssuer}}
+		om.Spec.Backup.ManagedCertificate = &omv1.ManagedCertificate{IssuerRef: disallowedIssuer}
 		c := newManagedCertificateKubeClient(t, om)
 		r := newManagedCertificateTestReconciler(ctx, c)
 		r.certManagerReadiness = readiness
@@ -4226,44 +4214,44 @@ func TestAppDBManagedCertificatePreparationOwnership(t *testing.T) {
 		{name: "absent StatefulSet permits issuance", wantIssued: true},
 		{
 			name: "Ops Manager owner label permits issuance",
-			statefulSet: &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			statefulSet: &appsv1.StatefulSet{
 				Name:      "managed-om-db",
 				Namespace: mock.TestNamespace,
 				Labels:    map[string]string{util.MongoDBOpsManagerResourceOwnerLabel: "managed-om"},
-			}},
+			},
 			wantIssued: true,
 		},
 		{
 			name: "legacy owner reference permits issuance",
-			statefulSet: &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			statefulSet: &appsv1.StatefulSet{
 				Name:            "managed-om-db",
 				Namespace:       mock.TestNamespace,
 				OwnerReferences: []metav1.OwnerReference{{APIVersion: "mongodb.com/v1", Kind: "MongoDBOpsManager", Name: "managed-om", UID: types.UID("managed-om-uid")}},
-			}},
+			},
 			wantIssued: true,
 		},
 		{
 			name: "foreign owner label defers issuance",
-			statefulSet: &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			statefulSet: &appsv1.StatefulSet{
 				Name:      "managed-om-db",
 				Namespace: mock.TestNamespace,
 				Labels:    map[string]string{util.MongoDBResourceOwnerLabel: "other-mdb"},
-			}},
+			},
 		},
 		{
 			name: "ownerless StatefulSet defers issuance",
-			statefulSet: &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			statefulSet: &appsv1.StatefulSet{
 				Name:      "managed-om-db",
 				Namespace: mock.TestNamespace,
-			}},
+			},
 		},
 		{
 			name: "foreign owner reference defers issuance",
-			statefulSet: &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			statefulSet: &appsv1.StatefulSet{
 				Name:            "managed-om-db",
 				Namespace:       mock.TestNamespace,
 				OwnerReferences: []metav1.OwnerReference{otherOwner},
-			}},
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4477,7 +4465,7 @@ func TestAppDBManagedCertificateCustomerConfiguration(t *testing.T) {
 	}
 	extraCAPEM, _ := createMockCertAndKeyBytes()
 	extraCA := string(extraCAPEM)
-	c := newManagedCertificateKubeClient(t, om, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "extra-ca", Namespace: om.Namespace}, Data: map[string]string{"ca-pem": extraCA}})
+	c := newManagedCertificateKubeClient(t, om, &corev1.ConfigMap{Name: "extra-ca", Namespace: om.Namespace, Data: map[string]string{"ca-pem": extraCA}})
 	r := newManagedCertificateTestReconciler(ctx, c)
 	r.certManagerReadiness = certspkg.CertManagerReadiness{Ready: true}
 
@@ -4759,7 +4747,7 @@ func TestOpsManagerManagedCrossTrust(t *testing.T) {
 	opsManager.Spec.Backup.ManagedCertificate = nil
 	omCA, issue := managedOMTestCA(t)
 	appDBCA, _ := managedOMTestCA(t)
-	c := newManagedCertificateKubeClient(t, opsManager, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "appdb-ca", Namespace: opsManager.Namespace}, Data: map[string]string{"ca-pem": string(appDBCA)}})
+	c := newManagedCertificateKubeClient(t, opsManager, &corev1.ConfigMap{Name: "appdb-ca", Namespace: opsManager.Namespace, Data: map[string]string{"ca-pem": string(appDBCA)}})
 	r := newManagedCertificateTestReconciler(ctx, c)
 	r.certManagerReadiness = certspkg.CertManagerReadiness{Ready: true}
 	r.ensureOpsManagerCertificateAndCA(ctx, opsManager, zap.S())
@@ -4804,12 +4792,10 @@ func TestOpsManagerReplicateConfigMapPreservesSourceAndUpdatesMembers(t *testing
 			ctx := t.Context()
 			testOm := DefaultOpsManagerBuilder().SetOpsManagerTopology(mdbv1.ClusterTopologyMultiCluster).Build()
 			source := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: tt.name, Namespace: testOm.Namespace, UID: types.UID("source-uid"),
-					Labels:          map[string]string{util.MongoDBResourceOwnerLabel: "test-om-db"},
-					OwnerReferences: []metav1.OwnerReference{{APIVersion: "mongodb.com/v1", Kind: "MongoDB", Name: "test-om-db", UID: types.UID("database-uid")}},
-				},
-				Data: map[string]string{tt.key: "before-rotation"},
+				Name: tt.name, Namespace: testOm.Namespace, UID: types.UID("source-uid"),
+				Labels:          map[string]string{util.MongoDBResourceOwnerLabel: "test-om-db"},
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "mongodb.com/v1", Kind: "MongoDB", Name: "test-om-db", UID: types.UID("database-uid")}},
+				Data:            map[string]string{tt.key: "before-rotation"},
 			}
 			rotated := false
 			var rotatedResourceVersion string
@@ -4870,14 +4856,14 @@ func TestOpsManagerReplicateConfigMapLeavesExternalManagedBundleToTheDatabase(t 
 	ctx := t.Context()
 	testOm := DefaultOpsManagerBuilder().SetOpsManagerTopology(mdbv1.ClusterTopologyMultiCluster).Build()
 	source := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-om-db-managed-server-ca-bundle", Namespace: testOm.Namespace, UID: types.UID("source-uid")},
-		Data:       map[string]string{"ca-pem": "current"},
+		Name: "test-om-db-managed-server-ca-bundle", Namespace: testOm.Namespace, UID: types.UID("source-uid"),
+		Data: map[string]string{"ca-pem": "current"},
 	}
 	central := newManagedCertificateKubeClient(t, source)
 	databaseLabels := certspkg.ManagedCertificateOwnerLabels(&metav1.ObjectMeta{UID: types.UID("database-uid")})
 	shared := newManagedCertificateKubeClient(t, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: source.Name, Namespace: testOm.Namespace, UID: types.UID("member-copy-uid"), Labels: databaseLabels},
-		Data:       map[string]string{"ca-pem": "stale"},
+		Name: source.Name, Namespace: testOm.Namespace, UID: types.UID("member-copy-uid"), Labels: databaseLabels,
+		Data: map[string]string{"ca-pem": "stale"},
 	})
 	omOnly := newManagedCertificateKubeClient(t)
 	r := newManagedCertificateTestReconciler(ctx, central)
@@ -5038,10 +5024,8 @@ const (
 func managedOMTrustMigrationSecurity(additional []mdbv1.CARef) *omv1.MongoDBOpsManagerSecurity {
 	return &omv1.MongoDBOpsManagerSecurity{
 		ManagedCertificate: &omv1.ManagedCertificate{
-			CertificateConfig: mdbv1.CertificateConfig{
-				IssuerRef:            &mdbv1.IssuerRef{Name: "om-managed-issuer", Kind: "Issuer"},
-				AdditionalTrustedCAs: additional,
-			},
+			IssuerRef:            &mdbv1.IssuerRef{Name: "om-managed-issuer", Kind: "Issuer"},
+			AdditionalTrustedCAs: additional,
 		},
 	}
 }
@@ -5096,8 +5080,8 @@ func writeMigrationManagedLeaf(t *testing.T, ctx context.Context, c kubernetesCl
 func writeMigrationSecret(t *testing.T, ctx context.Context, c kubernetesClient.Client, name string, data map[string][]byte) {
 	t.Helper()
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: mock.TestNamespace},
-		Data:       data,
+		Name: name, Namespace: mock.TestNamespace,
+		Data: data,
 	}))
 }
 
@@ -5106,9 +5090,9 @@ func writeMigrationSecret(t *testing.T, ctx context.Context, c kubernetesClient.
 func writeMigrationTLSCertificate(t *testing.T, ctx context.Context, c kubernetesClient.Client, name string, cert []byte) {
 	t.Helper()
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: mock.TestNamespace},
-		Type:       corev1.SecretTypeTLS,
-		Data:       map[string][]byte{corev1.TLSCertKey: cert},
+		Name: name, Namespace: mock.TestNamespace,
+		Type: corev1.SecretTypeTLS,
+		Data: map[string][]byte{corev1.TLSCertKey: cert},
 	}))
 }
 
@@ -5126,8 +5110,8 @@ func writeMigrationLegacyPEM(t *testing.T, ctx context.Context, c kubernetesClie
 func writeMigrationCAConfigMap(t *testing.T, ctx context.Context, c kubernetesClient.Client, name, key string, caPEM []byte) {
 	t.Helper()
 	require.NoError(t, c.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: mock.TestNamespace},
-		Data:       map[string]string{key: string(caPEM)},
+		Name: name, Namespace: mock.TestNamespace,
+		Data: map[string]string{key: string(caPEM)},
 	}))
 }
 
@@ -5206,7 +5190,7 @@ func TestOpsManagerManagedCertificateMigrationTrustOM(t *testing.T) {
 		// hash that the workload selects references it.
 		writeMigrationCAConfigMap(t, ctx, c, migrationTrustLegacyOMCA, util.CaCertMMS, append(append([]byte{}, managedCA...), legacyCA...))
 		require.NoError(t, c.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: managedBundle, Namespace: mock.TestNamespace},
+			Name: managedBundle, Namespace: mock.TestNamespace,
 			Data: map[string]string{
 				util.LatestHashSecretKey: "active",
 				"active":                 string(managedCA),
@@ -5458,8 +5442,8 @@ func TestAppDBManagedCertificatePreflightUsesLatestHash(t *testing.T) {
 		writeMigrationTLSCertificate(t, ctx, c, currentSecurity.MemberCertificateSecretName(om.Spec.AppDB.Name()), trustedLeaf)
 		writeMigrationCAConfigMap(t, ctx, c, lastSecurity.TLSConfig.CA, tlspkg.CAConfigMapKey, append(append([]byte{}, managedCA...), newerUntrusted...))
 		require.NoError(t, c.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: om.Spec.AppDB.GetCAConfigMapName(), Namespace: om.Namespace},
-			Data:       map[string]string{util.LatestHashSecretKey: "active", "active": string(managedCA)},
+			Name: om.Spec.AppDB.GetCAConfigMapName(), Namespace: om.Namespace,
+			Data: map[string]string{util.LatestHashSecretKey: "active", "active": string(managedCA)},
 		}))
 		return c, om, lastSpec
 	}
@@ -5527,9 +5511,9 @@ func TestAppDBCAChangeNeedsOpsManagerRestart(t *testing.T) {
 			conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
 		}
 		require.NoError(t, c.Create(ctx, &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: om.Name + "-0", Namespace: om.Namespace, Labels: map[string]string{"app": om.SvcName()}},
+			Name: om.Name + "-0", Namespace: om.Namespace, Labels: map[string]string{"app": om.SvcName()},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "mongodb-ops-manager", Image: "om"}}, Volumes: []corev1.Volume{{
-				Name: "appdb-ca", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: caConfigMap}}},
+				Name: "appdb-ca", ConfigMap: &corev1.ConfigMapVolumeSource{Name: caConfigMap},
 			}}},
 			Status: corev1.PodStatus{Phase: phase, Conditions: conditions},
 		}))
@@ -5590,7 +5574,7 @@ func TestAppDBCAChangeNeedsOpsManagerRestart(t *testing.T) {
 		ctx, om, c, _, _ := newAppDBTrustMigrationFixture(t, lastSecurity)
 		legacyCA, _ := managedTestCAWithDNSNames(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 		writeMigrationCAConfigMap(t, ctx, c, migrationTrustLegacyAppDBCA, "ca-pem", legacyCA)
-		require.NoError(t, c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: issuedName(om), Namespace: om.Namespace}}))
+		require.NoError(t, c.Delete(ctx, &corev1.Secret{Name: issuedName(om), Namespace: om.Namespace}))
 
 		needs, status := appDBCAChangeNeedsOpsManagerRestart(ctx, c, om)
 		assert.False(t, needs)

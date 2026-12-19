@@ -152,8 +152,8 @@ func TestManagedAppDBCertificateIdentity(t *testing.T) {
 	markManagedCertificatesReady(t, ctx, c, nil)
 	serverCA := newTestCA(t, "app-db-server-ca")
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: v1.ObjectMeta{Name: "example-db-server-ca", Namespace: managedTestNamespace},
-		Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(serverCA.pem)},
+		Name: "example-db-server-ca", Namespace: managedTestNamespace,
+		Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(serverCA.pem)},
 	}))
 	issued := issuedCertificateSecret(t, managedTestNamespace, "example-db-managed-cert", []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 	require.NoError(t, c.Create(ctx, &issued))
@@ -195,8 +195,8 @@ func TestManagedAppDBCertificateRenewalsInStatus(t *testing.T) {
 	})
 	serverCA := newTestCA(t, "app-db-server-ca")
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: v1.ObjectMeta{Name: "example-db-server-ca", Namespace: managedTestNamespace},
-		Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(serverCA.pem)},
+		Name: "example-db-server-ca", Namespace: managedTestNamespace,
+		Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(serverCA.pem)},
 	}))
 	issued := issuedCertificateSecret(t, managedTestNamespace, "example-db-managed-cert", []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 	require.NoError(t, c.Create(ctx, &issued))

@@ -54,7 +54,7 @@ const (
 // newTestMongoDB creates a MongoDB resource with opsManager connection spec and a status with a project ID.
 func newTestMongoDB(name, namespace, projectCMName, groupID string) *mdbv1.MongoDB {
 	mdb := &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{
 				ResourceType: mdbv1.ReplicaSet,
@@ -80,7 +80,7 @@ func newTestMongoDB(name, namespace, projectCMName, groupID string) *mdbv1.Mongo
 // newTestMongoDBSearch creates a MongoDBSearch resource pointing to a MongoDB enterprise source.
 func newTestMongoDBSearch(name, namespace, mdbName string) *searchv1.MongoDBSearch {
 	return &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: mdbName},
@@ -96,7 +96,7 @@ func newTestMongoDBSearch(name, namespace, mdbName string) *searchv1.MongoDBSear
 // newTestProjectConfigMap creates a project configmap as expected by project.ReadProjectConfig.
 func newTestProjectConfigMap(name, namespace, baseURL string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Data: map[string]string{
 			util.OmBaseUrl:     baseURL,
 			util.OmProjectName: "test-project",
@@ -176,8 +176,8 @@ func newStubOMAgentRequesterWithVersion(groupID string, omVersion versionutil.Op
 // newTestAgentKeySecret creates a Secret holding an Ops Manager agent API key.
 func newTestAgentKeySecret(name, namespace string) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Data:       map[string][]byte{util.OmAgentApiKey: []byte("test-agent-api-key")},
+		Name: name, Namespace: namespace,
+		Data: map[string][]byte{util.OmAgentApiKey: []byte("test-agent-api-key")},
 	}
 }
 
@@ -189,11 +189,9 @@ func newTestTopologyStateConfigMap(t *testing.T, search *searchv1.MongoDBSearch,
 	stateJSON, err := json.Marshal(state)
 	require.NoError(t, err)
 	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-metrics-forwarder-state", search.Name),
-			Namespace: search.Namespace,
-		},
-		Data: map[string]string{stateKey: string(stateJSON)},
+		Name:      fmt.Sprintf("%s-metrics-forwarder-state", search.Name),
+		Namespace: search.Namespace,
+		Data:      map[string]string{stateKey: string(stateJSON)},
 	}
 }
 
@@ -234,11 +232,11 @@ func TestReconcileCore_LegacyTopologyStateEntryCleanedAfterMoveToNamedClusters(t
 		projectCM := newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL)
 		agentKeySecret := newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace)
 		stateCM := newTestTopologyStateConfigMap(t, search, legacyState)
-		legacyDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		legacyDeployment := &appsv1.Deployment{
 			Name:      search.MetricsForwarderDeploymentNameForCluster(0),
 			Namespace: search.Namespace,
 			Labels:    metricsForwarderLabelsForCluster(search, 0),
-		}}
+		}
 		r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, mdb, search, projectCM, agentKeySecret, stateCM, legacyDeployment)
 		// Hub mode with every named cluster registered; the member clients alias
 		// the central fake so all assertions read one client.
@@ -358,8 +356,8 @@ func TestReconcileCoreRegistersMetricsCredentialAndCAWatches(t *testing.T) {
 	projectCM := newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL)
 	projectCM.Data[util.SSLMMSCAConfigMap] = "ops-manager-ca"
 	caConfigMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "ops-manager-ca", Namespace: testNamespace},
-		Data:       map[string]string{"mms-ca.crt": "certificate"},
+		Name: "ops-manager-ca", Namespace: testNamespace,
+		Data: map[string]string{"mms-ca.crt": "certificate"},
 	}
 	agentKeySecret := newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace)
 	r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, mdb, search, projectCM, caConfigMap, agentKeySecret)
@@ -382,8 +380,8 @@ func TestMongoDBSearchMetricsDependencyWatchesRouteRotations(t *testing.T) {
 	searchKey := types.NamespacedName{Name: testSearchName, Namespace: testNamespace}
 	r, _ := newMetricsForwarderReconciler(testDefaultImage)
 	oldSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "agent-key", Namespace: searchKey.Namespace},
-		Data:       map[string][]byte{"value": []byte("old")},
+		Name: "agent-key", Namespace: searchKey.Namespace,
+		Data: map[string][]byte{"value": []byte("old")},
 	}
 	newSecret := oldSecret.DeepCopy()
 	newSecret.Data = map[string][]byte{"value": []byte("new")}
@@ -448,7 +446,7 @@ func TestWorkForRemovedClusters_IndexKeyed(t *testing.T) {
 func reconcileMetricsForwarder(t *testing.T, r *MongoDBSearchMetricsForwarderReconciler, namespace, name string) reconcile.Result {
 	t.Helper()
 	result, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Namespace: namespace, Name: name},
+		Namespace: namespace, Name: name,
 	})
 	require.NoError(t, err)
 	return result
@@ -468,12 +466,12 @@ func getMongoDBSearch(t *testing.T, c client.Client, namespace, name string) *se
 // cluster at the pinned index, with owner refs only where the CR is local.
 func TestMetricsForwarderResources_WorkListAndOwnerLocality(t *testing.T) {
 	sourceSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "agent-key", Namespace: testNamespace},
-		Data:       map[string][]byte{"key": []byte("value")},
+		Name: "agent-key", Namespace: testNamespace,
+		Data: map[string][]byte{"key": []byte("value")},
 	}
 	sourceCA := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "om-ca", Namespace: testNamespace},
-		Data:       map[string]string{"ca-pem": "certificate"},
+		Name: "om-ca", Namespace: testNamespace,
+		Data: map[string]string{"ca-pem": "certificate"},
 	}
 	tests := []struct {
 		name                string
@@ -531,7 +529,7 @@ func TestEnsureMetricsForwarderDeployment_ReportsReplicaFailure(t *testing.T) {
 	search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
 	const failureMsg = `pods "forwarder-" is forbidden: error looking up service account ns/mongodb-kubernetes-metrics-forwarder: serviceaccount "mongodb-kubernetes-metrics-forwarder" not found`
 	existing := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderDeploymentNameForCluster(0), Namespace: testNamespace},
+		Name: search.MetricsForwarderDeploymentNameForCluster(0), Namespace: testNamespace,
 		Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{
 			{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate", Message: failureMsg},
 		}},
@@ -573,7 +571,7 @@ func envMap(env []corev1.EnvVar) map[string]corev1.EnvVar {
 
 func TestBuildMetricsForwarderPodSpec_CustomResources(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Observability: searchv1.ObservabilityConfig{
 				MetricsForwarder: searchv1.MetricsForwarderConfig{
@@ -602,7 +600,7 @@ func TestBuildMetricsForwarderPodSpec_CustomResources(t *testing.T) {
 
 func TestBuildMetricsForwarderPodSpec_Volumes(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-search", Namespace: "ns"},
+		Name: "test-search", Namespace: "ns",
 	}
 	resources := metricsForwarderResourceRequirements(search)
 
@@ -636,7 +634,7 @@ func TestBuildMetricsForwarderPodSpec_Volumes(t *testing.T) {
 
 func TestBuildMetricsForwarderPodSpec_EnvVars(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-search", Namespace: "ns"},
+		Name: "test-search", Namespace: "ns",
 		Status: searchv1.MongoDBSearchStatus{
 			Version: "1.0.0",
 		},
@@ -655,7 +653,7 @@ func TestBuildMetricsForwarderPodSpec_EnvVars(t *testing.T) {
 
 func TestBuildMetricsForwarderPodSpec_SecurityContext(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 	}
 	resources := metricsForwarderResourceRequirements(search)
 
@@ -674,7 +672,7 @@ func TestBuildMetricsForwarderPodSpec_SecurityContext(t *testing.T) {
 
 func TestBuildMetricsForwarderPodSpec_ContainerArgs(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 	}
 	resources := metricsForwarderResourceRequirements(search)
 	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false)
@@ -690,7 +688,7 @@ func TestBuildMetricsForwarderPodSpec_ServiceAccount(t *testing.T) {
 
 func TestMetricsForwarderLabels(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-search", Namespace: "ns"},
+		Name: "my-search", Namespace: "ns",
 	}
 
 	labels := metricsForwarderLabels(search)
@@ -707,7 +705,7 @@ func TestMetricsForwarderLabels(t *testing.T) {
 
 func TestMetricsForwarderResourceRequirements_Defaults(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 	}
 	resources := metricsForwarderResourceRequirements(search)
 
@@ -719,7 +717,7 @@ func TestMetricsForwarderResourceRequirements_Defaults(t *testing.T) {
 
 func TestMetricsForwarderResourceRequirements_Override(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Observability: searchv1.ObservabilityConfig{
 				MetricsForwarder: searchv1.MetricsForwarderConfig{
@@ -740,7 +738,7 @@ func TestMetricsForwarderResourceRequirements_Override(t *testing.T) {
 
 func TestDeploymentConfigurationOverride_MetricsForwarder(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Observability: searchv1.ObservabilityConfig{
 				MetricsForwarder: searchv1.MetricsForwarderConfig{
@@ -776,10 +774,8 @@ func TestDeploymentConfigurationOverride_MetricsForwarder(t *testing.T) {
 
 	// Simulate what ensureMetricsForwarderDeployment does
 	dep := appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   search.MetricsForwarderDeploymentNameForCluster(0),
-			Labels: metricsForwarderLabels(search),
-		},
+		Name:   search.MetricsForwarderDeploymentNameForCluster(0),
+		Labels: metricsForwarderLabels(search),
 		Spec: appsv1.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{Spec: podSpec},
 		},
@@ -808,7 +804,7 @@ func TestDeploymentConfigurationOverride_MetricsForwarder(t *testing.T) {
 
 func TestDeploymentConfigurationOverride_MetricsForwarder_EnvVars(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Observability: searchv1.ObservabilityConfig{
 				MetricsForwarder: searchv1.MetricsForwarderConfig{
@@ -850,7 +846,7 @@ func TestDeploymentConfigurationOverride_MetricsForwarder_EnvVars(t *testing.T) 
 
 	// Simulate what ensureMetricsForwarderDeployment does.
 	dep := appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderDeploymentNameForCluster(0)},
+		Name: search.MetricsForwarderDeploymentNameForCluster(0),
 		Spec: appsv1.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{Spec: podSpec},
 		},
@@ -952,7 +948,7 @@ func TestReconcile_DeploymentReplicaFailureSurfacesInStatus(t *testing.T) {
 	search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
 	projectCM := newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL)
 	failing := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderDeploymentNameForCluster(0), Namespace: testNamespace},
+		Name: search.MetricsForwarderDeploymentNameForCluster(0), Namespace: testNamespace,
 		Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{
 			{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate", Message: failureMsg},
 		}},
@@ -988,19 +984,19 @@ func TestReconcile_DisabledMode_DeletesResources(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	stateCM.Data[stateKey] = string(stateJSON)
-	existingDep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+	existingDep := &appsv1.Deployment{
 		Name:      search.MetricsForwarderDeploymentNameForCluster(1),
 		Namespace: testNamespace,
 		UID:       "metrics-deployment-uid",
 		Labels:    metricsForwarderLabelsForCluster(search, 1),
-	}}
+	}
 	// A forwarder-named Deployment without the managed labels is foreign — the
 	// label-gated delete must leave it alone.
-	foreignDep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+	foreignDep := &appsv1.Deployment{
 		Name:      search.MetricsForwarderDeploymentNameForCluster(0),
 		Namespace: testNamespace,
 		Labels:    map[string]string{"app": "foreign"},
-	}}
+	}
 
 	r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, mdb, search, projectCM, newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace), stateCM, existingDep, foreignDep)
 	fakeClientWithWatch, ok := fakeClient.(client.WithWatch)
@@ -1050,16 +1046,16 @@ func TestReconcile_DisabledMode_DeletesResources(t *testing.T) {
 	// recreated Deployment survives until the state is readable again.
 	ctx := context.Background()
 	require.NoError(t, fakeClient.Delete(ctx, foreignDep))
-	specDep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+	specDep := &appsv1.Deployment{
 		Name:      search.MetricsForwarderDeploymentNameForCluster(0),
 		Namespace: testNamespace,
 		Labels:    metricsForwarderLabelsForCluster(search, 0),
-	}}
-	stateOnlyDep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+	}
+	stateOnlyDep := &appsv1.Deployment{
 		Name:      search.MetricsForwarderDeploymentNameForCluster(1),
 		Namespace: testNamespace,
 		Labels:    metricsForwarderLabelsForCluster(search, 1),
-	}}
+	}
 	require.NoError(t, fakeClient.Create(ctx, specDep))
 	require.NoError(t, fakeClient.Create(ctx, stateOnlyDep))
 	stateCMObj := &corev1.ConfigMap{}
@@ -1097,8 +1093,8 @@ func TestReconcile_DisabledMode_DeletesResources(t *testing.T) {
 // newTestMongoDBCommunity creates a minimal MongoDBCommunity source resource.
 func newTestMongoDBCommunity(name, namespace string) *mdbcv1.MongoDBCommunity {
 	return &mdbcv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Spec:       mdbcv1.MongoDBCommunitySpec{Version: "8.2.0", Members: 3},
+		Name: name, Namespace: namespace,
+		Spec: mdbcv1.MongoDBCommunitySpec{Version: "8.2.0", Members: 3},
 	}
 }
 
@@ -1214,11 +1210,11 @@ func TestReconcile_DeletionFinalizerLifecycle(t *testing.T) {
 			if tc.stateReplicas > 0 {
 				objects = append(objects, newTestTopologyStateConfigMap(t, search, clusterTopologyState{Replicas: tc.stateReplicas}))
 			}
-			existingDep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			existingDep := &appsv1.Deployment{
 				Name:      search.MetricsForwarderDeploymentNameForCluster(0),
 				Namespace: testNamespace,
 				Labels:    metricsForwarderLabelsForCluster(search, 0),
-			}}
+			}
 			if tc.existingDep {
 				objects = append(objects, existingDep)
 			}
@@ -1338,11 +1334,11 @@ func TestReconcile_MissingClusterClientSurfacesPending(t *testing.T) {
 	t.Run("removed-cluster cleanup still runs when every in-spec cluster is unregistered", func(t *testing.T) {
 		memberRemoved := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build())
 		r, fakeClient, search := newFixture(t, map[string]kubernetesClient.Client{"cluster-removed": memberRemoved})
-		removedDep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		removedDep := &appsv1.Deployment{
 			Name:      search.MetricsForwarderDeploymentNameForCluster(2),
 			Namespace: testNamespace,
 			Labels:    metricsForwarderLabelsForCluster(search, 2),
-		}}
+		}
 		require.NoError(t, memberRemoved.Create(context.Background(), removedDep))
 		stateCM := newTestTopologyStateConfigMap(t, search, clusterTopologyState{})
 		stateJSON, err := json.Marshal(searchTopologyState{Clusters: map[string]clusterTopologyState{
@@ -1419,11 +1415,11 @@ func TestReconcile_RemovedPerClusterOperatorCleansPersistedTopology(t *testing.T
 			stateJSON, err := json.Marshal(searchTopologyState{Clusters: stateClusters})
 			require.NoError(t, err)
 			stateCM.Data[stateKey] = string(stateJSON)
-			removedClusterDep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			removedClusterDep := &appsv1.Deployment{
 				Name:      search.MetricsForwarderDeploymentNameForCluster(1),
 				Namespace: testNamespace,
 				Labels:    metricsForwarderLabelsForCluster(search, 1),
-			}}
+			}
 			r, fakeClient := newMetricsForwarderReconciler(
 				testDefaultImage, mdb, search, projectCM, agentKeySecret, stateCM, removedClusterDep,
 			)
@@ -1628,7 +1624,7 @@ func TestReconcile_NoStatusVersion_Pending(t *testing.T) {
 
 func TestReconcile_ExplicitProjectConfig(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: testSearchName, Namespace: testNamespace},
+		Name: testSearchName, Namespace: testNamespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
@@ -1697,7 +1693,7 @@ func TestReconcile_ExplicitProjectConfig(t *testing.T) {
 func TestReconcile_ShardedSource_ConfigMapUsesClusterIndex(t *testing.T) {
 	const clusterIndex = 2
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: testSearchName, Namespace: testNamespace},
+		Name: testSearchName, Namespace: testNamespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
@@ -1743,7 +1739,7 @@ func TestReconcile_ShardedSource_ConfigMapUsesClusterIndex(t *testing.T) {
 
 func TestReconcile_ExternalSource_NoOpsManagerConfig_Invalid(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: testSearchName, Namespace: testNamespace},
+		Name: testSearchName, Namespace: testNamespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
@@ -1843,7 +1839,7 @@ func TestReconcile_WithCACert(t *testing.T) {
 
 	// Project ConfigMap with CA cert reference
 	projectCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: testProjectCMName, Namespace: testNamespace},
+		Name: testProjectCMName, Namespace: testNamespace,
 		Data: map[string]string{
 			util.OmBaseUrl:         testOMBaseURL,
 			util.OmProjectName:     "test-project",
@@ -1853,8 +1849,8 @@ func TestReconcile_WithCACert(t *testing.T) {
 		},
 	}
 	caCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-ca-configmap", Namespace: testNamespace},
-		Data:       map[string]string{util.CaCertMMS: "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----"},
+		Name: "my-ca-configmap", Namespace: testNamespace,
+		Data: map[string]string{util.CaCertMMS: "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----"},
 	}
 
 	r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, mdb, search, projectCM, caCM, newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace))
@@ -2167,7 +2163,7 @@ func newTestMongoDBSearchWithExplicitOpsManager(name, namespace, mdbName, projec
 // Mode is set to Auto so the Reconcile switch does not fall through to the default/invalid branch.
 func newTestMongoDBSearchExternal(name, namespace, projectCMName, agentCredsName string) *searchv1.MongoDBSearch {
 	s := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
@@ -2504,10 +2500,10 @@ func newTestMongoDBSearchWithReplicas(name, namespace, mdbName string, replicas 
 func TestReconcileTopologyState_FirstReconcile_RecordsCurrentReplicas(t *testing.T) {
 	search := newTestMongoDBSearchWithReplicas(testSearchName, testNamespace, testMDBName, 2)
 	agentSecret := newTestAgentKeySecret("agent-key-secret", testNamespace)
-	emptyStateCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+	emptyStateCM := &corev1.ConfigMap{
 		Name:      fmt.Sprintf("%s-metrics-forwarder-state", search.Name),
 		Namespace: testNamespace,
-	}}
+	}
 	r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, search, agentSecret, emptyStateCM)
 
 	var deletedHostIDs []string

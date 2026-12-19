@@ -11,7 +11,6 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/apierror"
-	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
 )
 
 func testLogger() *zap.SugaredLogger {
@@ -113,12 +112,10 @@ func TestReadProject_Found(t *testing.T) {
 	}
 
 	projectConfig := mdbv1.ProjectConfig{
-		ProjectName: "my-project",
-		OrgID:       "org-123",
-		SSLProjectConfig: env.SSLProjectConfig{
-			SSLRequireValidMMSServerCertificates: true,
-			SSLMMSCAConfigMapContents:            "ca-pem",
-		},
+		ProjectName:                          "my-project",
+		OrgID:                                "org-123",
+		SSLRequireValidMMSServerCertificates: true,
+		SSLMMSCAConfigMapContents:            "ca-pem",
 	}
 	credentials := mdbv1.Credentials{PublicAPIKey: "public", PrivateAPIKey: "private"}
 

@@ -159,11 +159,9 @@ func NewReconcileCommonController(ctx context.Context, client client.Client, omM
 	customAgentURL := env.ReadOrDefault(util.EnvVarCustomAgentURL, "") // nolint:forbidigo
 
 	rc := &ReconcileCommonController{
-		client: newClient,
-		SecretClient: secrets.SecretClient{
-			VaultClient: vaultClient,
-			KubeClient:  newClient,
-		},
+		client:              newClient,
+		VaultClient:         vaultClient,
+		KubeClient:          newClient,
 		resourceWatcher:     watch.NewResourceWatcher(),
 		customAgentURL:      customAgentURL,
 		omMetrics:           omMetrics,
@@ -1142,8 +1140,8 @@ func (r *ReconcileCommonController) updateOmAuthentication(ctx context.Context, 
 
 	agentCertSecretName := ar.GetSecurity().AgentClientCertificateSecretName(ar.GetName())
 	agentCertSecretSelector := corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: agentCertSecretName},
-		Key:                  corev1.TLSCertKey,
+		Name: agentCertSecretName,
+		Key:  corev1.TLSCertKey,
 	}
 
 	wantToEnableAuthentication := ar.GetSecurity().Authentication.Enabled
@@ -1242,8 +1240,8 @@ func (r *ReconcileCommonController) readAgentSubjectsFromSecret(ctx context.Cont
 func (r *ReconcileCommonController) clearProjectAuthenticationSettings(ctx context.Context, conn om.Connection, mdb *mdbv1.MongoDB, processNames []string, log *zap.SugaredLogger) error {
 	agentCertSecretName := mdb.Spec.GetSecurity().AgentClientCertificateSecretName(mdb.Name)
 	agentCertSecretSelector := corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: agentCertSecretName},
-		Key:                  corev1.TLSCertKey,
+		Name: agentCertSecretName,
+		Key:  corev1.TLSCertKey,
 	}
 	userOpts, err := r.readAgentSubjectsFromSecret(ctx, mdb.Namespace, agentCertSecretSelector, log)
 	err = client.IgnoreNotFound(err)
@@ -2023,8 +2021,8 @@ func (r *ReconcileCommonController) ensureAgentSubjectDN(
 				)))
 		}
 		sel := corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: agentCertSecretName},
-			Key:                  corev1.TLSCertKey,
+			Name: agentCertSecretName,
+			Key:  corev1.TLSCertKey,
 		}
 		userOpts, err := r.readAgentSubjectsFromSecret(ctx, mdb.Namespace, sel, log)
 		if err != nil {

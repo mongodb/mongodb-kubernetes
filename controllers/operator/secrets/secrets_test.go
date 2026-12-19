@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/vault"
@@ -69,8 +68,8 @@ func newFakeVault(t *testing.T, data map[string]map[string]string) *fakeVault {
 
 func testSecret() corev1.Secret {
 	return corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-tls-cert", Namespace: "my-namespace"},
-		Data:       map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("private-key")},
+		Name: "my-tls-cert", Namespace: "my-namespace",
+		Data: map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("private-key")},
 	}
 }
 

@@ -9,7 +9,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
@@ -1763,8 +1762,8 @@ func TestNoShardNameOverridesAddedOrModified(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			oldSpec := MongoDbSpec{ShardedClusterSpec: ShardedClusterSpec{ShardNameOverrides: tt.oldOverrides}}
-			newSpec := MongoDbSpec{ShardedClusterSpec: ShardedClusterSpec{ShardNameOverrides: tt.newOverrides}}
+			oldSpec := MongoDbSpec{ShardNameOverrides: tt.oldOverrides}
+			newSpec := MongoDbSpec{ShardNameOverrides: tt.newOverrides}
 			result := noShardNameOverridesAddedOrModified(newSpec, oldSpec)
 			if tt.expectError {
 				assert.Equal(t, v1.ErrorLevel, result.Level)
@@ -1785,7 +1784,7 @@ func TestNoShardNameOverridesRemovedForActiveShards(t *testing.T) {
 
 	buildMDB := func(shardCount int, overrides []ShardNameOverride) *MongoDB {
 		return &MongoDB{
-			ObjectMeta: metav1.ObjectMeta{Name: resourceName},
+			Name: resourceName,
 			Spec: MongoDbSpec{
 				MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{ShardCount: shardCount},
 				ShardedClusterSpec:              ShardedClusterSpec{ShardNameOverrides: overrides},
@@ -2094,8 +2093,8 @@ func TestAtMostOneMigrationChangeAtATime_ShardedCluster_ConfigSrvAndMongosCounts
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			oldSpec := MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: tt.oldSize}
-			newSpec := MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}, ExternalMembers: tt.newExternal, MongodbShardedClusterSizeConfig: tt.newSize}
+			oldSpec := MongoDbSpec{ResourceType: ShardedCluster, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: tt.oldSize}
+			newSpec := MongoDbSpec{ResourceType: ShardedCluster, ExternalMembers: tt.newExternal, MongodbShardedClusterSizeConfig: tt.newSize}
 			result := atMostOneMigrationChangeAtATime(newSpec, oldSpec)
 			if tt.expectError {
 				assert.Equal(t, v1.ErrorLevel, result.Level)
@@ -2158,10 +2157,10 @@ func TestAtMostOneMigrationChangeAtATime_ShardMemberConfigCounted(t *testing.T) 
 	}
 	size := status.MongodbShardedClusterSizeConfig{ShardCount: 1, MongodsPerShardCount: 5, ConfigServerCount: 3}
 
-	oldSpec := MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: size, MemberConfig: baseConfig}
+	oldSpec := MongoDbSpec{ResourceType: ShardedCluster, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: size, MemberConfig: baseConfig}
 
 	// Flipping votes for shard member index 4 (beyond configServerCount) alone is one change.
-	newSpec := MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: size, MemberConfig: changedConfig}
+	newSpec := MongoDbSpec{ResourceType: ShardedCluster, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: size, MemberConfig: changedConfig}
 	assert.Equal(t, v1.ValidationSuccess(), atMostOneMigrationChangeAtATime(newSpec, oldSpec))
 
 	// Combining it with an external member removal is two changes and is rejected.
@@ -2234,12 +2233,10 @@ func shardedSpecWithExternalDomains(topLevel *string, mongos, configSrv, shard *
 	}
 
 	spec := MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster},
-		ShardedClusterSpec: ShardedClusterSpec{
-			MongosSpec:    componentWithDomain(mongos),
-			ConfigSrvSpec: componentWithDomain(configSrv),
-			ShardSpec:     componentWithDomain(shard),
-		},
+		ResourceType:  ShardedCluster,
+		MongosSpec:    componentWithDomain(mongos),
+		ConfigSrvSpec: componentWithDomain(configSrv),
+		ShardSpec:     componentWithDomain(shard),
 	}
 	if topLevel != nil {
 		spec.ExternalAccessConfiguration = &ExternalAccessConfiguration{ExternalDomain: topLevel}
@@ -2248,7 +2245,7 @@ func shardedSpecWithExternalDomains(topLevel *string, mongos, configSrv, shard *
 }
 
 func replicaSetSpecWithExternalDomain(domain *string) MongoDbSpec {
-	spec := MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ReplicaSet}}
+	spec := MongoDbSpec{ResourceType: ReplicaSet}
 	if domain != nil {
 		spec.ExternalAccessConfiguration = &ExternalAccessConfiguration{ExternalDomain: domain}
 	}
@@ -2271,12 +2268,10 @@ func multiClusterShardedSpec(clusterNames []string, domainForCluster map[string]
 	}
 
 	return MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster, Topology: ClusterTopologyMultiCluster},
-		ShardedClusterSpec: ShardedClusterSpec{
-			MongosSpec:    component(),
-			ConfigSrvSpec: component(),
-			ShardSpec:     component(),
-		},
+		ResourceType: ShardedCluster, Topology: ClusterTopologyMultiCluster,
+		MongosSpec:    component(),
+		ConfigSrvSpec: component(),
+		ShardSpec:     component(),
 	}
 }
 

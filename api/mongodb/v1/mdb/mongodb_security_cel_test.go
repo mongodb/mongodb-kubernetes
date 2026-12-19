@@ -9,7 +9,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdb "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/test/envtest/env"
@@ -21,7 +20,7 @@ func TestMongoDBSecurityCELValidation(t *testing.T) {
 
 	newMongoDB := func(security *mdb.Security) *mdb.MongoDB {
 		return &mdb.MongoDB{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: "test-security-cel-", Namespace: "default"},
+			GenerateName: "test-security-cel-", Namespace: "default",
 			Spec: mdb.MongoDbSpec{
 				DbCommonSpec: mdb.DbCommonSpec{
 					Version:      "7.0.0",
@@ -185,7 +184,7 @@ func TestManagedCertificateSubjectsAreImmutable(t *testing.T) {
 
 	// The deployment starts on the legacy path: TLS with the certificates the user provides.
 	resource := &mdb.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: "test-subjects-immutable-", Namespace: "default"},
+		GenerateName: "test-subjects-immutable-", Namespace: "default",
 		Spec: mdb.MongoDbSpec{
 			DbCommonSpec: mdb.DbCommonSpec{
 				Version:      "7.0.0",
@@ -241,8 +240,8 @@ func TestManagedCertificateSubjectsAreImmutable(t *testing.T) {
 		// The operator computed the subjects from its defaults when the block was added, so setting
 		// them now is a change to the certificates in use, not a migration.
 		withoutSubjects := &mdb.MongoDB{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: "test-subjects-added-later-", Namespace: "default"},
-			Spec:       *resource.Spec.DeepCopy(),
+			GenerateName: "test-subjects-added-later-", Namespace: "default",
+			Spec: *resource.Spec.DeepCopy(),
 		}
 		withoutSubjects.Spec.Security.ManagedCertificate = managedCertificate(nil)
 		require.NoError(t, k8sClient.Create(ctx, withoutSubjects))

@@ -7,7 +7,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/authentication"
@@ -175,10 +174,8 @@ func BuildJobFromStatefulSet(rs *mdbv1.MongoDB, sts *appsv1.StatefulSet, operato
 	backoffLimit := int32(0)
 	ttlSecondsAfterFinished := int32(DefaultTTLSecondsAfterFinished)
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      rs.Name + "-connectivity-check",
-			Namespace: rs.Namespace,
-		},
+		Name:      rs.Name + "-connectivity-check",
+		Namespace: rs.Namespace,
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            &backoffLimit,
 			TTLSecondsAfterFinished: &ttlSecondsAfterFinished,

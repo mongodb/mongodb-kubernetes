@@ -16,7 +16,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -522,7 +521,7 @@ func TestDatabaseAgentSettingsPreservesLiteralVariables(t *testing.T) {
 			{name: "unknown variable", value: "pa$word"},
 			{name: "literal environment", value: "$LOG_ROOT/agent.log", env: []corev1.EnvVar{{Name: "LOG_ROOT", Value: "/var/log/custom"}}},
 			{name: "braced literal environment", value: "${LOG_ROOT}/agent.log", env: []corev1.EnvVar{{Name: "LOG_ROOT", Value: "/var/log/custom"}}},
-			{name: "runtime environment", value: "$LOG_ROOT/agent.log", env: []corev1.EnvVar{{Name: "LOG_ROOT", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "runtime"}, Key: "root"}}}}},
+			{name: "runtime environment", value: "$LOG_ROOT/agent.log", env: []corev1.EnvVar{{Name: "LOG_ROOT", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Name: "runtime", Key: "root"}}}}},
 		} {
 			t.Run(string(architecture)+"/"+tc.name, func(t *testing.T) {
 				mdb := mdbv1.NewReplicaSetBuilder().SetAgentConfig(mdbv1.AgentConfig{
@@ -569,7 +568,7 @@ func TestDatabaseAgentRejectsRuntimeSettingsEnvironment(t *testing.T) {
 					variable := corev1.EnvVar{Name: variableName, Value: "$(RUNTIME_VALUE)"}
 					if !expression {
 						variable.Value = ""
-						variable.ValueFrom = &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "runtime"}, Key: "value"}}
+						variable.ValueFrom = &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{Name: "runtime", Key: "value"}}
 					}
 					container.WithEnvs(variable)(agent)
 					_, err := DatabaseAgentSettingsConfigMap(sts, *AgentContainer(sts), options(*mdb))
@@ -1368,10 +1367,10 @@ func TestDatabaseStatefulSetRollsOnManagedCABundleChange(t *testing.T) {
 	// A user pod template annotation must not be able to disable the rollout the bundle requires.
 	rsWithOverride := rs.DeepCopy()
 	rsWithOverride.Spec.PodSpec.PodTemplateWrapper.PodTemplate = &corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+		Annotations: map[string]string{
 			ManagedServerCABundleHashAnnotation: "user-value",
 			ManagedClientCABundleHashAnnotation: "user-value",
-		}},
+		},
 	}
 	opts := ReplicaSetOptions(GetPodEnvOptions())(*rsWithOverride)
 	opts.ManagedServerCABundleHash = "server-one"

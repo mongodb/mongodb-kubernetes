@@ -160,9 +160,7 @@ func TestDatabaseSecretNamesIncludeResolvedAgentProject(t *testing.T) {
 
 func TestEnsureSecurity_WithAllNilValues(t *testing.T) {
 	spec := &MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{
-			Security: nil,
-		},
+		Security: nil,
 	}
 
 	spec.Security = EnsureSecurity(spec.Security)
@@ -171,7 +169,7 @@ func TestEnsureSecurity_WithAllNilValues(t *testing.T) {
 }
 
 func TestEnsureSecurity_WithNilTlsConfig(t *testing.T) {
-	spec := &MongoDbSpec{DbCommonSpec: DbCommonSpec{Security: &Security{TLSConfig: nil, Authentication: &Authentication{}}}}
+	spec := &MongoDbSpec{Security: &Security{TLSConfig: nil, Authentication: &Authentication{}}}
 	spec.Security = EnsureSecurity(spec.Security)
 	assert.NotNil(t, spec.Security)
 	assert.NotNil(t, spec.Security.TLSConfig)
@@ -290,28 +288,22 @@ func TestGetAuthenticationIsEnabledMethods(t *testing.T) {
 
 func TestMinimumMajorVersion(t *testing.T) {
 	mdbSpec := MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{
-			Version:                     "3.6.0-ent",
-			FeatureCompatibilityVersion: nil,
-		},
+		Version:                     "3.6.0-ent",
+		FeatureCompatibilityVersion: nil,
 	}
 
 	assert.Equal(t, mdbSpec.MinimumMajorVersion(), uint64(3))
 
 	mdbSpec = MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{
-			Version:                     "4.0.0-ent",
-			FeatureCompatibilityVersion: new("3.6"),
-		},
+		Version:                     "4.0.0-ent",
+		FeatureCompatibilityVersion: new("3.6"),
 	}
 
 	assert.Equal(t, mdbSpec.MinimumMajorVersion(), uint64(3))
 
 	mdbSpec = MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{
-			Version:                     "4.0.0",
-			FeatureCompatibilityVersion: new("3.6"),
-		},
+		Version:                     "4.0.0",
+		FeatureCompatibilityVersion: new("3.6"),
 	}
 
 	assert.Equal(t, mdbSpec.MinimumMajorVersion(), uint64(3))
@@ -1167,10 +1159,8 @@ func TestEffectiveExternalAccessConfiguration(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := &MongoDbSpec{
-				DbCommonSpec: DbCommonSpec{
-					Topology:                    tt.topology,
-					ExternalAccessConfiguration: tt.topLevel,
-				},
+				Topology:                    tt.topology,
+				ExternalAccessConfiguration: tt.topLevel,
 			}
 
 			actual := spec.EffectiveExternalAccessConfiguration(tt.component, tt.tier, tt.memberClusterName)

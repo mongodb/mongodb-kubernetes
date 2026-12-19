@@ -160,7 +160,7 @@ func TestPredicatesForMongoDB(t *testing.T) {
 }
 
 func labeledSearchObj(labels map[string]string) *corev1.ConfigMap {
-	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "ns", Labels: labels}}
+	return &corev1.ConfigMap{Name: "x", Namespace: "ns", Labels: labels}
 }
 
 func searchOwnerLabels(name, ns string) map[string]string {
@@ -211,8 +211,8 @@ func TestPredicatesForMultiClusterSearchResource(t *testing.T) {
 func TestPredicatesForStatefulSet(t *testing.T) {
 	buildSts := func(annotations map[string]string, readyReplicas int32) *appsv1.StatefulSet {
 		return &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: "my-om-db", Annotations: annotations},
-			Status:     appsv1.StatefulSetStatus{ReadyReplicas: readyReplicas},
+			Name: "my-om-db", Annotations: annotations,
+			Status: appsv1.StatefulSetStatus{ReadyReplicas: readyReplicas},
 		}
 	}
 
@@ -267,14 +267,14 @@ func TestPredicatesForMultiStatefulSet(t *testing.T) {
 		maps.Copy(stsAnnotations, annotations)
 
 		return &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: "temple-0", Labels: labels, Annotations: stsAnnotations},
-			Status:     appsv1.StatefulSetStatus{ReadyReplicas: readyReplicas},
+			Name: "temple-0", Labels: labels, Annotations: stsAnnotations,
+			Status: appsv1.StatefulSetStatus{ReadyReplicas: readyReplicas},
 		}
 	}
 	buildStsWithoutOwnerAnnotation := func(readyReplicas int32) *appsv1.StatefulSet {
 		return &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: "temple-0"},
-			Status:     appsv1.StatefulSetStatus{ReadyReplicas: readyReplicas},
+			Name:   "temple-0",
+			Status: appsv1.StatefulSetStatus{ReadyReplicas: readyReplicas},
 		}
 	}
 

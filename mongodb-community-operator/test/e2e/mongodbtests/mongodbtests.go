@@ -553,10 +553,8 @@ func DeletePod(ctx context.Context, mdb *mdbv1.MongoDBCommunity, podNum int) fun
 func DeleteStatefulSet(ctx context.Context, mdb *mdbv1.MongoDBCommunity) func(*testing.T) {
 	return func(t *testing.T) {
 		sts := appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      mdb.Name,
-				Namespace: mdb.Namespace,
-			},
+			Name:      mdb.Name,
+			Namespace: mdb.Namespace,
 		}
 		if err := e2eutil.TestClient.Delete(ctx, &sts); err != nil {
 			t.Fatal(err)
@@ -767,10 +765,8 @@ func StatefulSetMessageIsReceived(mdb *mdbv1.MongoDBCommunity, testCtx *e2eutil.
 
 func podFromMongoDBCommunity(mdb *mdbv1.MongoDBCommunity, podNum int) corev1.Pod {
 	return corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-%d", mdb.Name, podNum),
-			Namespace: mdb.Namespace,
-		},
+		Name:      fmt.Sprintf("%s-%d", mdb.Name, podNum),
+		Namespace: mdb.Namespace,
 	}
 }
 

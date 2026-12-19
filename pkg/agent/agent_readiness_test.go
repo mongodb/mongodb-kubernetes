@@ -82,10 +82,8 @@ func TestReachedGoalState(t *testing.T) {
 
 func createPodWithAgentAnnotation(versionStr string) corev1.Pod {
 	return corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations: map[string]string{
-				podAnnotationAgentVersion: versionStr,
-			},
+		Annotations: map[string]string{
+			podAnnotationAgentVersion: versionStr,
 		},
 	}
 }

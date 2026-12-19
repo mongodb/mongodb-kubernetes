@@ -8,7 +8,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 )
@@ -110,9 +109,7 @@ func TestAddVolumeAndMount(t *testing.T) {
 
 func TestAddVolumeClaimTemplates(t *testing.T) {
 	claim := corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "claim-0",
-		},
+		Name: "claim-0",
 	}
 	mount := corev1.VolumeMount{
 		Name: "mount-0",
@@ -184,9 +181,9 @@ func getDefaultContainer() corev1.Container {
 		Name:  "container-0",
 		Image: "image-0",
 		ReadinessProbe: &corev1.Probe{
-			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+			HTTPGet: &corev1.HTTPGetAction{
 				Path: "/foo",
-			}},
+			},
 			PeriodSeconds: 10,
 		},
 		VolumeMounts: []corev1.VolumeMount{
@@ -208,11 +205,9 @@ func getDefaultPodSpec() corev1.PodTemplateSpec {
 	initContainer := getDefaultContainer()
 	initContainer.Name = "init-container-default"
 	return corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "my-default-name",
-			Namespace: "my-default-namespace",
-			Labels:    map[string]string{"app": "operator"},
-		},
+		Name:      "my-default-name",
+		Namespace: "my-default-namespace",
+		Labels:    map[string]string{"app": "operator"},
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
 				"node-0": "node-0",
@@ -250,9 +245,7 @@ func getCustomPodSpec() corev1.PodTemplateSpec {
 	initContainer := getCustomContainer()
 	initContainer.Name = "init-container-custom"
 	return corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Labels: map[string]string{"custom": "some"},
-		},
+		Labels: map[string]string{"custom": "some"},
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
 				"node-1": "node-1",
@@ -402,9 +395,7 @@ func TestMergeSpec(t *testing.T) {
 		sts, err := defaultStatefulSetBuilder().Build()
 		assert.NoError(t, err)
 		customSts, err := defaultStatefulSetBuilder().AddVolumeClaimTemplates([]corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "my-volume-claim",
-			},
+			Name: "my-volume-claim",
 		}}).Build()
 		assert.NoError(t, err)
 
@@ -414,16 +405,12 @@ func TestMergeSpec(t *testing.T) {
 	})
 	t.Run("Volume Claim Templates are added to existing StatefulSet", func(t *testing.T) {
 		sts, err := defaultStatefulSetBuilder().AddVolumeClaimTemplates([]corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "my-volume-claim-0",
-			},
+			Name: "my-volume-claim-0",
 		}}).Build()
 
 		assert.NoError(t, err)
 		customSts, err := defaultStatefulSetBuilder().AddVolumeClaimTemplates([]corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "my-volume-claim-1",
-			},
+			Name: "my-volume-claim-1",
 		}}).Build()
 		assert.NoError(t, err)
 
@@ -435,18 +422,14 @@ func TestMergeSpec(t *testing.T) {
 
 	t.Run("Volume Claim Templates are changed by name", func(t *testing.T) {
 		sts, err := defaultStatefulSetBuilder().AddVolumeClaimTemplates([]corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "my-volume-claim-0",
-				Namespace: "first-ns",
-			},
+			Name:      "my-volume-claim-0",
+			Namespace: "first-ns",
 		}}).Build()
 
 		assert.NoError(t, err)
 		customSts, err := defaultStatefulSetBuilder().AddVolumeClaimTemplates([]corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "my-volume-claim-0",
-				Namespace: "new-ns",
-			},
+			Name:      "my-volume-claim-0",
+			Namespace: "new-ns",
 		}}).Build()
 		assert.NoError(t, err)
 

@@ -21,7 +21,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -721,12 +720,10 @@ func createPVCs(t *testing.T, sts appsv1.StatefulSet, c client.Writer) []corev1.
 	for i := 0; i < int(*sts.Spec.Replicas); i++ {
 		pvcName := fmt.Sprintf("%s-%s-%d", sts.Spec.VolumeClaimTemplates[0].Name, sts.Name, i)
 		p := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      pvcName,
-				Namespace: sts.Namespace,
-				Labels:    sts.Spec.Template.Labels,
-			},
-			Spec: sts.Spec.VolumeClaimTemplates[0].Spec,
+			Name:      pvcName,
+			Namespace: sts.Namespace,
+			Labels:    sts.Spec.Template.Labels,
+			Spec:      sts.Spec.VolumeClaimTemplates[0].Spec,
 		}
 		err := c.Create(context.TODO(), p)
 		require.NoError(t, err)
@@ -775,7 +772,7 @@ func TestDeleteShardedClusterDoesNotRecreateTheStateConfigMap(t *testing.T) {
 
 	stateConfigMapKey := kube.ObjectKey(sc.Namespace, sc.Name+"-state")
 	require.NoError(t, clusterClient.Get(ctx, stateConfigMapKey, &corev1.ConfigMap{}))
-	require.NoError(t, clusterClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: stateConfigMapKey.Name, Namespace: stateConfigMapKey.Namespace}}))
+	require.NoError(t, clusterClient.Delete(ctx, &corev1.ConfigMap{Name: stateConfigMapKey.Name, Namespace: stateConfigMapKey.Namespace}))
 
 	require.NoError(t, reconciler.OnDelete(ctx, sc, zap.S()))
 
@@ -884,9 +881,7 @@ func TestGetShardNameToShardIdxMap(t *testing.T) {
 				sc: sc,
 				deploymentState: &ShardedClusterDeploymentState{
 					Status: &mdbv1.MongoDbStatus{
-						MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{
-							ShardCount: tt.statusShardCount,
-						},
+						ShardCount: tt.statusShardCount,
 					},
 				},
 			}
@@ -2243,7 +2238,7 @@ func newShardedClusterReconcilerFromResource(ctx context.Context, imageUrls imag
 // search setParameters the operator writes when search is attached).
 func vmShardReplicaSet(t *testing.T, sc *mdbv1.MongoDB, additional *mdbv1.AdditionalMongodConfig) om.ReplicaSetWithProcesses {
 	t.Helper()
-	spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: sc.Spec.Version}}
+	spec := &mdbv1.MongoDbSpec{Version: sc.Spec.Version}
 	vmProcess := om.NewMongodProcess(
 		"vm-shard-0", "vm-shard-0.example.com", "fake-image", false,
 		additional, spec, "", nil, "", architectures.NonStatic,
@@ -2347,7 +2342,7 @@ func TestShardedMigration_ProceedsWhenVMProcessHasSearchConfig(t *testing.T) {
 // server and single shard consist of one external (VM) member each, plus one VM mongos.
 func vmDeploymentWithExternalConfigAndShard(t *testing.T, sc *mdbv1.MongoDB) om.Deployment {
 	t.Helper()
-	spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: sc.Spec.Version}}
+	spec := &mdbv1.MongoDbSpec{Version: sc.Spec.Version}
 	additional := &mdbv1.AdditionalMongodConfig{}
 
 	vmConfigProcess := om.NewMongodProcess("vm-config-0", "vm-config-0.example.com", "fake-image", false, additional, spec, "", nil, "", architectures.NonStatic)
@@ -2895,10 +2890,8 @@ func TestShardWithholdFollowsTheShardOverride(t *testing.T) {
 	sc.Spec.ShardSpec.AdditionalMongodConfig = withholding
 	// Shard 0 runs with its own configuration, which does not withhold the certificate.
 	sc.Spec.ShardOverrides = []mdbv1.ShardOverride{{
-		ShardNames: []string{sc.ShardName(0)},
-		ShardedClusterComponentOverrideSpec: mdbv1.ShardedClusterComponentOverrideSpec{
-			AdditionalMongodConfig: &mdbv1.AdditionalMongodConfig{},
-		},
+		ShardNames:             []string{sc.ShardName(0)},
+		AdditionalMongodConfig: &mdbv1.AdditionalMongodConfig{},
 	}}
 
 	helper := &ShardedClusterReconcileHelper{
@@ -3368,7 +3361,7 @@ func TestApplySearchParametersForShards_AuthGateAllRoutingModes(t *testing.T) {
 
 	newSearch := func(lb *searchv1.LoadBalancerConfig, oidc bool) *searchv1.MongoDBSearch {
 		search := &searchv1.MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{Name: "search", Namespace: mock.TestNamespace},
+			Name: "search", Namespace: mock.TestNamespace,
 			Spec: searchv1.MongoDBSearchSpec{
 				Clusters: []searchv1.ClusterSpec{{LoadBalancer: lb}},
 				Source: &searchv1.MongoDBSource{

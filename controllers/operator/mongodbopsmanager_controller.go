@@ -148,7 +148,7 @@ type OMDeploymentState struct {
 }
 
 func NewOMDeploymentState() *OMDeploymentState {
-	return &OMDeploymentState{CommonDeploymentState: CommonDeploymentState{ClusterMapping: map[string]int{}}}
+	return &OMDeploymentState{ClusterMapping: map[string]int{}}
 }
 
 // OpsManagerReconcilerHelper is a type containing the state and logic for a SINGLE reconcile execution.
@@ -916,7 +916,7 @@ func (r *OpsManagerReconciler) ensureManagedQueryablePEM(ctx context.Context, op
 		}
 		data += ca
 	}
-	derived := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: opsManager.QueryableBackupTLSSecretName(), Namespace: opsManager.Namespace}}
+	derived := &corev1.Secret{Name: opsManager.QueryableBackupTLSSecretName(), Namespace: opsManager.Namespace}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.client, derived, func() error {
 		derived.Type = corev1.SecretTypeOpaque
 		derived.Data = map[string][]byte{"queryable.pem": []byte(data)}

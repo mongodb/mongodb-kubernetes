@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	appsv1 "k8s.io/api/apps/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 )
@@ -16,11 +15,9 @@ func TestStatefulSetInspector(t *testing.T) {
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: new(int32(3)),
 		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       "sts",
-			Namespace:  "ns",
-			Generation: 1,
-		},
+		Name:       "sts",
+		Namespace:  "ns",
+		Generation: 1,
 		Status: appsv1.StatefulSetStatus{
 			Replicas:        3,
 			ReadyReplicas:   1,

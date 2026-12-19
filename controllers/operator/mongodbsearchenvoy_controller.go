@@ -374,10 +374,10 @@ func (r *MongoDBSearchEnvoyReconciler) deleteEnvoyResources(ctx context.Context,
 			log.Warnf("cluster %q: no Kubernetes client registered for Envoy cleanup; skipping", w.ClusterName)
 			continue
 		}
-		deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: search.LoadBalancerDeploymentNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}
+		deployment := &appsv1.Deployment{Name: search.LoadBalancerDeploymentNameForCluster(w.ClusterIndex), Namespace: search.Namespace}
 		_, err := searchcontroller.DeleteOwnedResource(ctx, w.Client, search, w.ClusterName, "Envoy Deployment", searchProxyComponent, deployment, log)
 		errs = errors.Join(errs, err)
-		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: search.LoadBalancerConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}
+		configMap := &corev1.ConfigMap{Name: search.LoadBalancerConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}
 		_, err = searchcontroller.DeleteOwnedResource(ctx, w.Client, search, w.ClusterName, "Envoy ConfigMap", searchProxyComponent, configMap, log)
 		errs = errors.Join(errs, err)
 	}
@@ -513,10 +513,8 @@ func buildReplicaSetRouteForCluster(search *searchv1.MongoDBSearch, clusterIndex
 // Kubernetes ConfigMap updates are atomic (symlink swap), so all files update together.
 func (r *MongoDBSearchEnvoyReconciler) ensureConfigMap(ctx context.Context, search *searchv1.MongoDBSearch, bootstrapJSON, cdsJSON, ldsJSON string, w clusterWorkItem, log *zap.SugaredLogger) error {
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      search.LoadBalancerConfigMapNameForCluster(w.ClusterIndex),
-			Namespace: search.Namespace,
-		},
+		Name:      search.LoadBalancerConfigMapNameForCluster(w.ClusterIndex),
+		Namespace: search.Namespace,
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, w.Client, cm, func() error {
@@ -591,10 +589,8 @@ func (r *MongoDBSearchEnvoyReconciler) ensureDeployment(ctx context.Context, sea
 	managedSecurityContext := env.ReadBoolOrDefault(podtemplatespec.ManagedSecurityContextEnv, false) // nolint:forbidigo
 
 	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      search.LoadBalancerDeploymentNameForCluster(w.ClusterIndex),
-			Namespace: search.Namespace,
-		},
+		Name:      search.LoadBalancerDeploymentNameForCluster(w.ClusterIndex),
+		Namespace: search.Namespace,
 	}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, w.Client, dep, func() error {
@@ -649,10 +645,8 @@ func buildEnvoyPodSpec(search *searchv1.MongoDBSearch, clusterIndex int, tlsCfg 
 	volumes := []corev1.Volume{
 		{
 			Name: "envoy-config",
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: search.LoadBalancerConfigMapNameForCluster(clusterIndex)},
-				},
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				Name: search.LoadBalancerConfigMapNameForCluster(clusterIndex),
 			},
 		},
 	}
@@ -674,16 +668,12 @@ func buildEnvoyPodSpec(search *searchv1.MongoDBSearch, clusterIndex int, tlsCfg 
 
 		volumes = append(volumes,
 			corev1.Volume{
-				Name: "envoy-server-cert",
-				VolumeSource: corev1.VolumeSource{
-					Secret: &corev1.SecretVolumeSource{SecretName: search.LoadBalancerServerCert(clusterIndex).Name},
-				},
+				Name:   "envoy-server-cert",
+				Secret: &corev1.SecretVolumeSource{SecretName: search.LoadBalancerServerCert(clusterIndex).Name},
 			},
 			corev1.Volume{
-				Name: "envoy-client-cert",
-				VolumeSource: corev1.VolumeSource{
-					Secret: &corev1.SecretVolumeSource{SecretName: search.LoadBalancerClientCert(clusterIndex).Name},
-				},
+				Name:   "envoy-client-cert",
+				Secret: &corev1.SecretVolumeSource{SecretName: search.LoadBalancerClientCert(clusterIndex).Name},
 			},
 			caVolume,
 		)
@@ -764,21 +754,17 @@ func buildEnvoyPodSpec(search *searchv1.MongoDBSearch, clusterIndex int, tlsCfg 
 				Resources:       resources,
 				SecurityContext: containerSecurityContext,
 				ReadinessProbe: &corev1.Probe{
-					ProbeHandler: corev1.ProbeHandler{
-						HTTPGet: &corev1.HTTPGetAction{
-							Path: "/ready",
-							Port: intstr.FromInt32(EnvoyAdminPort),
-						},
+					HTTPGet: &corev1.HTTPGetAction{
+						Path: "/ready",
+						Port: intstr.FromInt32(EnvoyAdminPort),
 					},
 					InitialDelaySeconds: 5,
 					PeriodSeconds:       5,
 				},
 				LivenessProbe: &corev1.Probe{
-					ProbeHandler: corev1.ProbeHandler{
-						HTTPGet: &corev1.HTTPGetAction{
-							Path: "/ready",
-							Port: intstr.FromInt32(EnvoyAdminPort),
-						},
+					HTTPGet: &corev1.HTTPGetAction{
+						Path: "/ready",
+						Port: intstr.FromInt32(EnvoyAdminPort),
 					},
 					InitialDelaySeconds: 10,
 					PeriodSeconds:       10,

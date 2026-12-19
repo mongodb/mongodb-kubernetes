@@ -6,8 +6,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
@@ -34,10 +32,8 @@ func newEnterpriseSearchSource(version string, topology string, resourceType mdb
 
 	src := EnterpriseResourceSearchSource{
 		MongoDB: &mdbv1.MongoDB{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-mongodb",
-				Namespace: "test-namespace",
-			},
+			Name:      "test-mongodb",
+			Namespace: "test-namespace",
 			Spec: mdbv1.MongoDbSpec{
 				DbCommonSpec: mdbv1.DbCommonSpec{
 					Version:      version,
@@ -310,10 +306,8 @@ func TestEnterpriseResourceSearchSource_Validate(t *testing.T) {
 
 func newShardedClusterMongoDB(name, namespace string, shardCount int, version string) *mdbv1.MongoDB {
 	return &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		Name:      name,
+		Namespace: namespace,
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{
 				Version:      version,
@@ -334,10 +328,8 @@ func newShardedUnmanagedLBSearch(name, namespace, mdbName string, endpointTempla
 		}
 	}
 	return &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		Name:      name,
+		Namespace: namespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{Replicas: new(int32(1)), LoadBalancer: lb}},
 			Source: &searchv1.MongoDBSource{
@@ -451,10 +443,8 @@ func TestEnterpriseResourceSearchSource_HostSeeds(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			src := EnterpriseResourceSearchSource{
 				MongoDB: &mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "test-mongodb",
-						Namespace: "test-namespace",
-					},
+					Name:      "test-mongodb",
+					Namespace: "test-namespace",
 					Spec: mdbv1.MongoDbSpec{
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ClusterDomain: c.clusterDomain,

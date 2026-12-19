@@ -11,7 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1"
 )
@@ -19,25 +18,19 @@ import (
 func TestWatcher(t *testing.T) {
 	ctx := context.Background()
 	obj := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "pod",
-			Namespace: "namespace",
-		},
+		Name:      "pod",
+		Namespace: "namespace",
 	}
 	objNsName := types.NamespacedName{Name: obj.Name, Namespace: obj.Namespace}
 
 	mdb1 := mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mdb1",
-			Namespace: "namespace",
-		},
+		Name:      "mdb1",
+		Namespace: "namespace",
 	}
 
 	mdb2 := mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mdb2",
-			Namespace: "namespace",
-		},
+		Name:      "mdb2",
+		Namespace: "namespace",
 	}
 
 	t.Run("Non-watched object", func(t *testing.T) {
@@ -124,16 +117,12 @@ func TestWatcherAdd(t *testing.T) {
 	watchedName := types.NamespacedName{Name: "object", Namespace: "namespace"}
 
 	mdb1 := mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mdb1",
-			Namespace: "namespace",
-		},
+		Name:      "mdb1",
+		Namespace: "namespace",
 	}
 	mdb2 := mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mdb2",
-			Namespace: "namespace",
-		},
+		Name:      "mdb2",
+		Namespace: "namespace",
 	}
 
 	// Ensure single object can be added to empty watchlist.
@@ -167,7 +156,7 @@ func TestWatcherConcurrentAccess(t *testing.T) {
 		iterations = 26
 	)
 	watched := types.NamespacedName{Name: "secret", Namespace: "ns"}
-	obj := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: watched.Name, Namespace: watched.Namespace}}
+	obj := &corev1.Secret{Name: watched.Name, Namespace: watched.Namespace}
 	expected := make([]types.NamespacedName, 0, workers*iterations)
 	for i := range workers {
 		for j := range iterations {

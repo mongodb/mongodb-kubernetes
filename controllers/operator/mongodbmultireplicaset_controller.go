@@ -28,7 +28,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	mdbmultiv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
@@ -671,7 +670,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) validateAppDBForwardMigration(ctx cont
 		return workflow.OK()
 	}
 
-	if wasTLSSecretMounted(ctx, secretGetter, sts, mdb.MongoDB{ObjectMeta: metav1.ObjectMeta{Namespace: mrs.Namespace}}, log) {
+	if wasTLSSecretMounted(ctx, secretGetter, sts, mdb.MongoDB{Namespace: mrs.Namespace}, log) {
 		if !mrs.Spec.Security.IsTLSEnabled() {
 			return workflow.Invalid(appDBForwardMigrationViolationFmt, "spec.security.tls.enabled must remain true")
 		}
@@ -1030,11 +1029,9 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 		// Secret watch does not trigger another reconciliation for data that is already present.
 		apiKeySecretName := mdb.AgentAPIKeySecretName(conn.GroupID())
 		secretObject := corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      apiKeySecretName,
-				Namespace: mrs.Namespace,
-				Labels:    mrs.GetOwnerLabels(),
-			},
+			Name:      apiKeySecretName,
+			Namespace: mrs.Namespace,
+			Labels:    mrs.GetOwnerLabels(),
 		}
 		if err := syncAgentAPIKeySecret(ctx, r.client, memberClient, secretObject); err != nil {
 			return workflow.Failed(err)
@@ -1110,7 +1107,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 		)
 
 		if deleteSts {
-			sts := appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: mrs.MultiStatefulsetName(clusterNum), Namespace: mrs.Namespace}}
+			sts := appsv1.StatefulSet{Name: mrs.MultiStatefulsetName(clusterNum), Namespace: mrs.Namespace}
 			if err := memberClient.Delete(ctx, &sts); err != nil && !apiErrors.IsNotFound(err) {
 				return workflow.Failed(xerrors.Errorf("failed to delete StatefulSet in cluster: %s, err: %w", item.ClusterName, err))
 			}

@@ -10,7 +10,6 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/configmap"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
-	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
 )
 
 func validateProjectConfig(ctx context.Context, cmGetter configmap.Getter, projectConfigMap client.ObjectKey) (map[string]string, error) {
@@ -93,23 +92,21 @@ func ReadProjectConfig(ctx context.Context, cmGetter configmap.Getter, projectCo
 		OrgID:       orgID,
 
 		// Options related with SSL on OM side.
-		SSLProjectConfig: env.SSLProjectConfig{
-			// Relevant to
-			// + operator (via golang http configuration)
-			// + curl (via command line argument [--insecure])
-			// + automation-agent (via env variable configuration [SSL_REQUIRE_VALID_MMS_CERTIFICATES])
-			// + EnvVarSSLRequireValidMMSCertificates and automation agent option
-			// + -sslRequireValidMMSServerCertificates
-			SSLRequireValidMMSServerCertificates: sslRequireValid,
+		// Relevant to
+		// + operator (via golang http configuration)
+		// + curl (via command line argument [--insecure])
+		// + automation-agent (via env variable configuration [SSL_REQUIRE_VALID_MMS_CERTIFICATES])
+		// + EnvVarSSLRequireValidMMSCertificates and automation agent option
+		// + -sslRequireValidMMSServerCertificates
+		SSLRequireValidMMSServerCertificates: sslRequireValid,
 
-			// SSLMMSCAConfigMap is name of the configmap with the CA. This CM
-			// will be mounted in the database Pods.
-			SSLMMSCAConfigMap: sslCaConfigMap,
+		// SSLMMSCAConfigMap is name of the configmap with the CA. This CM
+		// will be mounted in the database Pods.
+		SSLMMSCAConfigMap: sslCaConfigMap,
 
-			// This needs to be passed for the operator itself to be able to
-			// recognize the CA -- as it can't be mounted on an already running
-			// Pod.
-			SSLMMSCAConfigMapContents: caFile,
-		},
+		// This needs to be passed for the operator itself to be able to
+		// recognize the CA -- as it can't be mounted on an already running
+		// Pod.
+		SSLMMSCAConfigMapContents: caFile,
 	}, nil
 }

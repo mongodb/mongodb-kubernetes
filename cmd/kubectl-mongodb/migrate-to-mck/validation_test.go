@@ -806,11 +806,9 @@ func TestValidation_AgentConfigDrift_Warning(t *testing.T) {
 
 	projectProcessConfigs := &ProjectConfigs{
 		SystemLogRotate: &automationconfig.AcLogRotate{
-			LogRotate: automationconfig.LogRotate{
-				TimeThresholdHrs: 24,
-				NumUncompressed:  5,
-				NumTotal:         10,
-			},
+			TimeThresholdHrs:   24,
+			NumUncompressed:    5,
+			NumTotal:           10,
 			SizeThresholdMB:    1000,
 			PercentOfDiskspace: 0.02,
 		},

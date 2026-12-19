@@ -2,7 +2,6 @@ package mdb
 
 import (
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
@@ -290,12 +289,10 @@ func (b *MongoDBBuilder) Build() *MongoDB {
 
 func defaultMongoDB(resourceType ResourceType) *MongoDBBuilder {
 	spec := MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{
-			Version:      "4.0.0",
-			ResourceType: resourceType,
-		},
+		Version:      "4.0.0",
+		ResourceType: resourceType,
 	}
-	mdb := &MongoDB{Spec: spec, ObjectMeta: metav1.ObjectMeta{Name: "test-mdb", Namespace: "testNS"}}
+	mdb := &MongoDB{Spec: spec, Name: "test-mdb", Namespace: "testNS"}
 	mdb.InitDefaults()
 	return &MongoDBBuilder{mdb}
 }

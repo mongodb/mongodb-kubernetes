@@ -320,24 +320,20 @@ func fullTestConfigs() *ProjectConfigs {
 			},
 		},
 		SystemLogRotate: &automationconfig.AcLogRotate{
-			LogRotate: automationconfig.LogRotate{
-				TimeThresholdHrs:                24,
-				NumUncompressed:                 5,
-				NumTotal:                        10,
-				IncludeAuditLogsWithMongoDBLogs: true,
-			},
-			SizeThresholdMB:    1000,
-			PercentOfDiskspace: 0.4,
+			TimeThresholdHrs:                24,
+			NumUncompressed:                 5,
+			NumTotal:                        10,
+			IncludeAuditLogsWithMongoDBLogs: true,
+			SizeThresholdMB:                 1000,
+			PercentOfDiskspace:              0.4,
 		},
 		AuditLogRotate: &automationconfig.AcLogRotate{
-			LogRotate: automationconfig.LogRotate{
-				TimeThresholdHrs:                48,
-				NumUncompressed:                 2,
-				NumTotal:                        10,
-				IncludeAuditLogsWithMongoDBLogs: true,
-			},
-			SizeThresholdMB:    500,
-			PercentOfDiskspace: 0.4,
+			TimeThresholdHrs:                48,
+			NumUncompressed:                 2,
+			NumTotal:                        10,
+			IncludeAuditLogsWithMongoDBLogs: true,
+			SizeThresholdMB:                 500,
+			PercentOfDiskspace:              0.4,
 		},
 	}
 }

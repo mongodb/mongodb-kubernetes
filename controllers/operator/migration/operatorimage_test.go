@@ -27,7 +27,7 @@ const (
 
 func operatorPod(containerName, image string) *corev1.Pod {
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: testPodName, Namespace: namespace},
+		Name: testPodName, Namespace: namespace,
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{Name: containerName, Image: image}},
 		},
