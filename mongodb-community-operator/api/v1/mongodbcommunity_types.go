@@ -309,12 +309,20 @@ func (m MongoDBUser) GetScramCredentialsSecretName() string {
 }
 
 // GetConnectionStringSecretName gets the connection string secret name provided by the user or generated
-// from the SCRAM user configuration.
-func (m MongoDBUser) GetConnectionStringSecretName(resourceName string) string {
+// from the SCRAM user configuration. A generated name carries a hash of the owning resource and user,
+// so two resources cannot generate the same name.
+func (m MongoDBUser) GetConnectionStringSecretName(resourceNamespace, resourceName string) string {
 	if m.ConnectionStringSecretName != "" {
 		return m.ConnectionStringSecretName
 	}
 
+	base := m.GetLegacyConnectionStringSecretName(resourceName)
+	return util.GenerateNameWithHash(base, fmt.Sprintf("%s\x00%s\x00%s\x00%s", resourceNamespace, resourceName, m.DB, m.Name))
+}
+
+// GetLegacyConnectionStringSecretName returns the generated name used before the
+// owner hash was added. Cleanup and upgrades need it to find existing secrets.
+func (m MongoDBUser) GetLegacyConnectionStringSecretName(resourceName string) string {
 	return util.NormalizeName(fmt.Sprintf("%s-%s-%s", resourceName, m.DB, m.Name))
 }
 
@@ -551,13 +559,14 @@ func (m *MongoDBCommunity) GetAuthUsers() []authtypes.User {
 		}
 
 		users[i] = authtypes.User{
-			Username:                          u.Name,
-			Database:                          u.DB,
-			Roles:                             roles,
-			ConnectionStringSecretName:        u.GetConnectionStringSecretName(m.Name),
-			ConnectionStringSecretNamespace:   u.GetConnectionStringSecretNamespace(m.Namespace),
-			ConnectionStringSecretAnnotations: u.ConnectionStringSecretAnnotations,
-			ConnectionStringOptions:           u.AdditionalConnectionStringConfig.Object,
+			Username:                           u.Name,
+			Database:                           u.DB,
+			Roles:                              roles,
+			ConnectionStringSecretName:         u.GetConnectionStringSecretName(m.Namespace, m.Name),
+			ConnectionStringSecretNameExplicit: u.ConnectionStringSecretName != "",
+			ConnectionStringSecretNamespace:    u.GetConnectionStringSecretNamespace(m.Namespace),
+			ConnectionStringSecretAnnotations:  u.ConnectionStringSecretAnnotations,
+			ConnectionStringOptions:            u.AdditionalConnectionStringConfig.Object,
 		}
 
 		if u.DB != constants.ExternalDB {

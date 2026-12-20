@@ -409,6 +409,7 @@ func TestTLSOperatorSecret(t *testing.T) {
 			SetName(mdb.TLSOperatorSecretNamespacedName().Name).
 			SetNamespace(mdb.TLSOperatorSecretNamespacedName().Namespace).
 			SetField(tlsOperatorSecretFileName(""), "").
+			SetOwnerReferences(mdb.GetOwnerReferences()).
 			Build()
 		err = k8sclient.CreateSecret(ctx, s)
 		assert.NoError(t, err)
