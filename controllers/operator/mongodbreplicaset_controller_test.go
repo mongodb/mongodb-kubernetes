@@ -51,7 +51,6 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/pem"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/project"
-	"github.com/mongodb/mongodb-kubernetes/controllers/operator/secrets"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/workflow"
 	"github.com/mongodb/mongodb-kubernetes/pkg/images"
@@ -1173,17 +1172,13 @@ func TestReplicaSetAgentVersionMapping(t *testing.T) {
 func TestHandlePVCResize(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		statefulSet := &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "example-sts",
-				Namespace: "default",
-			},
+			Name:      "example-sts",
+			Namespace: "default",
 			Spec: appsv1.StatefulSetSpec{
 				Replicas: new(int32(3)),
 				VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "data-pvc",
-						},
+						Name: "data-pvc",
 						Spec: corev1.PersistentVolumeClaimSpec{
 							Resources: corev1.VolumeResourceRequirements{
 								Requests: corev1.ResourceList{
@@ -1197,11 +1192,9 @@ func TestHandlePVCResize(t *testing.T) {
 		}
 
 		p := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "data-pvc-example-sts-0",
-				Namespace: "default",
-			},
-			Spec: corev1.PersistentVolumeClaimSpec{Resources: corev1.VolumeResourceRequirements{Requests: map[corev1.ResourceName]resource.Quantity{corev1.ResourceStorage: resource.MustParse("1Gi")}}},
+			Name:      "data-pvc-example-sts-0",
+			Namespace: "default",
+			Spec:      corev1.PersistentVolumeClaimSpec{Resources: corev1.VolumeResourceRequirements{Requests: map[corev1.ResourceName]resource.Quantity{corev1.ResourceStorage: resource.MustParse("1Gi")}}},
 			Status: corev1.PersistentVolumeClaimStatus{
 				Capacity: corev1.ResourceList{
 					corev1.ResourceStorage: resource.MustParse("1Gi"),
@@ -1392,7 +1385,7 @@ func TestVaultAnnotationsIncludeResolvedAgentProject(t *testing.T) {
 			require.NoError(t, err)
 			helper := ReplicaSetReconcilerHelper{
 				resource:   rs,
-				reconciler: &ReconcileMongoDbReplicaSet{ReconcileCommonController: &ReconcileCommonController{SecretClient: secrets.SecretClient{VaultClient: vaultClient}}},
+				reconciler: &ReconcileMongoDbReplicaSet{ReconcileCommonController: &ReconcileCommonController{VaultClient: vaultClient}},
 			}
 			assert.Equal(t, map[string]string{"resolved-project-group-secret": "7"}, helper.getVaultAnnotations("resolved-project"))
 		})
@@ -1613,30 +1606,24 @@ func newDefaultPodSpec() mdbv1.MongoDbPodSpec {
 func DefaultReplicaSetBuilder() *ReplicaSetBuilder {
 	podSpec := newDefaultPodSpec()
 	spec := mdbv1.MongoDbSpec{
-		DbCommonSpec: mdbv1.DbCommonSpec{
-			Version:    "4.0.0",
-			Persistent: new(false),
-			ConnectionSpec: mdbv1.ConnectionSpec{
-				SharedConnectionSpec: mdbv1.SharedConnectionSpec{
-					OpsManagerConfig: &mdbv1.PrivateCloudConfig{
-						ConfigMapRef: mdbv1.ConfigMapRef{
-							Name: mock.TestProjectConfigMapName,
-						},
-					},
-				},
-				Credentials: mock.TestCredentialsSecretName,
+		Version:    "4.0.0",
+		Persistent: new(false),
+		OpsManagerConfig: &mdbv1.PrivateCloudConfig{
+			ConfigMapRef: mdbv1.ConfigMapRef{
+				Name: mock.TestProjectConfigMapName,
 			},
-			ResourceType: mdbv1.ReplicaSet,
-			Security: &mdbv1.Security{
-				TLSConfig:      &mdbv1.TLSConfig{},
-				Authentication: &mdbv1.Authentication{},
-				Roles:          []mdbv1.MongoDBRole{},
-			},
+		},
+		Credentials:  mock.TestCredentialsSecretName,
+		ResourceType: mdbv1.ReplicaSet,
+		Security: &mdbv1.Security{
+			TLSConfig:      &mdbv1.TLSConfig{},
+			Authentication: &mdbv1.Authentication{},
+			Roles:          []mdbv1.MongoDBRole{},
 		},
 		Members: 3,
 		PodSpec: &podSpec,
 	}
-	rs := &mdbv1.MongoDB{Spec: spec, ObjectMeta: metav1.ObjectMeta{Name: "temple", Namespace: mock.TestNamespace}}
+	rs := &mdbv1.MongoDB{Spec: spec, Name: "temple", Namespace: mock.TestNamespace}
 	return &ReplicaSetBuilder{rs}
 }
 
@@ -1804,10 +1791,8 @@ func (b *ReplicaSetBuilder) Build() *mdbv1.MongoDB {
 
 func baseTestStatefulSet(name string, replicas int32) *appsv1.StatefulSet {
 	return &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: mock.TestNamespace,
-		},
+		Name:      name,
+		Namespace: mock.TestNamespace,
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: new(replicas),
 			Template: corev1.PodTemplateSpec{
@@ -1823,10 +1808,8 @@ func baseTestStatefulSet(name string, replicas int32) *appsv1.StatefulSet {
 
 func baseTestMongoDB(name string, members int) mdbv1.MongoDB {
 	return mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: mock.TestNamespace,
-		},
+		Name:      name,
+		Namespace: mock.TestNamespace,
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{
 				Security: &mdbv1.Security{
@@ -1877,10 +1860,8 @@ func TestPublishAutomationConfigFirst(t *testing.T) {
 				sts := baseTestStatefulSet("test-rs", 3)
 				sts.Spec.Template.Spec.Volumes = []corev1.Volume{
 					{
-						Name: util.SecretVolumeName,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{SecretName: "test-rs-cert"},
-						},
+						Name:   util.SecretVolumeName,
+						Secret: &corev1.SecretVolumeSource{SecretName: "test-rs-cert"},
 					},
 				}
 				sts.Spec.Template.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{
@@ -1895,7 +1876,7 @@ func TestPublishAutomationConfigFirst(t *testing.T) {
 			}(),
 			extraObjects: []client.Object{
 				&corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: "test-rs-cert", Namespace: mock.TestNamespace},
+					Name: "test-rs-cert", Namespace: mock.TestNamespace,
 				},
 			},
 			expectedPublishACFirst: true,
@@ -1907,10 +1888,8 @@ func TestPublishAutomationConfigFirst(t *testing.T) {
 				sts.Spec.Template.Spec.Volumes = []corev1.Volume{
 					{
 						Name: util.ConfigMapVolumeCAMountPath,
-						VolumeSource: corev1.VolumeSource{
-							ConfigMap: &corev1.ConfigMapVolumeSource{
-								LocalObjectReference: corev1.LocalObjectReference{Name: "custom-ca-configmap"},
-							},
+						ConfigMap: &corev1.ConfigMapVolumeSource{
+							Name: "custom-ca-configmap",
 						},
 					},
 				}
@@ -1927,7 +1906,7 @@ func TestPublishAutomationConfigFirst(t *testing.T) {
 			}(),
 			extraObjects: []client.Object{
 				&corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Name: "custom-ca-configmap", Namespace: mock.TestNamespace},
+					Name: "custom-ca-configmap", Namespace: mock.TestNamespace,
 				},
 			},
 			expectedPublishACFirst: true,
@@ -1974,7 +1953,7 @@ func TestPublishAutomationConfigFirst(t *testing.T) {
 				return m
 			}(),
 			lastSpec: &mdbv1.MongoDbSpec{
-				DbCommonSpec: mdbv1.DbCommonSpec{Version: "7.0.0"},
+				Version: "7.0.0",
 			},
 			expectedPublishACFirst: true,
 		},
@@ -2010,9 +1989,7 @@ func TestPublishAutomationConfigFirst(t *testing.T) {
 					Replicas:             mdb.Spec.Members,
 					CurrentAgentAuthMode: tc.currentAgentAuthMode,
 					PodVars: &env.PodEnvVars{
-						SSLProjectConfig: env.SSLProjectConfig{
-							SSLMMSCAConfigMap: tc.sslMMSCAConfigMap,
-						},
+						SSLMMSCAConfigMap: tc.sslMMSCAConfigMap,
 					},
 				}
 			}(tc.mdb), architectures.NonStatic, zap.S())
@@ -2030,7 +2007,7 @@ func TestApplySearchOverrides_ResolvesPinnedClusterIndex(t *testing.T) {
 
 	newPinnedSearch := func() *searchv1.MongoDBSearch {
 		return &searchv1.MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{Name: "rs-search", Namespace: mock.TestNamespace},
+			Name: "rs-search", Namespace: mock.TestNamespace,
 			Spec: searchv1.MongoDBSearchSpec{
 				Clusters: []searchv1.ClusterSpec{{Name: "cluster-a", Index: new(int32(7))}},
 				Source:   &searchv1.MongoDBSource{MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "temple"}},
@@ -2097,7 +2074,7 @@ func TestApplySearchOverrides_GatesOnSourceAuthMode(t *testing.T) {
 			ctx := context.Background()
 
 			search := &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "rs-search", Namespace: mock.TestNamespace},
+				Name: "rs-search", Namespace: mock.TestNamespace,
 				Spec: searchv1.MongoDBSearchSpec{
 					Clusters: []searchv1.ClusterSpec{{}},
 					Source:   tc.source,
@@ -2139,7 +2116,7 @@ func TestReplicaSetReconcile_PublishesConnectionStringSecret(t *testing.T) {
 	reconciler, kubeClient, omConnectionFactory := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.NonStatic)
 	omConnectionFactory.SetPostCreateHook(func(conn om.Connection) {
 		mocked := conn.(*om.MockedOmConnection)
-		spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.0"}}
+		spec := &mdbv1.MongoDbSpec{Version: "6.0.0"}
 		vmProcess := om.NewMongodProcess(
 			"vm-0", "vm-0.example.com", "fake-image", false,
 			&mdbv1.AdditionalMongodConfig{}, spec, "", nil, "", architectures.NonStatic,
@@ -2174,7 +2151,7 @@ func TestReplicaSetReconcile_PublishesConnectionStringSecret(t *testing.T) {
 // process carrying the mongod setParameters the operator writes when search is attached.
 func vmProcessWithSearchSetParameters(t *testing.T, withSearch bool) om.Deployment {
 	t.Helper()
-	spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "8.2.0"}}
+	spec := &mdbv1.MongoDbSpec{Version: "8.2.0"}
 	additional := &mdbv1.AdditionalMongodConfig{}
 	if withSearch {
 		additional = mdbv1.NewAdditionalMongodConfig("setParameter", map[string]any{
@@ -2907,8 +2884,8 @@ func TestValidateAppDBForwardMigration(t *testing.T) {
 				SetAnnotations(annotations).
 				SetReplicas(tt.stsReplicas).
 				SetVolumes([]corev1.Volume{
-					{Name: util.SecretVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: certSecretName}}},
-					{Name: tls.ConfigMapVolumeCAName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: appDBCAConfigMap}}}},
+					{Name: util.SecretVolumeName, Secret: &corev1.SecretVolumeSource{SecretName: certSecretName}},
+					{Name: tls.ConfigMapVolumeCAName, ConfigMap: &corev1.ConfigMapVolumeSource{Name: appDBCAConfigMap}},
 				}).Build()
 
 			reconciler, kubeClient, _ := defaultReplicaSetReconciler(ctx, nil, "", "", mdb, architectures.NonStatic)
@@ -2961,8 +2938,8 @@ func testManagedAppDBForwardMigrationValidation(t *testing.T, multi bool) {
 			sts := DefaultStatefulSetBuilder().SetName("example-db").SetReplicas(3).
 				SetAnnotations(map[string]string{util.AppDBMigrationReadyAnnotation: "true"}).
 				SetVolumes([]corev1.Volume{
-					{Name: util.SecretVolumeName, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "example-db-managed-cert-pem"}}},
-					{Name: tls.ConfigMapVolumeCAName, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: tt.mountedCA}}}},
+					{Name: util.SecretVolumeName, Secret: &corev1.SecretVolumeSource{SecretName: "example-db-managed-cert-pem"}},
+					{Name: tls.ConfigMapVolumeCAName, ConfigMap: &corev1.ConfigMapVolumeSource{Name: tt.mountedCA}},
 				}).Build()
 			before := sts.DeepCopy()
 			reconciler, c, _ := defaultReplicaSetReconciler(ctx, nil, "", "", mdb, architectures.NonStatic)
@@ -3146,7 +3123,7 @@ func TestLookupCorrespondingSearchResource_AuthGate(t *testing.T) {
 	}
 	newSearch := func(x509 bool) *searchv1.MongoDBSearch {
 		s := &searchv1.MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{Name: "search", Namespace: mock.TestNamespace},
+			Name: "search", Namespace: mock.TestNamespace,
 			Spec: searchv1.MongoDBSearchSpec{
 				Source: &searchv1.MongoDBSource{
 					MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "my-om-db"},

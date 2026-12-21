@@ -81,7 +81,7 @@ func defaultReplicaSetReconcilerWithPreloadedMembersFromVMs(ctx context.Context,
 		// Pre-populate the OM RS with external members, mirroring real OM where VM agents are
 		// already RS members before any k8s members are added.
 		rsName := rs.Spec.ReplicaSetNameOverride
-		spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: rs.Spec.Version}}
+		spec := &mdbv1.MongoDbSpec{Version: rs.Spec.Version}
 		processes := make([]om.Process, len(rs.Spec.ExternalMembers))
 		for i, m := range rs.Spec.ExternalMembers {
 			// NewMongodProcess sets the default port (27017); strip it from the CR hostname so the

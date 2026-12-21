@@ -7,8 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
 	"github.com/mongodb/mongodb-kubernetes/test/envtest/env"
 )
@@ -19,8 +17,8 @@ func TestMongoDBUserClientCertificateCELValidation(t *testing.T) {
 
 	newUser := func(spec user.MongoDBUserSpec) *user.MongoDBUser {
 		return &user.MongoDBUser{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: "test-user-cel-", Namespace: "default"},
-			Spec:       spec,
+			GenerateName: "test-user-cel-", Namespace: "default",
+			Spec: spec,
 		}
 	}
 	ref := user.MongoDBResourceRef{Name: "my-rs"}

@@ -420,10 +420,10 @@ func TestResolveUserCA(t *testing.T) {
 	issuedName := fmt.Sprintf("%s-cert", resName)
 
 	newSecret := func(name string, data map[string][]byte) *corev1.Secret {
-		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: resNamespace}, Data: data}
+		return &corev1.Secret{Name: name, Namespace: resNamespace, Data: data}
 	}
 	newConfigMap := func(name string, data map[string]string) *corev1.ConfigMap {
-		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: resNamespace}, Data: data}
+		return &corev1.ConfigMap{Name: name, Namespace: resNamespace, Data: data}
 	}
 
 	tests := []struct {
@@ -518,7 +518,7 @@ func TestCertificateReady(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			cert := &certmanagerv1.Certificate{
-				ObjectMeta: metav1.ObjectMeta{Generation: tc.generation},
+				Generation: tc.generation,
 				Status:     tc.status,
 			}
 			assert.Equal(t, tc.expected, certificateReadyAtGeneration(cert, 0))
@@ -537,7 +537,7 @@ func TestInspectCertificateStatus(t *testing.T) {
 			status = cmmeta.ConditionTrue
 		}
 		return &certmanagerv1.Certificate{
-			ObjectMeta: metav1.ObjectMeta{Name: certName, Namespace: resNamespace, Generation: 1},
+			Name: certName, Namespace: resNamespace, Generation: 1,
 			Status: certmanagerv1.CertificateStatus{
 				Conditions: []certmanagerv1.CertificateCondition{
 					{Type: certmanagerv1.CertificateConditionReady, Status: status, ObservedGeneration: 1},
@@ -582,7 +582,7 @@ func TestCertificateRenewals(t *testing.T) {
 	}
 	leaf := func(name string, renewal, notAfter *metav1.Time) *certmanagerv1.Certificate {
 		return &certmanagerv1.Certificate{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Name: name,
 			Status: certmanagerv1.CertificateStatus{
 				RenewalTime: renewal,
 				NotAfter:    notAfter,
@@ -738,11 +738,9 @@ func TestComponentsDoNotShareCoveredMembers(t *testing.T) {
 	fakeClient := kubernetesClient.NewClient(fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(&certmanagerv1.Certificate{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        shardOpts.CertSecretName,
-				Namespace:   resNamespace,
-				Annotations: map[string]string{coveredMembersAnnotation: "9"},
-			},
+			Name:        shardOpts.CertSecretName,
+			Namespace:   resNamespace,
+			Annotations: map[string]string{coveredMembersAnnotation: "9"},
 		}).
 		Build())
 
@@ -1041,8 +1039,8 @@ func managedCATestFixture(t *testing.T, c kubernetesClient.Client) (*mdbv1.Mongo
 			managedCACertName(owner, categoryClient): clientCA,
 		} {
 			secret := corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: resNamespace},
-				Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(ca)},
+				Name: name, Namespace: resNamespace,
+				Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(ca)},
 			}
 			if err := c.CreateSecret(ctx, secret); err != nil {
 				require.NoError(t, c.UpdateSecret(ctx, secret))
@@ -1377,12 +1375,10 @@ func TestEnsureIssuedSecretsAreOwned(t *testing.T) {
 
 	// The Certificate that issues the secret, and the secret it names.
 	certificate := &certmanagerv1.Certificate{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mdb-managed-cert",
-			Namespace: resNamespace,
-			UID:       types.UID("11111111-1111-1111-1111-111111111111"),
-		},
-		Spec: certmanagerv1.CertificateSpec{SecretName: "mdb-managed-cert"},
+		Name:      "mdb-managed-cert",
+		Namespace: resNamespace,
+		UID:       types.UID("11111111-1111-1111-1111-111111111111"),
+		Spec:      certmanagerv1.CertificateSpec{SecretName: "mdb-managed-cert"},
 	}
 	ownerRef := certificateOwnerRef(certificate)
 	assert.Nil(t, ownerRef.Controller, "cert-manager may already be the secret's controller, and Kubernetes allows only one")

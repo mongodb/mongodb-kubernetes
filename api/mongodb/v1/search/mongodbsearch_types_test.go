@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
@@ -353,7 +352,7 @@ func TestValidateOperatorPerClusterIndices(t *testing.T) {
 
 func TestProxyServiceNamespacedNameForCluster(t *testing.T) {
 	s := &MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 	}
 
 	got := s.ProxyServiceNamespacedNameForCluster(0)
@@ -367,7 +366,7 @@ func TestProxyServiceNamespacedNameForCluster(t *testing.T) {
 
 func TestMongotConfigConfigMapNameForCluster(t *testing.T) {
 	s := &MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 	}
 
 	got0 := s.MongotConfigConfigMapNameForCluster(0)

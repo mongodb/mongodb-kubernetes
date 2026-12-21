@@ -45,14 +45,12 @@ func TestEnsureSecret(t *testing.T) {
 
 		desiredAutomationConfig, err = NewBuilder().SetMembers(3).AddProcessModification(func(i_ int, p *Process) {
 			lr := &CrdLogRotate{
-				SizeThresholdMB: "0.001",
-				LogRotate: LogRotate{
-					TimeThresholdHrs:                1,
-					NumUncompressed:                 1,
-					NumTotal:                        1,
-					IncludeAuditLogsWithMongoDBLogs: false,
-				},
-				PercentOfDiskspace: "1",
+				SizeThresholdMB:                 "0.001",
+				TimeThresholdHrs:                1,
+				NumUncompressed:                 1,
+				NumTotal:                        1,
+				IncludeAuditLogsWithMongoDBLogs: false,
+				PercentOfDiskspace:              "1",
 			}
 			p.SetLogRotate(lr)
 			p.SetAuditLogRotate(lr)

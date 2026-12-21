@@ -10,7 +10,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
@@ -58,8 +57,8 @@ func TestManagedQueryableBackupConstruction(t *testing.T) {
 				om.Spec.Backup.QueryableBackupSecretRef.Name = "byo-queryable"
 			}
 			c, _ := mock.NewDefaultFakeClient(
-				&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "test-om-managed-backup-pem", Namespace: mock.TestNamespace}, Data: map[string][]byte{"queryable.pem": []byte("managed PEM")}},
-				&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "byo-queryable", Namespace: mock.TestNamespace}, Data: map[string][]byte{"queryable.pem": []byte("BYO PEM")}},
+				&corev1.Secret{Name: "test-om-managed-backup-pem", Namespace: mock.TestNamespace, Data: map[string][]byte{"queryable.pem": []byte("managed PEM")}},
+				&corev1.Secret{Name: "byo-queryable", Namespace: mock.TestNamespace, Data: map[string][]byte{"queryable.pem": []byte("BYO PEM")}},
 			)
 			sc := secrets.SecretClient{KubeClient: c}
 			mc := multicluster.GetLegacyCentralMemberCluster(1, 0, c, sc)
@@ -138,7 +137,7 @@ func TestManagedQueryableBackupPEMChangeRollsPods(t *testing.T) {
 	om := omv1.NewOpsManagerBuilderDefault().SetName("test-om").SetNamespace(mock.TestNamespace).Build()
 	om.Spec.Backup.Enabled = true
 	om.Spec.Backup.ManagedCertificate = &omv1.ManagedCertificate{}
-	pemSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "test-om-managed-backup-pem", Namespace: mock.TestNamespace}, Data: map[string][]byte{"queryable.pem": []byte("leaf, key and CA")}}
+	pemSecret := &corev1.Secret{Name: "test-om-managed-backup-pem", Namespace: mock.TestNamespace, Data: map[string][]byte{"queryable.pem": []byte("leaf, key and CA")}}
 	c, _ := mock.NewDefaultFakeClient(pemSecret)
 	sc := secrets.SecretClient{KubeClient: c}
 	mc := multicluster.GetLegacyCentralMemberCluster(1, 0, c, sc)
@@ -174,8 +173,8 @@ func TestManagedQueryableBackupPEMChangeRollsPods(t *testing.T) {
 func TestBackupDaemonProbesRemainExec(t *testing.T) {
 	ctx := context.Background()
 	client, _ := mock.NewDefaultFakeClient(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "om-tls-cert", Namespace: mock.TestNamespace},
-		Type:       corev1.SecretTypeOpaque,
+		Name: "om-tls-cert", Namespace: mock.TestNamespace,
+		Type: corev1.SecretTypeOpaque,
 	})
 	secretsClient := secrets.SecretClient{
 		VaultClient: &vault.VaultClient{},

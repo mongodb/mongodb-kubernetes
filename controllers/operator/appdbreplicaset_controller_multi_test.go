@@ -57,8 +57,8 @@ func TestAppDBManagedCABundleCopyCarriesOwnerUID(t *testing.T) {
 	manager, central, r := newMultiClusterManagedAppDB(t)
 	bundleName := manager.Spec.AppDB.GetCAConfigMapName()
 	require.NoError(t, central.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: bundleName, Namespace: manager.Namespace, UID: "central-bundle"},
-		Data:       map[string]string{"ca-pem": "issued"},
+		Name: bundleName, Namespace: manager.Namespace, UID: "central-bundle",
+		Data: map[string]string{"ca-pem": "issued"},
 	}))
 
 	appDB, err := NewAppDBReplicaSetReconciler(ctx, images.ImageUrls{}, "", manager, r.ReconcileCommonController, om.NewOpsManagerConnection, r.memberClustersMap, architectures.NonStatic, "", "", corev1.PullIfNotPresent, zap.S())
@@ -182,14 +182,14 @@ func TestAppDBManagedMultiClusterOpsManagerTrust(t *testing.T) {
 	manager, central, r := newMultiClusterManagedAppDB(t)
 	manager.Spec.Security = &omv1.MongoDBOpsManagerSecurity{ManagedCertificate: &omv1.ManagedCertificate{}}
 	r.memberClustersMap["east"] = central
-	source := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+	source := &corev1.ConfigMap{
 		Name: manager.GetOpsManagerCA(), Namespace: manager.Namespace, UID: types.UID("managed-om-bundle"),
-		OwnerReferences: kube.BaseOwnerReference(manager),
-	}, Data: map[string]string{"mms-ca.crt": "OM CA"}}
+		OwnerReferences: kube.BaseOwnerReference(manager), Data: map[string]string{"mms-ca.crt": "OM CA"},
+	}
 	require.NoError(t, central.Create(ctx, source))
 	reconciler, err := newAppDbMultiReconciler(ctx, central, manager, r.memberClustersMap, zap.S(), nil)
 	require.NoError(t, err)
-	vars := &env.PodEnvVars{ProjectID: "appdb-project", SSLProjectConfig: env.SSLProjectConfig{SSLMMSCAConfigMap: source.Name, SSLRequireValidMMSServerCertificates: true}}
+	vars := &env.PodEnvVars{ProjectID: "appdb-project", SSLMMSCAConfigMap: source.Name, SSLRequireValidMMSServerCertificates: true}
 	status := reconciler.replicateSSLMMSCAConfigMap(ctx, manager, vars, zap.S())
 	require.True(t, status.IsOK(), status.Message())
 	retained, err := central.GetConfigMap(ctx, client.ObjectKeyFromObject(source))
@@ -760,13 +760,13 @@ func TestNewAppDBReconcilerHelper(t *testing.T) {
 
 		// legacy state: member-cluster-2 was deployed with one member, but there is no deployment state config map
 		err := kubeClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: appdb.ClusterMappingConfigMapName(), Namespace: appdb.Namespace},
-			Data:       map[string]string{memberClusterName1: "0", memberClusterName2: "1"},
+			Name: appdb.ClusterMappingConfigMapName(), Namespace: appdb.Namespace,
+			Data: map[string]string{memberClusterName1: "0", memberClusterName2: "1"},
 		})
 		require.NoError(t, err)
 		err = kubeClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: appdb.LastAppliedMemberSpecConfigMapName(), Namespace: appdb.Namespace},
-			Data:       map[string]string{memberClusterName2: "1"},
+			Name: appdb.LastAppliedMemberSpecConfigMapName(), Namespace: appdb.Namespace,
+			Data: map[string]string{memberClusterName2: "1"},
 		})
 		require.NoError(t, err)
 
@@ -1191,11 +1191,9 @@ func createAppDbCAConfigMap(ctx context.Context, t *testing.T, k8sClient client.
 
 func createAppDBTLSCert(ctx context.Context, t *testing.T, k8sClient client.Client, appDBSpec omv1.AppDBSpec) (string, string) {
 	tlsSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      appDBSpec.GetTlsCertificatesSecretName(),
-			Namespace: appDBSpec.Namespace,
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      appDBSpec.GetTlsCertificatesSecretName(),
+		Namespace: appDBSpec.Namespace,
+		Type:      corev1.SecretTypeTLS,
 	}
 
 	certs := map[string][]byte{}
@@ -2367,21 +2365,19 @@ func TestReconcileAppDBBlockNonEmptyClusterSpecItemRemovalIntegration(t *testing
 			memberClusterMap := getFakeMultiClusterMapWithClusters([]string{clusterA, clusterB}, omConnectionFactory)
 
 			state := AppDBDeploymentState{
-				CommonDeploymentState: CommonDeploymentState{ClusterMapping: map[string]int{
+				ClusterMapping: map[string]int{
 					clusterB: 0,
 					clusterA: 1,
-				}},
+				},
 				LastAppliedMemberSpec: tc.lastAppliedMembers,
 			}
 			stateBytes, err := json.Marshal(state)
 			require.NoError(t, err)
 
 			stateCM := corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      fmt.Sprintf("%s-state", opsManager.Spec.AppDB.Name()),
-					Namespace: opsManager.Spec.AppDB.Namespace,
-				},
-				Data: map[string]string{stateKey: string(stateBytes)},
+				Name:      fmt.Sprintf("%s-state", opsManager.Spec.AppDB.Name()),
+				Namespace: opsManager.Spec.AppDB.Namespace,
+				Data:      map[string]string{stateKey: string(stateBytes)},
 			}
 			require.NoError(t, kubeClient.Create(ctx, &stateCM))
 

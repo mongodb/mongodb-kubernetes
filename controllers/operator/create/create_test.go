@@ -60,7 +60,7 @@ func reconcileDatabase(ctx context.Context, client kubernetesClient.Client, secr
 }
 
 func credentialSecret(namespace, name, key, value string) *corev1.Secret {
-	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Data: map[string][]byte{key: []byte(value)}}
+	return &corev1.Secret{Name: name, Namespace: namespace, Data: map[string][]byte{key: []byte(value)}}
 }
 
 func TestDatabaseInKubernetesValidatesStaticGABeforeWrites(t *testing.T) {
@@ -180,11 +180,11 @@ func TestDatabaseAgentCredentialOverrideWithSecretProjection(t *testing.T) {
 			defaultMode, fileMode := int32(0o440), int32(0o400)
 			mdb.Spec.PodSpec.PodTemplateWrapper.PodTemplate = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
 				Name: construct.AgentAPIKeyVolumeName,
-				VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				Secret: &corev1.SecretVolumeSource{
 					SecretName:  "customer-credential",
 					DefaultMode: &defaultMode,
 					Items:       []corev1.KeyToPath{{Key: "custom-key", Path: util.OmAgentApiKey, Mode: &fileMode}},
-				}},
+				},
 			}}}}
 			options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), construct.WithDefaultArchitecture(architecture))
 			sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
@@ -300,8 +300,8 @@ func TestDatabaseAgentCredentialFallsBackToKubernetesSecretWithoutVaultClient(t 
 	})
 	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
 	keySecret := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: mdbv1.AgentAPIKeySecretName(options(*mdb).PodVars.ProjectID), Namespace: sts.Namespace},
-		Data:       map[string][]byte{util.OmAgentApiKey: []byte("member-cluster-key")},
+		Name: mdbv1.AgentAPIKeySecretName(options(*mdb).PodVars.ProjectID), Namespace: sts.Namespace,
+		Data: map[string][]byte{util.OmAgentApiKey: []byte("member-cluster-key")},
 	}
 	require.NotEmpty(t, keySecret.Name)
 	require.NoError(t, fakeClient.CreateSecret(ctx, keySecret))
@@ -325,7 +325,7 @@ func TestDatabaseAgentSettingsHashTracksConsumedCredentials(t *testing.T) {
 	var keySecret corev1.Secret
 	for _, volume := range sts.Spec.Template.Spec.Volumes {
 		if volume.Name == construct.AgentAPIKeyVolumeName {
-			keySecret = corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: volume.Secret.SecretName, Namespace: sts.Namespace}, Data: map[string][]byte{util.OmAgentApiKey: []byte("consumed-key-one")}}
+			keySecret = corev1.Secret{Name: volume.Secret.SecretName, Namespace: sts.Namespace, Data: map[string][]byte{util.OmAgentApiKey: []byte("consumed-key-one")}}
 		}
 	}
 	require.NotEmpty(t, keySecret.Name)
@@ -395,10 +395,10 @@ func TestAgentCredentialHashFromAgentSettingsSource(t *testing.T) {
 	mdb := mdbv1.NewReplicaSetBuilder().Build()
 	customerKeyVolume := corev1.Volume{
 		Name: construct.AgentAPIKeyVolumeName,
-		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		Secret: &corev1.SecretVolumeSource{
 			SecretName: "customer-credential",
 			Items:      []corev1.KeyToPath{{Key: "custom-key", Path: util.OmAgentApiKey}},
-		}},
+		},
 	}
 
 	tests := map[string]struct {
@@ -574,8 +574,8 @@ func TestReconcileDatabaseAgentSettingsMultiCluster(t *testing.T) {
 	sts := construct.DatabaseStatefulSet(*mdb, options, zap.S())
 	keySecretName := mdbv1.AgentAPIKeySecretName(options(*mdb).PodVars.ProjectID)
 	require.NoError(t, fakeClient.CreateSecret(ctx, corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: keySecretName, Namespace: sts.Namespace},
-		Data:       map[string][]byte{util.OmAgentApiKey: []byte("member-cluster-key")},
+		Name: keySecretName, Namespace: sts.Namespace,
+		Data: map[string][]byte{util.OmAgentApiKey: []byte("member-cluster-key")},
 	}))
 
 	require.NoError(t, PrepareDatabase(ctx, fakeClient, secrets.SecretClient{KubeClient: fakeClient}, sts, options(*mdb), mdb.GetAnnotations(), mdb.GetSecurity()))
@@ -811,15 +811,15 @@ func TestDatabaseAgentSettingsHashTracksCustomerKeyVolume(t *testing.T) {
 	mdb := mdbv1.NewReplicaSetBuilder().Build()
 	mdb.Spec.PodSpec.PodTemplateWrapper.PodTemplate = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
 		Name: construct.AgentAPIKeyVolumeName,
-		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		Secret: &corev1.SecretVolumeSource{
 			SecretName: "customer-credential",
 			Items:      []corev1.KeyToPath{{Key: "custom-key", Path: util.OmAgentApiKey}},
-		}},
+		},
 	}}}}
 	options := construct.ReplicaSetOptions(construct.GetPodEnvOptions(), func(opts *construct.DatabaseStatefulSetOptions) {
 		opts.PodVars.BaseURL = "https://ops-manager.example.com"
 	})
-	keySecret := corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "customer-credential", Namespace: mdb.Namespace}, Data: map[string][]byte{"custom-key": []byte("customer-key-one")}}
+	keySecret := corev1.Secret{Name: "customer-credential", Namespace: mdb.Namespace, Data: map[string][]byte{"custom-key": []byte("customer-key-one")}}
 	require.NoError(t, fakeClient.CreateSecret(ctx, keySecret))
 	secretClient := secrets.SecretClient{KubeClient: fakeClient}
 	apply := func() string {
@@ -1341,8 +1341,8 @@ func TestBackupServiceCreated_ExternalConnectivity(t *testing.T) {
 func TestDatabaseInKubernetes_ExternalServicesWithoutExternalDomain(t *testing.T) {
 	ctx := context.Background()
 	svc := corev1.Service{
-		TypeMeta:   metav1.TypeMeta{},
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-0-svc-external"},
+		TypeMeta: metav1.TypeMeta{},
+		Name:     "mdb-0-svc-external",
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
 				{
@@ -1367,8 +1367,8 @@ func TestDatabaseInKubernetes_ExternalServicesWithoutExternalDomain(t *testing.T
 func TestDatabaseInKubernetes_ExternalServicesWithExternalDomainHaveAdditionalBackupPort(t *testing.T) {
 	ctx := context.Background()
 	svc := corev1.Service{
-		TypeMeta:   metav1.TypeMeta{},
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-0-svc-external"},
+		TypeMeta: metav1.TypeMeta{},
+		Name:     "mdb-0-svc-external",
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
 				{
@@ -1398,9 +1398,9 @@ func TestDatabaseInKubernetes_ExternalServicesWithServiceSpecOverrides(t *testin
 	ctx := context.Background()
 	svc := corev1.Service{
 		TypeMeta: metav1.TypeMeta{},
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-0-svc-external", Annotations: map[string]string{
+		Name:     "mdb-0-svc-external", Annotations: map[string]string{
 			"key": "value",
-		}},
+		},
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
 				{
@@ -1446,9 +1446,9 @@ func TestDatabaseInKubernetes_ExternalServicesWithPlaceholders(t *testing.T) {
 	ctx := context.Background()
 	svc := corev1.Service{
 		TypeMeta: metav1.TypeMeta{},
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-0-svc-external", Annotations: map[string]string{
+		Name:     "mdb-0-svc-external", Annotations: map[string]string{
 			"key": "value",
-		}},
+		},
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
 				{
@@ -1517,9 +1517,9 @@ func TestDatabaseInKubernetes_ExternalServicesWithPlaceholders_WithExternalDomai
 	ctx := context.Background()
 	svc := corev1.Service{
 		TypeMeta: metav1.TypeMeta{},
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-0-svc-external", Annotations: map[string]string{
+		Name:     "mdb-0-svc-external", Annotations: map[string]string{
 			"key": "value",
-		}},
+		},
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
 				{
@@ -1921,17 +1921,13 @@ func TestResizePVCsStorage(t *testing.T) {
 // Helper function to create a StatefulSet
 func createStatefulSet(name, namespace, size1, size2, size3 string) *appsv1.StatefulSet {
 	return &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		Name:      name,
+		Namespace: namespace,
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: new(int32(3)),
 			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "data",
-					},
+					Name: "data",
 					Spec: corev1.PersistentVolumeClaimSpec{
 						Resources: corev1.VolumeResourceRequirements{
 							Requests: corev1.ResourceList{
@@ -1941,9 +1937,7 @@ func createStatefulSet(name, namespace, size1, size2, size3 string) *appsv1.Stat
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "journal",
-					},
+					Name: "journal",
 					Spec: corev1.PersistentVolumeClaimSpec{
 						Resources: corev1.VolumeResourceRequirements{
 							Requests: corev1.ResourceList{
@@ -1953,9 +1947,7 @@ func createStatefulSet(name, namespace, size1, size2, size3 string) *appsv1.Stat
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "logs",
-					},
+					Name: "logs",
 					Spec: corev1.PersistentVolumeClaimSpec{
 						Resources: corev1.VolumeResourceRequirements{
 							Requests: corev1.ResourceList{
@@ -1972,11 +1964,9 @@ func createStatefulSet(name, namespace, size1, size2, size3 string) *appsv1.Stat
 func createPVCFromTemplate(pvcTemplate corev1.PersistentVolumeClaim, stsName string, namespace string, ordinal int32) *corev1.PersistentVolumeClaim {
 	pvcName := fmt.Sprintf("%s-%s-%d", pvcTemplate.Name, stsName, ordinal)
 	return &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      pvcName,
-			Namespace: namespace,
-		},
-		Spec: pvcTemplate.Spec,
+		Name:      pvcName,
+		Namespace: namespace,
+		Spec:      pvcTemplate.Spec,
 	}
 }
 
@@ -2084,16 +2074,12 @@ func TestResourceStorageHasChanged(t *testing.T) {
 
 func TestHasFinishedResizing(t *testing.T) {
 	sts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test",
-			Namespace: "mongodb-test",
-		},
+		Name:      "test",
+		Namespace: "mongodb-test",
 		Spec: appsv1.StatefulSetSpec{
 			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "data",
-					},
+					Name: "data",
 					Spec: corev1.PersistentVolumeClaimSpec{
 						Resources: corev1.VolumeResourceRequirements{
 							Requests: corev1.ResourceList{
@@ -2103,9 +2089,7 @@ func TestHasFinishedResizing(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "logs",
-					},
+					Name: "logs",
 					Spec: corev1.PersistentVolumeClaimSpec{
 						Resources: corev1.VolumeResourceRequirements{
 							Requests: corev1.ResourceList{
@@ -2157,10 +2141,8 @@ func TestHasFinishedResizing(t *testing.T) {
 // Helper function to create a PVC with a specific capacity and status
 func createPVCWithCapacity(name string, namespace string, capacity string) *corev1.PersistentVolumeClaim {
 	return &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		Name:      name,
+		Namespace: namespace,
 		Spec: corev1.PersistentVolumeClaimSpec{
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{
@@ -2178,21 +2160,15 @@ func createPVCWithCapacity(name string, namespace string, capacity string) *core
 
 func TestGetMatchingPVCTemplateFromSTS(t *testing.T) {
 	statefulSet := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "example-sts",
-		},
+		Name: "example-sts",
 		Spec: appsv1.StatefulSetSpec{
 			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "data-pvc",
-					},
+					Name: "data-pvc",
 					Spec: corev1.PersistentVolumeClaimSpec{},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "logs-pvc",
-					},
+					Name: "logs-pvc",
 					Spec: corev1.PersistentVolumeClaimSpec{},
 				},
 			},
@@ -2209,9 +2185,7 @@ func TestGetMatchingPVCTemplateFromSTS(t *testing.T) {
 			name:    "Matching data-pvc with ordinal 0",
 			pvcName: "data-pvc-example-sts-0",
 			expectedTemplate: &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "data-pvc",
-				},
+				Name: "data-pvc",
 			},
 			expectedIndex: 0,
 		},
@@ -2219,9 +2193,7 @@ func TestGetMatchingPVCTemplateFromSTS(t *testing.T) {
 			name:    "Matching logs-pvc with ordinal 1",
 			pvcName: "logs-pvc-example-sts-1",
 			expectedTemplate: &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "logs-pvc",
-				},
+				Name: "logs-pvc",
 			},
 			expectedIndex: 1,
 		},
@@ -2235,9 +2207,7 @@ func TestGetMatchingPVCTemplateFromSTS(t *testing.T) {
 			name:    "Matching data-pvc with high ordinal",
 			pvcName: "data-pvc-example-sts-1000",
 			expectedTemplate: &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "data-pvc",
-				},
+				Name: "data-pvc",
 			},
 			expectedIndex: 0,
 		},
@@ -2270,9 +2240,7 @@ func TestGetMatchingPVCTemplateFromSTS(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &corev1.PersistentVolumeClaim{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: tt.pvcName,
-				},
+				Name: tt.pvcName,
 			}
 
 			template, index := getMatchingPVCTemplateFromSTS(statefulSet, p)
@@ -2300,10 +2268,8 @@ func TestAppDBInKubernetes_ServiceOwnerReference(t *testing.T) {
 
 	minimalSts := func(namespace, serviceName string) appsv1.StatefulSet {
 		return appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "appdb-0",
-				Namespace: namespace,
-			},
+			Name:      "appdb-0",
+			Namespace: namespace,
 			Spec: appsv1.StatefulSetSpec{
 				ServiceName: serviceName,
 				Selector:    &metav1.LabelSelector{MatchLabels: map[string]string{"app": "appdb"}},
@@ -2359,10 +2325,8 @@ func TestBackupDaemonInKubernetes_ServiceOwnerReference(t *testing.T) {
 
 	minimalSts := func(namespace, serviceName string) appsv1.StatefulSet {
 		return appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "backup-daemon-0",
-				Namespace: namespace,
-			},
+			Name:      "backup-daemon-0",
+			Namespace: namespace,
 			Spec: appsv1.StatefulSetSpec{
 				ServiceName: serviceName,
 				Selector:    &metav1.LabelSelector{MatchLabels: map[string]string{"app": "backup-daemon"}},
@@ -2486,11 +2450,9 @@ func TestCheckStatefulsetIsDeleted(t *testing.T) {
 	namespace := "default"
 	stsName := "test-sts"
 	desiredSts := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      stsName,
-			Namespace: namespace,
-		},
-		Spec: appsv1.StatefulSetSpec{Replicas: new(int32(3))},
+		Name:      stsName,
+		Namespace: namespace,
+		Spec:      appsv1.StatefulSetSpec{Replicas: new(int32(3))},
 	}
 
 	t.Run("StatefulSet is deleted", func(t *testing.T) {
@@ -2546,12 +2508,12 @@ func TestPreserveExistingVolumeClaimTemplateMetadata(t *testing.T) {
 
 	newSts := func(claimLabels map[string]string) appsv1.StatefulSet {
 		return appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: "om-db", Namespace: mock.TestNamespace},
+			Name: "om-db", Namespace: mock.TestNamespace,
 			Spec: appsv1.StatefulSetSpec{
 				Replicas: new(int32(1)),
 				VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
-					{ObjectMeta: metav1.ObjectMeta{Name: "data", Labels: claimLabels}},
-					{ObjectMeta: metav1.ObjectMeta{Name: "logs"}},
+					{Name: "data", Labels: claimLabels},
+					{Name: "logs"},
 				},
 			},
 		}

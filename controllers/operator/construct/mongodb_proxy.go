@@ -38,11 +38,9 @@ const (
 func imageVolume(name, reference string, pullPolicy corev1.PullPolicy) corev1.Volume {
 	return corev1.Volume{
 		Name: name,
-		VolumeSource: corev1.VolumeSource{
-			Image: &corev1.ImageVolumeSource{
-				Reference:  reference,
-				PullPolicy: pullPolicy,
-			},
+		Image: &corev1.ImageVolumeSource{
+			Reference:  reference,
+			PullPolicy: pullPolicy,
 		},
 	}
 }
@@ -50,10 +48,8 @@ func imageVolume(name, reference string, pullPolicy corev1.PullPolicy) corev1.Vo
 // mongodbProxySocketVolume holds only the socket file.
 func mongodbProxySocketVolume() corev1.Volume {
 	return corev1.Volume{
-		Name: mongodbProxySocketVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			EmptyDir: &corev1.EmptyDirVolumeSource{},
-		},
+		Name:     mongodbProxySocketVolumeName,
+		EmptyDir: &corev1.EmptyDirVolumeSource{},
 	}
 }
 

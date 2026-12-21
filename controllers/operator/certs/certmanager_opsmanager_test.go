@@ -50,12 +50,10 @@ func managedTestLogger() *zap.SugaredLogger {
 
 func managedTestOM() *omv1.MongoDBOpsManager {
 	return &omv1.MongoDBOpsManager{
-		TypeMeta: metav1.TypeMeta{APIVersion: "mongodb.com/v1", Kind: "MongoDBOpsManager"},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "example",
-			Namespace: managedTestNamespace,
-			UID:       managedTestUID,
-		},
+		APIVersion: "mongodb.com/v1", Kind: "MongoDBOpsManager",
+		Name:      "example",
+		Namespace: managedTestNamespace,
+		UID:       managedTestUID,
 		Spec: omv1.MongoDBOpsManagerSpec{
 			AppDB: &omv1.AppDBSpec{
 				OpsManagerName: "example",
@@ -173,12 +171,10 @@ func TestManagedServerCertificate(t *testing.T) {
 		ctx := context.Background()
 		c := newManagedCertTestClient(t)
 		cfg := &omv1.ManagedCertificate{
-			CertificateConfig: mdbv1.CertificateConfig{
-				IssuerRef:   &mdbv1.IssuerRef{Name: "custom-issuer", Kind: "ClusterIssuer"},
-				Duration:    &duration,
-				RenewBefore: &renewBefore,
-			},
-			Subject: &mdbv1.X509Subject{Organizations: []string{"Example Org"}, CommonName: "om.example.com"},
+			IssuerRef:   &mdbv1.IssuerRef{Name: "custom-issuer", Kind: "ClusterIssuer"},
+			Duration:    &duration,
+			RenewBefore: &renewBefore,
+			Subject:     &mdbv1.X509Subject{Organizations: []string{"Example Org"}, CommonName: "om.example.com"},
 		}
 
 		status, _, _ := EnsureServerCertificateAndCA(ctx, c, managedTestOM(), cfg, serverCertificateOptions(), managedTestLogger())
@@ -239,14 +235,14 @@ func TestManagedServerCertificate(t *testing.T) {
 		fallbackCA := newTestCA(t, "fallback-ca")
 		emittedCA := newTestCA(t, "emitted-ca")
 		fallback := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "fallback-ca", Namespace: managedTestNamespace},
-			Data:       map[string]string{"ca.crt": fallbackCA.pem},
+			Name: "fallback-ca", Namespace: managedTestNamespace,
+			Data: map[string]string{"ca.crt": fallbackCA.pem},
 		}
 		c := newManagedCertTestClient(t, fallback)
-		cfg := &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{
+		cfg := &omv1.ManagedCertificate{
 			IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
 			CA:        &mdbv1.CARef{Name: "fallback-ca", Kind: "ConfigMap", Key: "ca.crt"},
-		}}
+		}
 
 		_, _, _ = EnsureServerCertificateAndCA(ctx, c, managedTestOM(), cfg, serverCertificateOptions(), managedTestLogger())
 		markManagedCertificatesReady(t, ctx, c, nil)
@@ -272,19 +268,19 @@ func TestManagedServerCertificate(t *testing.T) {
 		fallbackCA := newTestCA(t, "fallback-ca")
 		extraCA := newTestCA(t, "extra-ca")
 		fallback := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "fallback-ca", Namespace: managedTestNamespace},
-			Data:       map[string]string{"ca.crt": fallbackCA.pem},
+			Name: "fallback-ca", Namespace: managedTestNamespace,
+			Data: map[string]string{"ca.crt": fallbackCA.pem},
 		}
 		extra := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "extra-ca", Namespace: managedTestNamespace},
-			Data:       map[string]string{"ca.crt": extraCA.pem},
+			Name: "extra-ca", Namespace: managedTestNamespace,
+			Data: map[string]string{"ca.crt": extraCA.pem},
 		}
 		c := newManagedCertTestClient(t, fallback, extra)
-		cfg := &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{
+		cfg := &omv1.ManagedCertificate{
 			IssuerRef:            &mdbv1.IssuerRef{Name: "custom-issuer"},
 			CA:                   &mdbv1.CARef{Name: "fallback-ca", Kind: "ConfigMap", Key: "ca.crt"},
 			AdditionalTrustedCAs: []mdbv1.CARef{{Name: "extra-ca", Kind: "ConfigMap", Key: "ca.crt"}},
-		}}
+		}
 
 		_, _, _ = EnsureServerCertificateAndCA(ctx, c, managedTestOM(), cfg, serverCertificateOptions(), managedTestLogger())
 		markManagedCertificatesReady(t, ctx, c, nil)
@@ -305,9 +301,9 @@ func TestManagedServerCertificate(t *testing.T) {
 	t.Run("missing required CA input fails with an actionable message", func(t *testing.T) {
 		ctx := context.Background()
 		c := newManagedCertTestClient(t)
-		cfg := &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{
+		cfg := &omv1.ManagedCertificate{
 			IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
-		}}
+		}
 
 		_, _, _ = EnsureServerCertificateAndCA(ctx, c, managedTestOM(), cfg, serverCertificateOptions(), managedTestLogger())
 		markManagedCertificatesReady(t, ctx, c, nil)
@@ -327,14 +323,14 @@ func TestManagedServerCertificate(t *testing.T) {
 func TestManagedServerCertificateReadiness(t *testing.T) {
 	fallback := func(t *testing.T) *corev1.ConfigMap {
 		return &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "fallback-ca", Namespace: managedTestNamespace},
-			Data:       map[string]string{"ca.crt": newTestCA(t, "fallback-ca").pem},
+			Name: "fallback-ca", Namespace: managedTestNamespace,
+			Data: map[string]string{"ca.crt": newTestCA(t, "fallback-ca").pem},
 		}
 	}
-	cfgWithFallback := &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{
+	cfgWithFallback := &omv1.ManagedCertificate{
 		IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
 		CA:        &mdbv1.CARef{Name: "fallback-ca", Kind: "ConfigMap", Key: "ca.crt"},
-	}}
+	}
 
 	t.Run("fresh ready condition completes", func(t *testing.T) {
 		ctx := context.Background()
@@ -368,9 +364,9 @@ func TestManagedServerCertificateReadiness(t *testing.T) {
 	t.Run("missing output Secret remains pending", func(t *testing.T) {
 		ctx := context.Background()
 		c := newManagedCertTestClient(t)
-		cfg := &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{
+		cfg := &omv1.ManagedCertificate{
 			IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
-		}}
+		}
 		_, _, _ = EnsureServerCertificateAndCA(ctx, c, managedTestOM(), cfg, serverCertificateOptions(), managedTestLogger())
 		markManagedCertificatesReady(t, ctx, c, nil)
 
@@ -387,8 +383,8 @@ func TestManagedServerCertificateReadiness(t *testing.T) {
 		// The self-signed CA Secret alone is enough to resolve the trust bundle, but not
 		// enough to prove that the leaf certificate material has been written.
 		require.NoError(t, c.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "example-managed-om-server-ca", Namespace: managedTestNamespace},
-			Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte("CA")},
+			Name: "example-managed-om-server-ca", Namespace: managedTestNamespace,
+			Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte("CA")},
 		}))
 
 		status, condition, _ := EnsureServerCertificateAndCA(ctx, c, managedTestOM(), &omv1.ManagedCertificate{}, serverCertificateOptions(), managedTestLogger())
@@ -413,8 +409,8 @@ func TestManagedServerCertificateReadiness(t *testing.T) {
 		_, _, _ = EnsureServerCertificateAndCA(ctx, c, managedTestOM(), &omv1.ManagedCertificate{}, serverCertificateOptions(), managedTestLogger())
 		markManagedCertificatesReady(t, ctx, c, nil)
 		require.NoError(t, c.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "example-managed-om-server-ca", Namespace: managedTestNamespace},
-			Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte("CA")},
+			Name: "example-managed-om-server-ca", Namespace: managedTestNamespace,
+			Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte("CA")},
 		}))
 
 		failLeafSecretRead = true
@@ -464,13 +460,13 @@ func TestManagedServerCertificateRenewalStatus(t *testing.T) {
 	ctx := context.Background()
 	ca := newTestCA(t, "fallback-ca")
 	fallback := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "fallback-ca", Namespace: managedTestNamespace},
-		Data:       map[string]string{"ca.crt": ca.pem},
+		Name: "fallback-ca", Namespace: managedTestNamespace,
+		Data: map[string]string{"ca.crt": ca.pem},
 	}
-	cfg := &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{
+	cfg := &omv1.ManagedCertificate{
 		IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
 		CA:        &mdbv1.CARef{Name: "fallback-ca", Kind: "ConfigMap", Key: "ca.crt"},
-	}}
+	}
 
 	c := newManagedCertTestClient(t, fallback)
 	_, _, _ = EnsureServerCertificateAndCA(ctx, c, managedTestOM(), cfg, serverCertificateOptions(), managedTestLogger())
@@ -522,13 +518,13 @@ func TestServerCertificateOwnerThreading(t *testing.T) {
 func TestManagedServerCertificateWriteGenerationReadiness(t *testing.T) {
 	ctx := context.Background()
 	fallback := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "fallback-ca", Namespace: managedTestNamespace},
-		Data:       map[string]string{"ca.crt": "FALLBACK-CA"},
+		Name: "fallback-ca", Namespace: managedTestNamespace,
+		Data: map[string]string{"ca.crt": "FALLBACK-CA"},
 	}
-	cfg := &omv1.ManagedCertificate{CertificateConfig: mdbv1.CertificateConfig{
+	cfg := &omv1.ManagedCertificate{
 		IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
 		CA:        &mdbv1.CARef{Name: "fallback-ca", Kind: "ConfigMap", Key: "ca.crt"},
-	}}
+	}
 
 	var cachedLeaf *certmanagerv1.Certificate
 	c := newManagedCertTestClientWithInterceptor(t, interceptor.Funcs{
@@ -566,8 +562,8 @@ func TestManagedServerCertificateWriteGenerationReadiness(t *testing.T) {
 	}}
 	require.NoError(t, c.Update(ctx, leaf))
 	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "example-managed-om-cert", Namespace: managedTestNamespace},
-		Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte("OLD-CA")},
+		Name: "example-managed-om-cert", Namespace: managedTestNamespace,
+		Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte("OLD-CA")},
 	}))
 
 	// The informer cache still holds the generation-1 object while the write below bumps the
@@ -641,8 +637,8 @@ func managedCertificateGraphFixture(t *testing.T, customer bool) (kubernetesClie
 	require.NoError(t, err)
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
 	if customer {
-		require.NoError(t, c.Create(ctx, &certmanagerv1.Issuer{ObjectMeta: metav1.ObjectMeta{Name: "customer-issuer", Namespace: om.Namespace}, Spec: certmanagerv1.IssuerSpec{IssuerConfig: certmanagerv1.IssuerConfig{CA: &certmanagerv1.CAIssuer{SecretName: "customer-key"}}}}))
-		require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "customer-key", Namespace: om.Namespace}, Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": caPEM, "tls.key": pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(caKey)})}}))
+		require.NoError(t, c.Create(ctx, &certmanagerv1.Issuer{Name: "customer-issuer", Namespace: om.Namespace, Spec: certmanagerv1.IssuerSpec{IssuerConfig: certmanagerv1.IssuerConfig{CA: &certmanagerv1.CAIssuer{SecretName: "customer-key"}}}}))
+		require.NoError(t, c.Create(ctx, &corev1.Secret{Name: "customer-key", Namespace: om.Namespace, Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": caPEM, "tls.key": pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(caKey)})}}))
 	}
 	for _, cert := range listManagedCertificates(t, ctx, c) {
 		key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -657,13 +653,13 @@ func managedCertificateGraphFixture(t *testing.T, customer bool) (kubernetesClie
 			certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 		}
 		keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-		require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cert.Spec.SecretName, Namespace: om.Namespace, OwnerReferences: []metav1.OwnerReference{{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: cert.Name, UID: cert.UID, Controller: new(true)}}}, Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": certPEM, "tls.key": keyPEM, "ca.crt": caPEM}}))
+		require.NoError(t, c.Create(ctx, &corev1.Secret{Name: cert.Spec.SecretName, Namespace: om.Namespace, OwnerReferences: []metav1.OwnerReference{{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: cert.Name, UID: cert.UID, Controller: new(true)}}, Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": certPEM, "tls.key": keyPEM, "ca.crt": caPEM}}))
 	}
 	status, _, _ := EnsureAppDBCertificatesAndCA(ctx, c, om, []Options{AppDBManagedCertConfig(om)}, managedTestLogger())
 	require.True(t, status.IsOK())
 	leaf, err := c.GetSecret(ctx, kube.ObjectKey(om.Namespace, "example-db-managed-cert"))
 	require.NoError(t, err)
-	require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "example-db-managed-cert-pem", Namespace: om.Namespace}, Data: map[string][]byte{"H0": append(append([]byte{}, leaf.Data["tls.crt"]...), leaf.Data["tls.key"]...), util.LatestHashSecretKey: []byte("H0")}}))
+	require.NoError(t, c.Create(ctx, &corev1.Secret{Name: "example-db-managed-cert-pem", Namespace: om.Namespace, Data: map[string][]byte{"H0": append(append([]byte{}, leaf.Data["tls.crt"]...), leaf.Data["tls.key"]...), util.LatestHashSecretKey: []byte("H0")}}))
 	// Forward migration: the AppDB becomes external, and from now on the referenced CR owns the graph.
 	om.Spec.ExternalAppDBRef = &omv1.ExternalAppDBRef{Name: target.Name, Kind: "MongoDB", Namespace: target.Namespace}
 	require.NoError(t, c.Update(ctx, om))

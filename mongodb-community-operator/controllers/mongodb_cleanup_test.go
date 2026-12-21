@@ -126,11 +126,9 @@ func TestReplicaSetReconcilerCleanupPemSecret(t *testing.T) {
 		},
 	}
 	mdb := mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "my-rs",
-			Namespace:   "my-ns",
-			Annotations: map[string]string{},
-		},
+		Name:        "my-rs",
+		Namespace:   "my-ns",
+		Annotations: map[string]string{},
 		Spec: mdbv1.MongoDBCommunitySpec{
 			Members: 3,
 			Version: "4.2.2",
@@ -282,12 +280,10 @@ func TestReplicaSetReconcilerCleanupConnectionStringSecrets_OnlyDeletesOwnedSecr
 		mdb := newMdb()
 		mgr := kubeClient.NewManager(ctx, &mdb)
 		victim := corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            victimSecretName,
-				Namespace:       mdb.Namespace,
-				OwnerReferences: ownerRefs,
-			},
-			Data: map[string][]byte{"original-data": []byte("do-not-delete")},
+			Name:            victimSecretName,
+			Namespace:       mdb.Namespace,
+			OwnerReferences: ownerRefs,
+			Data:            map[string][]byte{"original-data": []byte("do-not-delete")},
 		}
 		require.NoError(t, mgr.Client.Create(ctx, &victim))
 
@@ -339,13 +335,11 @@ func TestReplicaSetReconcilerCleanupConnectionStringSecrets_DoesNotDeleteReplace
 
 	mgr := kubeClient.NewManager(ctx, &mdb)
 	owned := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            victimSecretName,
-			Namespace:       mdb.Namespace,
-			UID:             "original-uid",
-			OwnerReferences: mdb.GetOwnerReferences(),
-		},
-		Data: map[string][]byte{"data": []byte("owned")},
+		Name:            victimSecretName,
+		Namespace:       mdb.Namespace,
+		UID:             "original-uid",
+		OwnerReferences: mdb.GetOwnerReferences(),
+		Data:            map[string][]byte{"data": []byte("owned")},
 	}
 	require.NoError(t, mgr.Client.Create(ctx, &owned))
 
@@ -355,8 +349,8 @@ func TestReplicaSetReconcilerCleanupConnectionStringSecrets_DoesNotDeleteReplace
 	replaceWithForeign := func(ctx context.Context) {
 		require.NoError(t, mgr.Client.Delete(ctx, &owned))
 		replacement := corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: victimSecretName, Namespace: mdb.Namespace, UID: "replacement-uid"},
-			Data:       map[string][]byte{"data": []byte("foreign")},
+			Name: victimSecretName, Namespace: mdb.Namespace, UID: "replacement-uid",
+			Data: map[string][]byte{"data": []byte("foreign")},
 		}
 		require.NoError(t, mgr.Client.Create(ctx, &replacement))
 	}

@@ -848,13 +848,11 @@ func ensureCertificate(ctx context.Context, c kubernetesClient.Client, res Certi
 			"cert-manager is required for operator-managed certificates but its CRDs are not installed in the cluster"))
 	case apiErrors.IsNotFound(err):
 		desired := &certmanagerv1.Certificate{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            cert.certName,
-				Namespace:       res.GetNamespace(),
-				OwnerReferences: certificateOwnerReferences(res),
-				Annotations:     cert.annotations,
-			},
-			Spec: cert.spec,
+			Name:            cert.certName,
+			Namespace:       res.GetNamespace(),
+			OwnerReferences: certificateOwnerReferences(res),
+			Annotations:     cert.annotations,
+			Spec:            cert.spec,
 		}
 		if createErr := c.Create(ctx, desired); createErr != nil {
 			return 0, workflow.Failed(createErr)
@@ -990,9 +988,7 @@ func coveredMembersPerCluster(ctx context.Context, c kubernetesClient.Client, re
 // All three objects are owned by the resource so they GC with it.
 func ensureSelfSignedCA(ctx context.Context, c kubernetesClient.Client, res CertificateOwner, cat certCategory) (int64, workflow.Status) {
 	if status := ensureIssuer(ctx, c, res, selfSignedIssuerName(res, cat), certmanagerv1.IssuerSpec{
-		IssuerConfig: certmanagerv1.IssuerConfig{
-			SelfSigned: &certmanagerv1.SelfSignedIssuer{},
-		},
+		SelfSigned: &certmanagerv1.SelfSignedIssuer{},
 	}); !status.IsOK() {
 		return 0, status
 	}
@@ -1020,10 +1016,8 @@ func ensureSelfSignedCA(ctx context.Context, c kubernetesClient.Client, res Cert
 	}
 
 	if status := ensureIssuer(ctx, c, res, managedCAIssuerName(res, cat), certmanagerv1.IssuerSpec{
-		IssuerConfig: certmanagerv1.IssuerConfig{
-			CA: &certmanagerv1.CAIssuer{
-				SecretName: managedCACertName(res, cat),
-			},
+		CA: &certmanagerv1.CAIssuer{
+			SecretName: managedCACertName(res, cat),
 		},
 	}); !status.IsOK() {
 		return 0, status
@@ -1047,12 +1041,10 @@ func ensureIssuer(ctx context.Context, c kubernetesClient.Client, res Certificat
 			"cert-manager is required for operator-managed certificates but its CRDs are not installed in the cluster"))
 	case apiErrors.IsNotFound(err):
 		desired := &certmanagerv1.Issuer{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            name,
-				Namespace:       res.GetNamespace(),
-				OwnerReferences: certificateOwnerReferences(res),
-			},
-			Spec: spec,
+			Name:            name,
+			Namespace:       res.GetNamespace(),
+			OwnerReferences: certificateOwnerReferences(res),
+			Spec:            spec,
 		}
 		if createErr := c.Create(ctx, desired); createErr != nil {
 			return workflow.Failed(createErr)

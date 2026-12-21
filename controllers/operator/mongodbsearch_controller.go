@@ -23,7 +23,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
@@ -367,7 +366,7 @@ func deleteMemberSearchResources(ctx context.Context, c kubernetesClient.Client,
 		{"SCRAM client auth Secret", search.ScramClientCertOperatorManagedSecret().Name},
 	} {
 		_, err := searchcontroller.DeleteOwnedResource(ctx, c, search, clusterName, s.kind, "",
-			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.name, Namespace: search.Namespace}}, log)
+			&corev1.Secret{Name: s.name, Namespace: search.Namespace}, log)
 		errs = errors.Join(errs, err)
 	}
 	return errs
@@ -377,10 +376,8 @@ func deleteMemberSearchResources(ctx context.Context, c kubernetesClient.Client,
 // it runs only when THIS operator's own cluster was removed from spec.clusters.
 func deleteLocalSearchResources(ctx context.Context, c kubernetesClient.Client, search *searchv1.MongoDBSearch, clusterName string, log *zap.SugaredLogger) error {
 	stateCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      searchcontroller.SearchStateCMName(search),
-			Namespace: search.Namespace,
-		},
+		Name:      searchcontroller.SearchStateCMName(search),
+		Namespace: search.Namespace,
 	}
 	_, stateErr := searchcontroller.DeleteOwnedResource(ctx, c, search, clusterName, "state ConfigMap", "", stateCM, log)
 	return errors.Join(deleteMemberSearchResources(ctx, c, search, clusterName, log), stateErr)

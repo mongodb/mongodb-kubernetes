@@ -198,7 +198,7 @@ func GetCredentialsSecret(publicKey string, privateKey string) *corev1.Secret {
 		data[s] = []byte(s2)
 	}
 	credentials := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: TestCredentialsSecretName, Namespace: TestNamespace},
+		Name: TestCredentialsSecretName, Namespace: TestNamespace,
 		// we are using Data and not SecretData because our internal secret.Builder only writes information into
 		// secret.Data not secret.StringData.
 		Data: data,

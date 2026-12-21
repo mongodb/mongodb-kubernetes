@@ -24,7 +24,6 @@ import (
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
@@ -104,7 +103,7 @@ func expectedBundle(cas ...*testCA) string {
 func hashOfBundle(bundle string) string { return enterprisepem.HashBytes([]byte(bundle)) }
 
 func setSecret(t *testing.T, c kubernetesClient.Client, name string, data map[string][]byte) {
-	secret := corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: resNamespace}, Data: data}
+	secret := corev1.Secret{Name: name, Namespace: resNamespace, Data: data}
 	if err := c.CreateSecret(context.Background(), secret); err != nil {
 		require.NoError(t, c.UpdateSecret(context.Background(), secret))
 	}
@@ -771,7 +770,7 @@ func TestReissueLeavesOnRotatedSelfSignedCA(t *testing.T) {
 		agentName := owner.GetSecurity().AgentClientCertificateSecretName(resName)
 		require.NoError(t, c.DeleteSecret(ctx, types.NamespacedName{Name: agentName, Namespace: resNamespace}))
 		require.NoError(t, c.Delete(ctx, &certmanagerv1.Certificate{
-			ObjectMeta: metav1.ObjectMeta{Name: opts.InternalClusterSecretName, Namespace: resNamespace},
+			Name: opts.InternalClusterSecretName, Namespace: resNamespace,
 		}))
 
 		require.NoError(t, ReissueLeavesOnRotatedSelfSignedCA(ctx, c, owner, []Options{opts}, log))
@@ -827,7 +826,7 @@ func setLeafCertificates(t *testing.T, c kubernetesClient.Client, names ...strin
 	t.Helper()
 	for _, name := range names {
 		require.NoError(t, c.Create(context.Background(), &certmanagerv1.Certificate{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: resNamespace, Generation: 1},
+			Name: name, Namespace: resNamespace, Generation: 1,
 		}))
 	}
 }

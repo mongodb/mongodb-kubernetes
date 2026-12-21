@@ -28,7 +28,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -93,10 +92,8 @@ func createMockStateConfigMap(kubeClient client.Client, namespace, scName string
 
 	// Create ConfigMap definition
 	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-state", scName),
-			Namespace: namespace,
-		},
+		Name:      fmt.Sprintf("%s-state", scName),
+		Namespace: namespace,
 		Data: map[string]string{
 			stateKey: string(stateJSON),
 		},
@@ -1371,15 +1368,15 @@ func createSecretsForShards(resourceName string, shardCount int, certificatesSec
 		shardData["tls.crt"], shardData["tls.key"] = createMockCertAndKeyBytes()
 
 		shardSecrets = append(shardSecrets, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%s-%d-cert", certificatesSecretsPrefix, resourceName, i), Namespace: mock.TestNamespace},
-			Data:       shardData,
-			Type:       corev1.SecretTypeTLS,
+			Name: fmt.Sprintf("%s-%s-%d-cert", certificatesSecretsPrefix, resourceName, i), Namespace: mock.TestNamespace,
+			Data: shardData,
+			Type: corev1.SecretTypeTLS,
 		})
 
 		shardSecrets = append(shardSecrets, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%s-%d-%s", certificatesSecretsPrefix, resourceName, i, util.ClusterFileName), Namespace: mock.TestNamespace},
-			Data:       shardData,
-			Type:       corev1.SecretTypeTLS,
+			Name: fmt.Sprintf("%s-%s-%d-%s", certificatesSecretsPrefix, resourceName, i, util.ClusterFileName), Namespace: mock.TestNamespace,
+			Data: shardData,
+			Type: corev1.SecretTypeTLS,
 		})
 	}
 	return shardSecrets
@@ -1392,15 +1389,15 @@ func createMongosSecrets(resourceName string, certificatesSecretsPrefix string) 
 	// create the mongos secret
 	mongosSecretName := fmt.Sprintf("%s-%s-mongos-cert", certificatesSecretsPrefix, resourceName)
 	mongosSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: mongosSecretName, Namespace: mock.TestNamespace},
-		Data:       mongosData,
-		Type:       corev1.SecretTypeTLS,
+		Name: mongosSecretName, Namespace: mock.TestNamespace,
+		Data: mongosData,
+		Type: corev1.SecretTypeTLS,
 	}
 
 	mongosClusterFileSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%s-mongos-%s", certificatesSecretsPrefix, resourceName, util.ClusterFileName), Namespace: mock.TestNamespace},
-		Data:       mongosData,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-%s-mongos-%s", certificatesSecretsPrefix, resourceName, util.ClusterFileName), Namespace: mock.TestNamespace,
+		Data: mongosData,
+		Type: corev1.SecretTypeTLS,
 	}
 
 	return []client.Object{mongosSecret, mongosClusterFileSecret}
@@ -1411,15 +1408,15 @@ func createConfigSrvSecrets(resourceName string, certificatesSecretsPrefix strin
 	configData["tls.crt"], configData["tls.key"] = createMockCertAndKeyBytes()
 
 	configSrvSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%s-config-cert", certificatesSecretsPrefix, resourceName), Namespace: mock.TestNamespace},
-		Data:       configData,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-%s-config-cert", certificatesSecretsPrefix, resourceName), Namespace: mock.TestNamespace,
+		Data: configData,
+		Type: corev1.SecretTypeTLS,
 	}
 
 	configSrvClusterSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%s-config-%s", certificatesSecretsPrefix, resourceName, util.ClusterFileName), Namespace: mock.TestNamespace},
-		Data:       configData,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-%s-config-%s", certificatesSecretsPrefix, resourceName, util.ClusterFileName), Namespace: mock.TestNamespace,
+		Data: configData,
+		Type: corev1.SecretTypeTLS,
 	}
 
 	return []client.Object{configSrvSecret, configSrvClusterSecret}
@@ -1435,11 +1432,9 @@ func createAgentCertsSecret(resourceName string, certificatesSecretsPrefix strin
 	cert, key := createMockCertAndKeyBytes(subjectModifier, func(cert *x509.Certificate) { cert.Subject.CommonName = util.AutomationAgentName })
 
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-%s-%s", certificatesSecretsPrefix, resourceName, util.AgentSecretName),
-			Namespace: mock.TestNamespace,
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      fmt.Sprintf("%s-%s-%s", certificatesSecretsPrefix, resourceName, util.AgentSecretName),
+		Namespace: mock.TestNamespace,
+		Type:      corev1.SecretTypeTLS,
 		Data: map[string][]byte{
 			"tls.crt": cert,
 			"tls.key": key,
@@ -2200,10 +2195,8 @@ func TestMultiClusterShardedMongosDeadlock(t *testing.T) {
 
 	omConnection.(*om.MockedOmConnection).ReadAutomationAgentsFunc = func(int) (om.Paginated, error) {
 		response := om.AutomationAgentStatusResponse{
-			OMPaginated: om.OMPaginated{
-				TotalCount: 1,
-				Links:      nil,
-			},
+			TotalCount:       1,
+			Links:            nil,
 			AutomationAgents: deadLockedAgentStatus,
 		}
 		return response, nil
@@ -2444,10 +2437,8 @@ func computeShardOverridesFromDistribution(shardOverridesDistribution []map[stri
 
 		// Construct the ShardOverride for the current shard
 		shardOverride := mdbv1.ShardOverride{
-			ShardNames: []string{shardName},
-			ShardedClusterComponentOverrideSpec: mdbv1.ShardedClusterComponentOverrideSpec{
-				ClusterSpecList: clusterSpecList,
-			},
+			ShardNames:      []string{shardName},
+			ClusterSpecList: clusterSpecList,
 		}
 
 		// Append the constructed ShardOverride to the shardOverrides slice
@@ -3107,15 +3098,13 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 			expectedServices: map[string][]corev1.Service{
 				memberClusterName1: {
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-mongos-0-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-0",
-							},
+						Name:            "test-om-db-mongos-0-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-0",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3140,15 +3129,13 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 				},
 				memberClusterName2: {
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-0-1-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-0-1-0",
-							},
+						Name:            "test-om-db-0-1-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-0-1-0",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3173,15 +3160,13 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 				},
 				memberClusterName3: {
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-config-2-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-config-2-0",
-							},
+						Name:            "test-om-db-config-2-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-config-2-0",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3252,15 +3237,13 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 			expectedServices: map[string][]corev1.Service{
 				memberClusterName1: {
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-mongos-0-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-0",
-							},
+						Name:            "test-om-db-mongos-0-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-0",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3286,15 +3269,13 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-mongos-0-1-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-1",
-							},
+						Name:            "test-om-db-mongos-0-1-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-1",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3399,15 +3380,13 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 			expectedServices: map[string][]corev1.Service{
 				memberClusterName1: {
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-mongos-0-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-0",
-							},
+						Name:            "test-om-db-mongos-0-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-0",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "NodePort",
@@ -3428,15 +3407,13 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 				},
 				memberClusterName2: {
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-0-1-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-0-1-0",
-							},
+						Name:            "test-om-db-0-1-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-0-1-0",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "NodePort",
@@ -3457,15 +3434,13 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 				},
 				memberClusterName3: {
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-config-2-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-config-2-0",
-							},
+						Name:            "test-om-db-config-2-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-config-2-0",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "NodePort",
@@ -3601,28 +3576,26 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 			expectedServices: map[string][]corev1.Service{
 				memberClusterName1: {
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-mongos-0-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-0",
-							},
-							Annotations: map[string]string{
-								"test-annotation":                     "test-placeholder-0",
-								create.PlaceholderPodIndex:            "0",
-								create.PlaceholderNamespace:           "my-namespace",
-								create.PlaceholderResourceName:        "test-om-db",
-								create.PlaceholderStatefulSetName:     "test-om-db-mongos-0",
-								create.PlaceholderPodName:             "test-om-db-mongos-0-0",
-								create.PlaceholderExternalServiceName: "test-om-db-mongos-0-0-svc-external",
-								create.PlaceholderMongodProcessDomain: "custom.mongos.domain",
-								create.PlaceholderMongodProcessFQDN:   "test-om-db-mongos-0-0.custom.mongos.domain",
-								create.PlaceholderClusterName:         memberClusterName1,
-								create.PlaceholderClusterIndex:        "0",
-							},
+						Name:            "test-om-db-mongos-0-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-0",
+						},
+						Annotations: map[string]string{
+							"test-annotation":                     "test-placeholder-0",
+							create.PlaceholderPodIndex:            "0",
+							create.PlaceholderNamespace:           "my-namespace",
+							create.PlaceholderResourceName:        "test-om-db",
+							create.PlaceholderStatefulSetName:     "test-om-db-mongos-0",
+							create.PlaceholderPodName:             "test-om-db-mongos-0-0",
+							create.PlaceholderExternalServiceName: "test-om-db-mongos-0-0-svc-external",
+							create.PlaceholderMongodProcessDomain: "custom.mongos.domain",
+							create.PlaceholderMongodProcessFQDN:   "test-om-db-mongos-0-0.custom.mongos.domain",
+							create.PlaceholderClusterName:         memberClusterName1,
+							create.PlaceholderClusterIndex:        "0",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3640,28 +3613,26 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-mongos-0-1-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-1",
-							},
-							Annotations: map[string]string{
-								"test-annotation":                     "test-placeholder-1",
-								create.PlaceholderPodIndex:            "1",
-								create.PlaceholderNamespace:           "my-namespace",
-								create.PlaceholderResourceName:        "test-om-db",
-								create.PlaceholderStatefulSetName:     "test-om-db-mongos-0",
-								create.PlaceholderPodName:             "test-om-db-mongos-0-1",
-								create.PlaceholderExternalServiceName: "test-om-db-mongos-0-1-svc-external",
-								create.PlaceholderMongodProcessDomain: "custom.mongos.domain",
-								create.PlaceholderMongodProcessFQDN:   "test-om-db-mongos-0-1.custom.mongos.domain",
-								create.PlaceholderClusterName:         memberClusterName1,
-								create.PlaceholderClusterIndex:        "0",
-							},
+						Name:            "test-om-db-mongos-0-1-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-mongos-0-1",
+						},
+						Annotations: map[string]string{
+							"test-annotation":                     "test-placeholder-1",
+							create.PlaceholderPodIndex:            "1",
+							create.PlaceholderNamespace:           "my-namespace",
+							create.PlaceholderResourceName:        "test-om-db",
+							create.PlaceholderStatefulSetName:     "test-om-db-mongos-0",
+							create.PlaceholderPodName:             "test-om-db-mongos-0-1",
+							create.PlaceholderExternalServiceName: "test-om-db-mongos-0-1-svc-external",
+							create.PlaceholderMongodProcessDomain: "custom.mongos.domain",
+							create.PlaceholderMongodProcessFQDN:   "test-om-db-mongos-0-1.custom.mongos.domain",
+							create.PlaceholderClusterName:         memberClusterName1,
+							create.PlaceholderClusterIndex:        "0",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3681,28 +3652,26 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 				},
 				memberClusterName2: {
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-0-1-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-0-1-0",
-							},
-							Annotations: map[string]string{
-								"test-annotation":                     "test-placeholder-0",
-								create.PlaceholderPodIndex:            "0",
-								create.PlaceholderNamespace:           "my-namespace",
-								create.PlaceholderResourceName:        "test-om-db",
-								create.PlaceholderStatefulSetName:     "test-om-db-0-1",
-								create.PlaceholderPodName:             "test-om-db-0-1-0",
-								create.PlaceholderExternalServiceName: "test-om-db-0-1-0-svc-external",
-								create.PlaceholderMongodProcessDomain: "custom.domain",
-								create.PlaceholderMongodProcessFQDN:   "test-om-db-0-1-0.custom.domain",
-								create.PlaceholderClusterName:         memberClusterName2,
-								create.PlaceholderClusterIndex:        "1",
-							},
+						Name:            "test-om-db-0-1-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-0-1-0",
+						},
+						Annotations: map[string]string{
+							"test-annotation":                     "test-placeholder-0",
+							create.PlaceholderPodIndex:            "0",
+							create.PlaceholderNamespace:           "my-namespace",
+							create.PlaceholderResourceName:        "test-om-db",
+							create.PlaceholderStatefulSetName:     "test-om-db-0-1",
+							create.PlaceholderPodName:             "test-om-db-0-1-0",
+							create.PlaceholderExternalServiceName: "test-om-db-0-1-0-svc-external",
+							create.PlaceholderMongodProcessDomain: "custom.domain",
+							create.PlaceholderMongodProcessFQDN:   "test-om-db-0-1-0.custom.domain",
+							create.PlaceholderClusterName:         memberClusterName2,
+							create.PlaceholderClusterIndex:        "1",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3720,28 +3689,26 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-0-1-1-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-0-1-1",
-							},
-							Annotations: map[string]string{
-								"test-annotation":                     "test-placeholder-1",
-								create.PlaceholderPodIndex:            "1",
-								create.PlaceholderNamespace:           "my-namespace",
-								create.PlaceholderResourceName:        "test-om-db",
-								create.PlaceholderStatefulSetName:     "test-om-db-0-1",
-								create.PlaceholderPodName:             "test-om-db-0-1-1",
-								create.PlaceholderExternalServiceName: "test-om-db-0-1-1-svc-external",
-								create.PlaceholderMongodProcessDomain: "custom.domain",
-								create.PlaceholderMongodProcessFQDN:   "test-om-db-0-1-1.custom.domain",
-								create.PlaceholderClusterName:         memberClusterName2,
-								create.PlaceholderClusterIndex:        "1",
-							},
+						Name:            "test-om-db-0-1-1-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-0-1-1",
+						},
+						Annotations: map[string]string{
+							"test-annotation":                     "test-placeholder-1",
+							create.PlaceholderPodIndex:            "1",
+							create.PlaceholderNamespace:           "my-namespace",
+							create.PlaceholderResourceName:        "test-om-db",
+							create.PlaceholderStatefulSetName:     "test-om-db-0-1",
+							create.PlaceholderPodName:             "test-om-db-0-1-1",
+							create.PlaceholderExternalServiceName: "test-om-db-0-1-1-svc-external",
+							create.PlaceholderMongodProcessDomain: "custom.domain",
+							create.PlaceholderMongodProcessFQDN:   "test-om-db-0-1-1.custom.domain",
+							create.PlaceholderClusterName:         memberClusterName2,
+							create.PlaceholderClusterIndex:        "1",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3759,28 +3726,26 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-1-1-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-1-1-0",
-							},
-							Annotations: map[string]string{
-								"test-annotation":                     "test-placeholder-0",
-								create.PlaceholderPodIndex:            "0",
-								create.PlaceholderNamespace:           "my-namespace",
-								create.PlaceholderResourceName:        "test-om-db",
-								create.PlaceholderStatefulSetName:     "test-om-db-1-1",
-								create.PlaceholderPodName:             "test-om-db-1-1-0",
-								create.PlaceholderExternalServiceName: "test-om-db-1-1-0-svc-external",
-								create.PlaceholderMongodProcessDomain: "custom.domain",
-								create.PlaceholderMongodProcessFQDN:   "test-om-db-1-1-0.custom.domain",
-								create.PlaceholderClusterName:         memberClusterName2,
-								create.PlaceholderClusterIndex:        "1",
-							},
+						Name:            "test-om-db-1-1-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-1-1-0",
+						},
+						Annotations: map[string]string{
+							"test-annotation":                     "test-placeholder-0",
+							create.PlaceholderPodIndex:            "0",
+							create.PlaceholderNamespace:           "my-namespace",
+							create.PlaceholderResourceName:        "test-om-db",
+							create.PlaceholderStatefulSetName:     "test-om-db-1-1",
+							create.PlaceholderPodName:             "test-om-db-1-1-0",
+							create.PlaceholderExternalServiceName: "test-om-db-1-1-0-svc-external",
+							create.PlaceholderMongodProcessDomain: "custom.domain",
+							create.PlaceholderMongodProcessFQDN:   "test-om-db-1-1-0.custom.domain",
+							create.PlaceholderClusterName:         memberClusterName2,
+							create.PlaceholderClusterIndex:        "1",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3798,28 +3763,26 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-1-1-1-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-1-1-1",
-							},
-							Annotations: map[string]string{
-								"test-annotation":                     "test-placeholder-1",
-								create.PlaceholderPodIndex:            "1",
-								create.PlaceholderNamespace:           "my-namespace",
-								create.PlaceholderResourceName:        "test-om-db",
-								create.PlaceholderStatefulSetName:     "test-om-db-1-1",
-								create.PlaceholderPodName:             "test-om-db-1-1-1",
-								create.PlaceholderExternalServiceName: "test-om-db-1-1-1-svc-external",
-								create.PlaceholderMongodProcessDomain: "custom.domain",
-								create.PlaceholderMongodProcessFQDN:   "test-om-db-1-1-1.custom.domain",
-								create.PlaceholderClusterName:         memberClusterName2,
-								create.PlaceholderClusterIndex:        "1",
-							},
+						Name:            "test-om-db-1-1-1-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-1-1-1",
+						},
+						Annotations: map[string]string{
+							"test-annotation":                     "test-placeholder-1",
+							create.PlaceholderPodIndex:            "1",
+							create.PlaceholderNamespace:           "my-namespace",
+							create.PlaceholderResourceName:        "test-om-db",
+							create.PlaceholderStatefulSetName:     "test-om-db-1-1",
+							create.PlaceholderPodName:             "test-om-db-1-1-1",
+							create.PlaceholderExternalServiceName: "test-om-db-1-1-1-svc-external",
+							create.PlaceholderMongodProcessDomain: "custom.domain",
+							create.PlaceholderMongodProcessFQDN:   "test-om-db-1-1-1.custom.domain",
+							create.PlaceholderClusterName:         memberClusterName2,
+							create.PlaceholderClusterIndex:        "1",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3839,28 +3802,26 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 				},
 				memberClusterName3: {
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-config-2-0-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-config-2-0",
-							},
-							Annotations: map[string]string{
-								"test-annotation":                     "test-placeholder-0",
-								create.PlaceholderPodIndex:            "0",
-								create.PlaceholderNamespace:           "my-namespace",
-								create.PlaceholderResourceName:        "test-om-db",
-								create.PlaceholderStatefulSetName:     "test-om-db-config-2",
-								create.PlaceholderPodName:             "test-om-db-config-2-0",
-								create.PlaceholderExternalServiceName: "test-om-db-config-2-0-svc-external",
-								create.PlaceholderMongodProcessDomain: "custom.config.domain",
-								create.PlaceholderMongodProcessFQDN:   "test-om-db-config-2-0.custom.config.domain",
-								create.PlaceholderClusterName:         memberClusterName3,
-								create.PlaceholderClusterIndex:        "2",
-							},
+						Name:            "test-om-db-config-2-0-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-config-2-0",
+						},
+						Annotations: map[string]string{
+							"test-annotation":                     "test-placeholder-0",
+							create.PlaceholderPodIndex:            "0",
+							create.PlaceholderNamespace:           "my-namespace",
+							create.PlaceholderResourceName:        "test-om-db",
+							create.PlaceholderStatefulSetName:     "test-om-db-config-2",
+							create.PlaceholderPodName:             "test-om-db-config-2-0",
+							create.PlaceholderExternalServiceName: "test-om-db-config-2-0-svc-external",
+							create.PlaceholderMongodProcessDomain: "custom.config.domain",
+							create.PlaceholderMongodProcessFQDN:   "test-om-db-config-2-0.custom.config.domain",
+							create.PlaceholderClusterName:         memberClusterName3,
+							create.PlaceholderClusterIndex:        "2",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -3878,28 +3839,26 @@ func TestMultiClusterShardedServiceCreation_WithExternalName(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:            "test-om-db-config-2-1-svc-external",
-							Namespace:       "my-namespace",
-							ResourceVersion: "1",
-							Labels: map[string]string{
-								util.OperatorLabelName:         util.OperatorLabelValue,
-								mdbv1.LabelResourceOwner:       "test-om-db",
-								appsv1.StatefulSetPodNameLabel: "test-om-db-config-2-1",
-							},
-							Annotations: map[string]string{
-								"test-annotation":                     "test-placeholder-1",
-								create.PlaceholderPodIndex:            "1",
-								create.PlaceholderNamespace:           "my-namespace",
-								create.PlaceholderResourceName:        "test-om-db",
-								create.PlaceholderStatefulSetName:     "test-om-db-config-2",
-								create.PlaceholderPodName:             "test-om-db-config-2-1",
-								create.PlaceholderExternalServiceName: "test-om-db-config-2-1-svc-external",
-								create.PlaceholderMongodProcessDomain: "custom.config.domain",
-								create.PlaceholderMongodProcessFQDN:   "test-om-db-config-2-1.custom.config.domain",
-								create.PlaceholderClusterName:         memberClusterName3,
-								create.PlaceholderClusterIndex:        "2",
-							},
+						Name:            "test-om-db-config-2-1-svc-external",
+						Namespace:       "my-namespace",
+						ResourceVersion: "1",
+						Labels: map[string]string{
+							util.OperatorLabelName:         util.OperatorLabelValue,
+							mdbv1.LabelResourceOwner:       "test-om-db",
+							appsv1.StatefulSetPodNameLabel: "test-om-db-config-2-1",
+						},
+						Annotations: map[string]string{
+							"test-annotation":                     "test-placeholder-1",
+							create.PlaceholderPodIndex:            "1",
+							create.PlaceholderNamespace:           "my-namespace",
+							create.PlaceholderResourceName:        "test-om-db",
+							create.PlaceholderStatefulSetName:     "test-om-db-config-2",
+							create.PlaceholderPodName:             "test-om-db-config-2-1",
+							create.PlaceholderExternalServiceName: "test-om-db-config-2-1-svc-external",
+							create.PlaceholderMongodProcessDomain: "custom.config.domain",
+							create.PlaceholderMongodProcessFQDN:   "test-om-db-config-2-1.custom.config.domain",
+							create.PlaceholderClusterName:         memberClusterName3,
+							create.PlaceholderClusterIndex:        "2",
 						},
 						Spec: corev1.ServiceSpec{
 							Type:                     "LoadBalancer",
@@ -4039,9 +3998,7 @@ func generateExpectedDeploymentState(ctx context.Context, t *testing.T, sc *mdbv
 	lastSpec, _ := sc.GetLastSpec()
 	lastConfiguredRoles, _ := r.getRoleStrings(ctx, sc.Spec.DbCommonSpec, true, kube.ObjectKeyFromApiObject(sc))
 	expectedState := ShardedClusterDeploymentState{
-		CommonDeploymentState: CommonDeploymentState{
-			ClusterMapping: map[string]int{},
-		},
+		ClusterMapping:      map[string]int{},
 		LastAchievedSpec:    lastSpec,
 		LastConfiguredRoles: lastConfiguredRoles,
 		Status:              &sc.Status,

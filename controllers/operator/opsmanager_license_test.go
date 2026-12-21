@@ -1245,10 +1245,11 @@ func TestEnsureOpsManagerLicense_ReceiptCheckReadsKubernetes(t *testing.T) {
 	testOm := DefaultOpsManagerBuilder().Build()
 	testOm.Spec.License = &omv1.MongoDBOpsManagerLicense{ReleasedLicenses: []omv1.ReleasedLicense{releasedLicense("old-license")}}
 	oldLicense := licenseSecretFor(testOm, "old-license", "license", licenseArtifactJSON("art-1"))
-	written := corev1.Secret{}
-	written.Name = "old-license-art-1-release-receipt"
-	written.Namespace = testOm.Namespace
-	written.Data = map[string][]byte{util.DefaultOpsManagerReleaseReceiptKey: []byte(`{"artifactId":"art-1"}`)}
+	written := corev1.Secret{
+		Name:      "old-license-art-1-release-receipt",
+		Namespace: testOm.Namespace,
+		Data:      map[string][]byte{util.DefaultOpsManagerReleaseReceiptKey: []byte(`{"artifactId":"art-1"}`)},
+	}
 	r := newOmLicenseReconciler(t, testOm, &oldLicense, &written)
 	// A nil VaultClient keeps the shared secret client on Kubernetes, the check must use r.client either way.
 	admin := &api.MockedOmAdmin{LicenseReceiptErr: assert.AnError}
@@ -1267,7 +1268,7 @@ func newOmLicenseReconciler(t *testing.T, opsManager *omv1.MongoDBOpsManager, ex
 }
 
 func emptyReceiptSecret(opsManager *omv1.MongoDBOpsManager, name string) corev1.Secret {
-	return corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: opsManager.Namespace}}
+	return corev1.Secret{Name: name, Namespace: opsManager.Namespace}
 }
 
 func releasedLicense(licenseSecretName string) omv1.ReleasedLicense {

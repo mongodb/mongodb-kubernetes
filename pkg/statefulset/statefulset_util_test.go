@@ -356,11 +356,9 @@ func TestGetStatefulSetStatus(t *testing.T) {
 // createStatefulSet creates a StatefulSet with specific generation and status for testing purposes
 func createStatefulSet(name, namespace string, generation int64, observedGeneration int64, replicas int32, readyReplicas int32, updatedReplicas int32) *v1.StatefulSet {
 	return &v1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       name,
-			Namespace:  namespace,
-			Generation: generation,
-		},
+		Name:       name,
+		Namespace:  namespace,
+		Generation: generation,
 		Spec: v1.StatefulSetSpec{
 			Replicas: new(replicas),
 		},

@@ -455,15 +455,13 @@ func addSearchEvents(ctx context.Context, operatorClusterClient kubeclient.Clien
 			continue
 		}
 		properties := SearchDeploymentUsageSnapshotProperties{
-			DeploymentUsageSnapshotProperties: DeploymentUsageSnapshotProperties{
-				DeploymentUID:            string(item.UID),
-				OperatorID:               operatorUUID,
-				Architecture:             architecture,
-				IsMultiCluster:           false, // Search doesn't support multi-cluster
-				Type:                     "Search",
-				IsRunningEnterpriseImage: isEnterprise,
-			},
-			IsAutoEmbeddingEnabled: item.Spec.AutoEmbedding != nil,
+			DeploymentUID:            string(item.UID),
+			OperatorID:               operatorUUID,
+			Architecture:             architecture,
+			IsMultiCluster:           false, // Search doesn't support multi-cluster
+			Type:                     "Search",
+			IsRunningEnterpriseImage: isEnterprise,
+			IsAutoEmbeddingEnabled:   item.Spec.AutoEmbedding != nil,
 		}
 		if event := createEvent(properties, now, Deployments); event != nil {
 			events = append(events, *event)

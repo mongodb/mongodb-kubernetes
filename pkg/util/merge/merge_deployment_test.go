@@ -160,17 +160,13 @@ func TestDeploymentSpecs_MergePodTemplate_ContainerByName(t *testing.T) {
 
 func TestDeployments_MergeLabels(t *testing.T) {
 	defaultDep := appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "envoy-lb",
-			Namespace: "ns",
-			Labels:    map[string]string{"app": "envoy"},
-		},
+		Name:      "envoy-lb",
+		Namespace: "ns",
+		Labels:    map[string]string{"app": "envoy"},
 	}
 
 	overrideDep := appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Labels: map[string]string{"team": "search", "app": "envoy-custom"},
-		},
+		Labels: map[string]string{"team": "search", "app": "envoy-custom"},
 	}
 
 	merged := Deployments(defaultDep, overrideDep)

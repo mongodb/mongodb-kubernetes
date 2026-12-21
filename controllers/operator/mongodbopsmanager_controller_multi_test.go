@@ -21,7 +21,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -54,12 +53,12 @@ func newMultiClusterManagedAppDB(t *testing.T) (*omv1.MongoDBOpsManager, kuberne
 	}
 	c := newManagedCertificateKubeClient(t, manager,
 		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: manager.Spec.AppDB.ClusterMappingConfigMapName(), Namespace: manager.Namespace},
-			Data:       map[string]string{"east": "4", "west": "7", "retired": "9"},
+			Name: manager.Spec.AppDB.ClusterMappingConfigMapName(), Namespace: manager.Namespace,
+			Data: map[string]string{"east": "4", "west": "7", "retired": "9"},
 		},
 		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: manager.Spec.AppDB.LastAppliedMemberSpecConfigMapName(), Namespace: manager.Namespace},
-			Data:       map[string]string{"east": "3", "west": "1", "retired": "1"},
+			Name: manager.Spec.AppDB.LastAppliedMemberSpecConfigMapName(), Namespace: manager.Namespace,
+			Data: map[string]string{"east": "3", "west": "1", "retired": "1"},
 		})
 	r := newManagedCertificateTestReconciler(t.Context(), c)
 	r.memberClustersMap = map[string]client.Client{"east": newManagedCertificateKubeClient(t), "west": newManagedCertificateKubeClient(t)}
@@ -94,8 +93,8 @@ func TestAppDBMultiClusterMigrationPreflightRefusesUntrustedMember(t *testing.T)
 	writeMigrationLegacyPEM(t, ctx, central, strings.TrimSuffix(legacyPEM, certs.OperatorGeneratedCertSuffix), migrationServerCertificate(t, issueLegacy))
 	writeMigrationCAConfigMap(t, ctx, central, migrationTrustLegacyAppDBCA, "ca-pem", managedCA)
 	require.NoError(t, central.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: manager.Spec.AppDB.GetCAConfigMapName(), Namespace: manager.Namespace},
-		Data:       map[string]string{util.LatestHashSecretKey: "active", "active": string(managedCA)},
+		Name: manager.Spec.AppDB.GetCAConfigMapName(), Namespace: manager.Namespace,
+		Data: map[string]string{util.LatestHashSecretKey: "active", "active": string(managedCA)},
 	}))
 
 	results := []componentCertificateResult{{part: mdbstatus.AppDb, status: workflow.OK(), managed: true}}
@@ -130,15 +129,15 @@ func TestAppDBMultiClusterCAChangeRestartsOpsManager(t *testing.T) {
 	legacyCA, _ := managedTestCAWithDNSNames(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 	issuedName := manager.Spec.AppDB.GetSecurity().MemberCertificateSecretName(manager.Spec.AppDB.Name())
 	require.NoError(t, central.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: issuedName, Namespace: manager.Namespace},
-		Type:       corev1.SecretTypeTLS,
+		Name: issuedName, Namespace: manager.Namespace,
+		Type: corev1.SecretTypeTLS,
 	}))
 	writeMigrationManagedLeafFromIssue(t, ctx, central, issuedName, managedCA, issueManaged)
 	writeMigrationCAConfigMap(t, ctx, central, migrationTrustLegacyAppDBCA, "ca-pem", legacyCA)
 	require.NoError(t, central.Create(ctx, &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: manager.Name + "-0", Namespace: manager.Namespace, Labels: map[string]string{"app": manager.SvcName()}},
+		Name: manager.Name + "-0", Namespace: manager.Namespace, Labels: map[string]string{"app": manager.SvcName()},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "mongodb-ops-manager", Image: "om"}}, Volumes: []corev1.Volume{{
-			Name: "appdb-ca", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: migrationTrustLegacyAppDBCA}}},
+			Name: "appdb-ca", ConfigMap: &corev1.ConfigMapVolumeSource{Name: migrationTrustLegacyAppDBCA},
 		}}},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
 	}))
@@ -194,7 +193,7 @@ func TestAppDBManagedCertificatesMultiClusterOwnership(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			manager, c, r := newMultiClusterManagedAppDB(t)
 			member := r.memberClustersMap["west"]
-			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "managed-om-db-7", Namespace: manager.Namespace, Labels: tc.labels}}
+			sts := &appsv1.StatefulSet{Name: "managed-om-db-7", Namespace: manager.Namespace, Labels: tc.labels}
 			require.NoError(t, member.Create(t.Context(), sts))
 			result := r.ensureAppDBCertAndCA(t.Context(), manager, zap.S())
 			if tc.issue {
@@ -252,9 +251,9 @@ func TestOpsManagerManagedMultiClusterTrustCopies(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			source := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-				Name: tc.name, Namespace: manager.Namespace, UID: types.UID(tc.name), OwnerReferences: kube.BaseOwnerReference(manager),
-			}, Data: map[string]string{tc.key: "issued trust"}}
+			source := &corev1.ConfigMap{
+				Name: tc.name, Namespace: manager.Namespace, UID: types.UID(tc.name), OwnerReferences: kube.BaseOwnerReference(manager), Data: map[string]string{tc.key: "issued trust"},
+			}
 			require.NoError(t, central.Create(ctx, source))
 			require.NoError(t, tc.copy())
 			retained, err := central.GetConfigMap(ctx, kube.ObjectKey(manager.Namespace, tc.name))
@@ -292,15 +291,13 @@ func TestOpsManagerLeavesManagedAppDBCABundleToTheAppDB(t *testing.T) {
 
 	const bundleName = "managed-om-db-managed-server-ca-bundle"
 	require.NoError(t, central.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: bundleName, Namespace: manager.Namespace, UID: types.UID("central-bundle")},
-		Data:       map[string]string{"ca-pem": "current"},
+		Name: bundleName, Namespace: manager.Namespace, UID: types.UID("central-bundle"),
+		Data: map[string]string{"ca-pem": "current"},
 	}))
 	appDBOwned := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: bundleName, Namespace: manager.Namespace,
-			Labels: map[string]string{util.ManagedCertificateOwnerUIDLabel: "appdb-uid", util.OperatorLabelName: util.OperatorLabelValue},
-		},
-		Data: map[string]string{"ca-pem": "stale"},
+		Name: bundleName, Namespace: manager.Namespace,
+		Labels: map[string]string{util.ManagedCertificateOwnerUIDLabel: "appdb-uid", util.OperatorLabelName: util.OperatorLabelValue},
+		Data:   map[string]string{"ca-pem": "stale"},
 	}
 	require.NoError(t, r.memberClustersMap["west"].Create(ctx, appDBOwned))
 
@@ -380,11 +377,9 @@ func createOMCAConfigMap(ctx context.Context, t *testing.T, kubeClient client.Cl
 
 func createOMTLSCert(ctx context.Context, t *testing.T, kubeClient client.Client, opsManager *omv1.MongoDBOpsManager) (string, string) {
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      opsManager.TLSCertificateSecretName(),
-			Namespace: opsManager.GetNamespace(),
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      opsManager.TLSCertificateSecretName(),
+		Namespace: opsManager.GetNamespace(),
+		Type:      corev1.SecretTypeTLS,
 	}
 
 	certs := map[string][]byte{}

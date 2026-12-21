@@ -583,11 +583,9 @@ func TestMongoDBCommunity_GetAuthUsers(t *testing.T) {
 
 func newReplicaSet(members int, name, namespace string) MongoDBCommunity {
 	return MongoDBCommunity{
-		TypeMeta: metav1.TypeMeta{},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		TypeMeta:  metav1.TypeMeta{},
+		Name:      name,
+		Namespace: namespace,
 		Spec: MongoDBCommunitySpec{
 			Members: members,
 		},
@@ -596,11 +594,9 @@ func newReplicaSet(members int, name, namespace string) MongoDBCommunity {
 
 func newModesArray(modes []AuthMode, name, namespace string) MongoDBCommunity {
 	return MongoDBCommunity{
-		TypeMeta: metav1.TypeMeta{},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		TypeMeta:  metav1.TypeMeta{},
+		Name:      name,
+		Namespace: namespace,
 		Spec: MongoDBCommunitySpec{
 			Security: Security{
 				Authentication: Authentication{

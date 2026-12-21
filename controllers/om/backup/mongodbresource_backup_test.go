@@ -9,8 +9,6 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/xerrors"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 )
@@ -166,7 +164,7 @@ func (f *fakeBackupClient) ReadHostCluster(_ context.Context, clusterID string) 
 }
 
 func replicaSetWithBackupMode(mode mdbv1.BackupMode) *mdbv1.MongoDB {
-	rs := &mdbv1.MongoDB{ObjectMeta: metav1.ObjectMeta{Name: "my-rs", Namespace: "ns"}}
+	rs := &mdbv1.MongoDB{Name: "my-rs", Namespace: "ns"}
 	rs.Spec.ResourceType = mdbv1.ReplicaSet
 	rs.Spec.Backup = &mdbv1.Backup{Mode: mode}
 	return rs

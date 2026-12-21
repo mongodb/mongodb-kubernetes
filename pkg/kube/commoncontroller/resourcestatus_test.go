@@ -11,8 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
@@ -83,7 +81,7 @@ func TestEnsureStatusSubresourceExists_DoesNotClobberExistingStatus(t *testing.T
 				WithObjects(obj).
 				Build()
 
-			search := &searchv1.MongoDBSearch{ObjectMeta: metav1.ObjectMeta{Name: "mdbs", Namespace: "ns"}}
+			search := &searchv1.MongoDBSearch{Name: "mdbs", Namespace: "ns"}
 			require.NoError(t, ensureStatusSubresourceExists(ctx, kubernetesClient.NewClient(c), search,
 				searchv1.NewSearchPartOption(searchv1.SearchPartLoadBalancer)))
 

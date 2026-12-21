@@ -149,11 +149,9 @@ func TestReissueManagedCertificatesOnRotatedCA_OMSelfSigned(t *testing.T) {
 
 	makeOM := func() *omv1.MongoDBOpsManager {
 		return &omv1.MongoDBOpsManager{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      omName,
-				Namespace: ns,
-				UID:       types.UID("om-uid"),
-			},
+			Name:      omName,
+			Namespace: ns,
+			UID:       types.UID("om-uid"),
 			Spec: omv1.MongoDBOpsManagerSpec{
 				Version:     "7.0.0",
 				AppDB:       nil,
@@ -171,26 +169,24 @@ func TestReissueManagedCertificatesOnRotatedCA_OMSelfSigned(t *testing.T) {
 		// CA secret holds the NEW root.
 		c := newRotationTestClient(t, om,
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: caSecretName, Namespace: ns},
-				Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(newRoot.pem)},
+				Name: caSecretName, Namespace: ns,
+				Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(newRoot.pem)},
 			},
 			// Leaf secret signed by the OLD root.
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: ns},
-				Data:       map[string][]byte{corev1.TLSCertKey: oldLeafPEM},
+				Name: secretName, Namespace: ns,
+				Data: map[string][]byte{corev1.TLSCertKey: oldLeafPEM},
 			},
 			// Certificate object from cert-manager.
 			&certmanagerv1.Certificate{
-				ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: ns, Generation: 1},
+				Name: secretName, Namespace: ns, Generation: 1,
 			},
 			// Bundle ConfigMap with an old published-at annotation.
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      bundleName,
-					Namespace: ns,
-					Annotations: map[string]string{
-						util.CABundlePublishedAtAnnotation: time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339),
-					},
+				Name:      bundleName,
+				Namespace: ns,
+				Annotations: map[string]string{
+					util.CABundlePublishedAtAnnotation: time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339),
 				},
 				Data: utBundleData(oldRoot, newRoot),
 			},
@@ -215,24 +211,22 @@ func TestReissueManagedCertificatesOnRotatedCA_OMSelfSigned(t *testing.T) {
 		om := makeOM()
 		c := newRotationTestClient(t, om,
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: caSecretName, Namespace: ns},
-				Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(newRoot.pem)},
+				Name: caSecretName, Namespace: ns,
+				Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(newRoot.pem)},
 			},
 			&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: ns},
-				Data:       map[string][]byte{corev1.TLSCertKey: oldLeafPEM},
+				Name: secretName, Namespace: ns,
+				Data: map[string][]byte{corev1.TLSCertKey: oldLeafPEM},
 			},
 			&certmanagerv1.Certificate{
-				ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: ns, Generation: 1},
+				Name: secretName, Namespace: ns, Generation: 1,
 			},
 			// Bundle ConfigMap with a just-published annotation.
 			&corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      bundleName,
-					Namespace: ns,
-					Annotations: map[string]string{
-						util.CABundlePublishedAtAnnotation: time.Now().UTC().Format(time.RFC3339),
-					},
+				Name:      bundleName,
+				Namespace: ns,
+				Annotations: map[string]string{
+					util.CABundlePublishedAtAnnotation: time.Now().UTC().Format(time.RFC3339),
 				},
 				Data: utBundleData(oldRoot, newRoot),
 			},
@@ -332,23 +326,21 @@ func utStaleLeafObjects(t *testing.T, namespace, caSecretName, leafSecretName, b
 	t.Helper()
 	return []client.Object{
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: caSecretName, Namespace: namespace},
-			Data:       map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(newRoot.pem)},
+			Name: caSecretName, Namespace: namespace,
+			Data: map[string][]byte{corev1.ServiceAccountRootCAKey: []byte(newRoot.pem)},
 		},
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: leafSecretName, Namespace: namespace},
-			Data:       map[string][]byte{corev1.TLSCertKey: oldRoot.issueLeaf(t, leafSecretName)},
+			Name: leafSecretName, Namespace: namespace,
+			Data: map[string][]byte{corev1.TLSCertKey: oldRoot.issueLeaf(t, leafSecretName)},
 		},
 		&certmanagerv1.Certificate{
-			ObjectMeta: metav1.ObjectMeta{Name: leafSecretName, Namespace: namespace, Generation: 1},
+			Name: leafSecretName, Namespace: namespace, Generation: 1,
 		},
 		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      bundleName,
-				Namespace: namespace,
-				Annotations: map[string]string{
-					util.CABundlePublishedAtAnnotation: publishedAt.UTC().Format(time.RFC3339),
-				},
+			Name:      bundleName,
+			Namespace: namespace,
+			Annotations: map[string]string{
+				util.CABundlePublishedAtAnnotation: publishedAt.UTC().Format(time.RFC3339),
 			},
 			Data: utBundleData(oldRoot, newRoot),
 		},
@@ -430,11 +422,9 @@ func TestReissueManagedCertificatesOnRotatedCA_AppDB(t *testing.T) {
 		om := utRotationTestOM(true, false, false)
 		bundleHash := utBundleData(oldRoot, newRoot)[util.LatestHashSecretKey]
 		sts := &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      om.Spec.AppDB.Name(),
-				Namespace: om.Namespace,
-				Labels:    map[string]string{util.MongoDBOpsManagerResourceOwnerLabel: om.Name},
-			},
+			Name:      om.Spec.AppDB.Name(),
+			Namespace: om.Namespace,
+			Labels:    map[string]string{util.MongoDBOpsManagerResourceOwnerLabel: om.Name},
 			Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
 				operatorConstruct.ManagedServerCABundleHashAnnotation: bundleHash,
 			}}}},
@@ -448,11 +438,11 @@ func TestReissueManagedCertificatesOnRotatedCA_AppDB(t *testing.T) {
 
 	t.Run("skips the AppDB when its StatefulSet is owned by another resource", func(t *testing.T) {
 		om := utRotationTestOM(true, false, false)
-		sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		sts := &appsv1.StatefulSet{
 			Name:      om.Spec.AppDB.Name(),
 			Namespace: om.Namespace,
 			Labels:    map[string]string{util.MongoDBResourceOwnerLabel: "other-mdb"},
-		}}
+		}
 		c := newRotationTestClient(t, append([]client.Object{om, sts}, utAppDBStaleLeafObjects(t, om, oldRoot, newRoot, propagated)...)...)
 
 		wait := utRotationTestReconciler(t, c).reissueManagedCertificatesOnRotatedCA(t.Context(), om, zap.S())
@@ -470,7 +460,7 @@ func TestReissueManagedCertificatesOnRotatedCA_AppDB(t *testing.T) {
 			}
 		}
 		objects = append(objects, &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: om.AppDBName(), Namespace: om.Namespace, Labels: map[string]string{util.MongoDBOpsManagerResourceOwnerLabel: om.Name}},
+			Name: om.AppDBName(), Namespace: om.Namespace, Labels: map[string]string{util.MongoDBOpsManagerResourceOwnerLabel: om.Name},
 			Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
 				operatorConstruct.ManagedServerCABundleHashAnnotation: utBundleData(oldRoot)[util.LatestHashSecretKey],
 			}}}},
@@ -565,12 +555,12 @@ func newRotationTestMultiClusterAppDB(t *testing.T) (*omv1.MongoDBOpsManager, ku
 	}
 	c := newRotationTestClient(t, om,
 		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: om.Spec.AppDB.ClusterMappingConfigMapName(), Namespace: om.Namespace},
-			Data:       map[string]string{"east": "0", "west": "1"},
+			Name: om.Spec.AppDB.ClusterMappingConfigMapName(), Namespace: om.Namespace,
+			Data: map[string]string{"east": "0", "west": "1"},
 		},
 		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: om.Spec.AppDB.LastAppliedMemberSpecConfigMapName(), Namespace: om.Namespace},
-			Data:       map[string]string{"east": "1", "west": "1"},
+			Name: om.Spec.AppDB.LastAppliedMemberSpecConfigMapName(), Namespace: om.Namespace,
+			Data: map[string]string{"east": "1", "west": "1"},
 		})
 	r := newManagedCertificateTestReconciler(t.Context(), c)
 	r.memberClustersMap = map[string]client.Client{

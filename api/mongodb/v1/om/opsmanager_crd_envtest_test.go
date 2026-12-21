@@ -11,7 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
@@ -28,7 +27,7 @@ func TestMain(m *testing.M) {
 func newOpsManager(t *testing.T, mutate func(*omv1.MongoDBOpsManager)) *omv1.MongoDBOpsManager {
 	t.Helper()
 	om := &omv1.MongoDBOpsManager{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cel-", Namespace: "default"},
+		GenerateName: "test-cel-", Namespace: "default",
 		Spec: omv1.MongoDBOpsManagerSpec{
 			Version:  "8.0.19",
 			Replicas: 1,
@@ -313,7 +312,7 @@ func TestOpsManagerCELValidation_ManagedCertificate(t *testing.T) {
 			mutate: func(om *omv1.MongoDBOpsManager) {
 				withExternalAppDB(om)
 				om.Spec.Security = &omv1.MongoDBOpsManagerSecurity{ManagedCertificate: &omv1.ManagedCertificate{
-					CertificateConfig: mdbv1.CertificateConfig{IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"}},
+					IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
 				}}
 			},
 		},
@@ -322,10 +321,8 @@ func TestOpsManagerCELValidation_ManagedCertificate(t *testing.T) {
 			mutate: func(om *omv1.MongoDBOpsManager) {
 				withExternalAppDB(om)
 				om.Spec.Security = &omv1.MongoDBOpsManagerSecurity{ManagedCertificate: &omv1.ManagedCertificate{
-					CertificateConfig: mdbv1.CertificateConfig{
-						IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
-						CA:        &mdbv1.CARef{Name: "custom-ca", Kind: "ConfigMap", Key: "ca.crt"},
-					},
+					IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
+					CA:        &mdbv1.CARef{Name: "custom-ca", Kind: "ConfigMap", Key: "ca.crt"},
 				}}
 			},
 		},
@@ -367,7 +364,7 @@ func TestOpsManagerCELValidation_ManagedCertificate(t *testing.T) {
 			mutate: func(om *omv1.MongoDBOpsManager) {
 				withExternalAppDB(om)
 				om.Spec.Security = &omv1.MongoDBOpsManagerSecurity{ManagedCertificate: &omv1.ManagedCertificate{
-					CertificateConfig: mdbv1.CertificateConfig{CA: &mdbv1.CARef{Name: "custom-ca", Kind: "ConfigMap", Key: "ca.crt"}},
+					CA: &mdbv1.CARef{Name: "custom-ca", Kind: "ConfigMap", Key: "ca.crt"},
 				}}
 			},
 			errorContains: "is only used with issuerRef",
@@ -409,7 +406,7 @@ func TestOpsManagerCELValidation_ManagedCertificate(t *testing.T) {
 				om.Spec.Backup = &omv1.MongoDBOpsManagerBackup{
 					Enabled: true,
 					ManagedCertificate: &omv1.ManagedCertificate{
-						CertificateConfig: mdbv1.CertificateConfig{CA: &mdbv1.CARef{Name: "custom-ca", Kind: "ConfigMap", Key: "ca.crt"}},
+						CA: &mdbv1.CARef{Name: "custom-ca", Kind: "ConfigMap", Key: "ca.crt"},
 					},
 				}
 			},
@@ -533,7 +530,7 @@ func TestOpsManagerCELValidation_ExternalAppDBTopologyTransition(t *testing.T) {
 				}
 			}
 			om := &omv1.MongoDBOpsManager{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+				Name: name, Namespace: "default",
 				Spec: omv1.MongoDBOpsManagerSpec{
 					Version:  "8.0.19",
 					Replicas: 1,

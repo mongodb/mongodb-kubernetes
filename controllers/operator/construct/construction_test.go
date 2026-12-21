@@ -336,9 +336,7 @@ func checkMounts(t *testing.T, set appsv1.StatefulSet, expectedMounts []corev1.V
 func pvClaim(pvName, size string, storageClass *string, labels map[string]string) corev1.PersistentVolumeClaim {
 	quantity, _ := resource.ParseQuantity(size)
 	expectedClaim := corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: pvName,
-		},
+		Name: pvName,
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			Resources: corev1.VolumeResourceRequirements{

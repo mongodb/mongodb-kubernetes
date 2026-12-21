@@ -55,7 +55,7 @@ func TestPagination_StopsAtMaxPagesWhenServerAlwaysReportsNext(t *testing.T) {
 	reader := func(_ context.Context, pageNum int) (Paginated, error) {
 		pagesRead++
 		return AutomationAgentStatusResponse{
-			OMPaginated:      OMPaginated{TotalCount: math.MaxInt64, Links: []*Link{{Rel: "next"}}},
+			TotalCount: math.MaxInt64, Links: []*Link{{Rel: "next"}},
 			AutomationAgents: []AgentStatus{{Hostname: fmt.Sprintf("host-%d", pageNum), TypeName: "AUTOMATION"}},
 		}, nil
 	}
@@ -195,7 +195,7 @@ func singleOrganizationsPage(_ context.Context, pageNum int) (Paginated, error) 
 	if pageNum == 1 {
 		// Note, that we don't specify 'next' attribute, so no extra pages will be requested
 		return &OrganizationsResponse{
-			OMPaginated:   OMPaginated{TotalCount: 1},
+			TotalCount:    1,
 			Organizations: []*Organization{{ID: "1323", Name: "test"}},
 		}, nil
 	}
@@ -205,7 +205,7 @@ func singleOrganizationsPage(_ context.Context, pageNum int) (Paginated, error) 
 // endlessOrganizationsPage is a page that always claims there is a next one.
 func endlessOrganizationsPage() Paginated {
 	return &OrganizationsResponse{
-		OMPaginated:   OMPaginated{TotalCount: math.MaxInt64, Links: []*Link{{Rel: "next"}}},
+		TotalCount: math.MaxInt64, Links: []*Link{{Rel: "next"}},
 		Organizations: generateOrganizations(0, 1),
 	}
 }
@@ -215,17 +215,17 @@ func multipleOrganizationsPage(_ context.Context, pageNum int) (Paginated, error
 	switch pageNum {
 	case 1:
 		return &OrganizationsResponse{
-			OMPaginated:   OMPaginated{TotalCount: 1300, Links: []*Link{{Rel: "next"}}},
+			TotalCount: 1300, Links: []*Link{{Rel: "next"}},
 			Organizations: generateOrganizations(0, 500),
 		}, nil
 	case 2:
 		return &OrganizationsResponse{
-			OMPaginated:   OMPaginated{TotalCount: 1300, Links: []*Link{{Rel: "next"}}},
+			TotalCount: 1300, Links: []*Link{{Rel: "next"}},
 			Organizations: generateOrganizations(500, 500),
 		}, nil
 	case 3:
 		return &OrganizationsResponse{
-			OMPaginated:   OMPaginated{TotalCount: 1300},
+			TotalCount:    1300,
 			Organizations: generateOrganizations(1000, 300),
 		}, nil
 	}

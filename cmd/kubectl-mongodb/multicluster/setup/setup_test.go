@@ -268,11 +268,9 @@ func fakeClientMap(t *testing.T, flags common.Flags, existingKubeConfig []byte) 
 	clientMap := map[string]common.KubeClient{}
 	for _, clusterName := range append(slices.Clone(flags.MemberClusters), flags.CentralCluster) {
 		tokenSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("%s-token-secret", flags.ServiceAccount),
-				Namespace: flags.CentralClusterNamespace,
-			},
-			Type: corev1.SecretTypeServiceAccountToken,
+			Name:      fmt.Sprintf("%s-token-secret", flags.ServiceAccount),
+			Namespace: flags.CentralClusterNamespace,
+			Type:      corev1.SecretTypeServiceAccountToken,
 			Data: map[string][]byte{
 				"ca.crt": serviceAccountCA(clusterName),
 				"token":  fmt.Appendf(nil, "token: %s", clusterName),
@@ -283,13 +281,11 @@ func fakeClientMap(t *testing.T, flags common.Flags, existingKubeConfig []byte) 
 
 	if len(existingKubeConfig) > 0 {
 		_, err := clientMap[flags.CentralCluster].CoreV1().Secrets(flags.CentralClusterNamespace).Create(context.Background(), &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      common.KubeConfigSecretName,
-				Namespace: flags.CentralClusterNamespace,
-				// the label the tool sets, so --cleanup deletes this Secret like the real one
-				Labels: map[string]string{"multi-cluster": "true"},
-			},
-			Data: map[string][]byte{common.KubeConfigSecretKey: existingKubeConfig},
+			Name:      common.KubeConfigSecretName,
+			Namespace: flags.CentralClusterNamespace,
+			// the label the tool sets, so --cleanup deletes this Secret like the real one
+			Labels: map[string]string{"multi-cluster": "true"},
+			Data:   map[string][]byte{common.KubeConfigSecretKey: existingKubeConfig},
 		}, metav1.CreateOptions{})
 		require.NoError(t, err)
 	}
