@@ -1541,6 +1541,61 @@ func TestReconcile_RemovedPerClusterOperatorCleansPersistedTopology(t *testing.T
 	}
 }
 
+// Registering only this operator's own cluster must not change how a single-cluster
+// spec with an enabled metrics forwarder reconciles: its unnamed entry stays local,
+// with or without an index.
+func TestMetricsForwarder_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
+	const identity = "cluster-a"
+	for _, tc := range singleClusterSelfRegistrationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			mdb := newTestMongoDB(testMDBName, testNamespace, testProjectCMName, testGroupID)
+			search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
+			search.Spec.Clusters[0].Index = tc.index
+			search.Spec.Observability.MetricsForwarder.Mode = searchv1.MetricsForwarderModeEnabled
+			central := mock.NewEmptyFakeClientBuilder().
+				WithObjects(mdb, search, newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL), newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace)).
+				Build()
+
+			// An identity alone, with no registered member cluster, reconciles the legacy spec as usual.
+			r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, multicluster.NewProvider(), identity)
+			r.omRequester = newStubOMAgentRequester(testGroupID)
+			reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+			got := getMongoDBSearch(t, central, testNamespace, testSearchName)
+			require.NotNil(t, got.Status.MetricsForwarder)
+			require.Equal(t, status.PhaseRunning, got.Status.MetricsForwarder.Phase,
+				"the legacy spec must reconcile before registration; got msg=%q", got.Status.MetricsForwarder.Message)
+			require.Contains(t, got.Finalizers, util.SearchMetricsForwarderFinalizer)
+			require.Contains(t, getFullTopologyState(t, central, search).Clusters, "")
+			depKey := types.NamespacedName{Namespace: testNamespace, Name: search.MetricsForwarderDeploymentNameForCluster(0)}
+			dep := &appsv1.Deployment{}
+			require.NoError(t, central.Get(ctx, depKey, dep))
+			configHash := dep.Spec.Template.Annotations[metricsForwarderConfigHashAnnotation]
+			require.NotEmpty(t, configHash)
+
+			// A new mongot version changes the forwarder config, so only a forwarder that keeps reconciling rolls it out.
+			got.Status.Version = "1.1.0"
+			require.NoError(t, central.Status().Update(ctx, got))
+
+			// Register the operator's own cluster, and only that one, against the same resources.
+			registered := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, selfRegisteredMemberProvider(identity, central), identity)
+			registered.omRequester = newStubOMAgentRequester(testGroupID)
+			reconcileMetricsForwarder(t, registered, testNamespace, testSearchName)
+
+			got = getMongoDBSearch(t, central, testNamespace, testSearchName)
+			require.NotNil(t, got.Status.MetricsForwarder)
+			assert.Equal(t, status.PhaseRunning, got.Status.MetricsForwarder.Phase,
+				"self-registration must keep the single-cluster spec valid; got msg=%q", got.Status.MetricsForwarder.Message)
+			assert.Contains(t, got.Finalizers, util.SearchMetricsForwarderFinalizer, "the finalizer must be retained")
+			assert.Contains(t, getFullTopologyState(t, central, search).Clusters, "", "the local topology state must be retained")
+			// The phase can be left over from before registration, so check that the forwarder still reconciles.
+			require.NoError(t, central.Get(ctx, depKey, dep))
+			assert.NotEqual(t, configHash, dep.Spec.Template.Annotations[metricsForwarderConfigHashAnnotation],
+				"the forwarder must keep reconciling and roll out the new mongot version")
+		})
+	}
+}
+
 func TestReconcile_ScaleDown_DefersHostDeletionUntilPodTerminated(t *testing.T) {
 	// A mongot host must not be deregistered while its pod is actively terminating: the OTel forwarder
 	// keeps scraping until the process exits and OM would re-register the host. When a scaled-down pod

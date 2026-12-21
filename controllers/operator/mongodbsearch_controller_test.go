@@ -1891,6 +1891,68 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 	})
 }
 
+// singleClusterSelfRegistrationCases drive the tests that register only this operator's
+// own cluster against a single-cluster spec. They stay separate cases: without an index
+// the self-registered operator stops at a validation failure, which would hide the
+// cleanup or finalizer drop it performs once an index is set.
+var singleClusterSelfRegistrationCases = []struct {
+	name  string
+	index *int32
+}{
+	{name: "legacy spec without index"},
+	{name: "index 0 only", index: new(int32(0))},
+}
+
+// Registering only this operator's own cluster must not change how a single-cluster
+// spec reconciles: its unnamed entry stays local, with or without an index.
+func TestReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
+	const identity = "cluster-a"
+	for _, tc := range singleClusterSelfRegistrationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			search := newOperatorPerClusterMongoDBSearch("mdb-search", mock.TestNamespace)
+			search.Spec.Clusters = []searchv1.ClusterSpec{{Index: tc.index}} // the legacy shape: one unnamed entry
+			// Reconciling a replica set Search never creates the state ConfigMap, so seed one.
+			stateCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name:      searchcontroller.SearchStateCMName(search),
+				Namespace: search.Namespace,
+				Labels:    khandler.SearchOwnershipLabels(search, "", ""),
+			}}
+			c := mock.NewEmptyFakeClientBuilder().WithObjects(search, stateCM).Build()
+
+			// An identity alone, with no registered member cluster, reconciles the legacy spec as usual.
+			reconciler := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), identity)
+			got := driveSearchReconcileToRunning(ctx, t, reconciler, c, search, 5)
+			require.Equal(t, status.PhaseRunning, got.Status.Phase,
+				"the legacy spec must reconcile before registration; got %q (msg=%q)", got.Status.Phase, got.Status.Message)
+			live := []struct {
+				kind string
+				key  types.NamespacedName
+				obj  client.Object
+			}{
+				{"StatefulSet", search.StatefulSetNamespacedNameForCluster(0), &appsv1.StatefulSet{}},
+				{"headless Service", search.SearchServiceNamespacedNameForCluster(0), &corev1.Service{}},
+				{"proxy Service", search.ProxyServiceNamespacedNameForCluster(0), &corev1.Service{}},
+				{"state ConfigMap", client.ObjectKeyFromObject(stateCM), &corev1.ConfigMap{}},
+			}
+			for _, l := range live {
+				require.NoError(t, c.Get(ctx, l.key, l.obj), "%s must exist before registration", l.kind)
+			}
+
+			// Register the operator's own cluster, and only that one, against the same resources.
+			registered := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, selfRegisteredMemberProvider(identity, c), identity)
+			got = driveSearchReconcileToRunning(ctx, t, registered, c, search, 5)
+
+			assert.Equal(t, status.PhaseRunning, got.Status.Phase,
+				"self-registration must keep the single-cluster spec valid; got %q (msg=%q)", got.Status.Phase, got.Status.Message)
+			// The phase can be left over from before registration, so check the resources themselves.
+			for _, l := range live {
+				assert.NoError(t, c.Get(ctx, l.key, l.obj), "%s must survive self-registration", l.kind)
+			}
+		})
+	}
+}
+
 // Cluster-level proxy Service selector must match the label Envoy Deployment stamps on its Pods.
 func TestMongoDBSearchReconcile_MCSharded_CrossControllerLabelInvariant(t *testing.T) {
 	ctx := context.Background()

@@ -2336,6 +2336,58 @@ func TestEnvoyReconcile_ValidationFailure_NoLBConfigured_NoLBStatusWrite(t *test
 		"validation failure on a CR without spec.loadBalancer must not create a loadBalancer sub-status")
 }
 
+// Registering only this operator's own cluster must not change how a single-cluster
+// spec with a managed load balancer reconciles: its unnamed entry stays local, with
+// or without an index.
+func TestEnvoyReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
+	const identity = "cluster-a"
+	for _, tc := range singleClusterSelfRegistrationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			search := newMCEnvoySearch("mdb-search", "ns", "search-uid", searchv1.ClusterSpec{
+				Index:        tc.index,
+				LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot.example.com"}},
+			})
+			central := fake.NewClientBuilder().WithScheme(envoyTestScheme(t)).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
+
+			// An identity alone, with no registered member cluster, reconciles the legacy spec as usual.
+			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), identity)
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+			require.NoError(t, err)
+			got := &searchv1.MongoDBSearch{}
+			require.NoError(t, central.Get(ctx, search.NamespacedName(), got))
+			require.NotNil(t, got.Status.LoadBalancer)
+			require.Equal(t, status.PhaseRunning, got.Status.LoadBalancer.Phase,
+				"the legacy spec must reconcile before registration; got msg=%q", got.Status.LoadBalancer.Message)
+			live := []struct {
+				kind string
+				key  types.NamespacedName
+				obj  client.Object
+			}{
+				{"Envoy Deployment", types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: search.Namespace}, &appsv1.Deployment{}},
+				{"Envoy ConfigMap", types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(0), Namespace: search.Namespace}, &corev1.ConfigMap{}},
+			}
+			for _, l := range live {
+				require.NoError(t, central.Get(ctx, l.key, l.obj), "%s must exist before registration", l.kind)
+			}
+
+			// Register the operator's own cluster, and only that one, against the same resources.
+			registered := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider(identity, central), identity)
+			_, err = registered.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+			require.NoError(t, err)
+
+			require.NoError(t, central.Get(ctx, search.NamespacedName(), got))
+			require.NotNil(t, got.Status.LoadBalancer)
+			assert.Equal(t, status.PhaseRunning, got.Status.LoadBalancer.Phase,
+				"self-registration must keep the single-cluster spec valid; got msg=%q", got.Status.LoadBalancer.Message)
+			// The phase can be left over from before registration, so check the resources themselves.
+			for _, l := range live {
+				assert.NoError(t, central.Get(ctx, l.key, l.obj), "%s must survive self-registration", l.kind)
+			}
+		})
+	}
+}
+
 func TestReconcileForCluster_OperatorPerCluster_ShardedSource_RendersToProvidedClient(t *testing.T) {
 	scheme := envoyTestScheme(t)
 	central := fake.NewClientBuilder().WithScheme(scheme).Build()
