@@ -14,15 +14,21 @@ docker/mongodb-kubernetes-database/content/mongodb-mms-automation-agent-version.
 docker/mongodb-kubernetes-database/content/readinessprobe
 docker/mongodb-enterprise-ops-manager/scripts/mmsconfiguration
 docker/mongodb-kubernetes-tests/public
+docker/mongodb-kubernetes-tests/kubectl-mongodb
 
 my-*
 .vscode
 .env
+/.devcontainer/compose.generated.yml
+/.devcontainer/compose.user.yml
+/.devcontainer/scripts/*/*.user.sh
+/.devcontainer/devcontainer-lock.json
 data
 cache
 **/__pycache__
 **/myenv
 **/venv*/
+**/.venv*/
 venv
 *.bak
 **/pytest_cache/
@@ -76,8 +82,8 @@ _.yaml
 
 # Things we built or download for the e2e tests & local dev
 /mongodb-kubernetes
-/kubectl-mongodb
-/kubectl-mongodb_*
+kubectl-mongodb
+kubectl-mongodb_*
 multi-cluster-kube-config-creator*
 istio-*
 .multi_cluster_local_test_files
@@ -112,4 +118,7 @@ scripts/code_snippets/tests/outputs/*
 
 # mckci binary (built at repo root by `go build ./cmd/mckci`)
 /mckci
+
+# AWS CLI v2 install tree (scripts/evergreen/setup_aws.sh installs it at the repo root)
+/aws-cli/
 

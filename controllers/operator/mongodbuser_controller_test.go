@@ -32,8 +32,8 @@ import (
 )
 
 func TestSettingUserStatus_ToPending_IsFilteredOut(t *testing.T) {
-	userInUpdatedPhase := &userv1.MongoDBUser{ObjectMeta: metav1.ObjectMeta{Name: "mms-user", Namespace: mock.TestNamespace}, Status: userv1.MongoDBUserStatus{Common: status.Common{Phase: status.PhaseUpdated}}}
-	userInPendingPhase := &userv1.MongoDBUser{ObjectMeta: metav1.ObjectMeta{Name: "mms-user", Namespace: mock.TestNamespace}, Status: userv1.MongoDBUserStatus{Common: status.Common{Phase: status.PhasePending}}}
+	userInUpdatedPhase := &userv1.MongoDBUser{Name: "mms-user", Namespace: mock.TestNamespace, Status: userv1.MongoDBUserStatus{Common: status.Common{Phase: status.PhaseUpdated}}}
+	userInPendingPhase := &userv1.MongoDBUser{Name: "mms-user", Namespace: mock.TestNamespace, Status: userv1.MongoDBUserStatus{Common: status.Common{Phase: status.PhasePending}}}
 
 	predicates := watch.PredicatesForUser()
 	updateEvent := event.UpdateEvent{
@@ -61,7 +61,7 @@ func TestUserIsAdded_ToAutomationConfig_OnSuccessfulReconciliation(t *testing.T)
 	assert.Nil(t, err, "there should be no error on successful reconciliation")
 	assert.Equal(t, expected, actual, "there should be a successful reconciliation if the password is a valid reference")
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 
 	// the automation config should have been updated during reconciliation
 	assert.Len(t, ac.Auth.Users, 1, "the MongoDBUser should have been added to the AutomationConfig")
@@ -113,7 +113,7 @@ func TestNoChange_InAC_After_Same_User_Reconciliation(t *testing.T) {
 	assert.Nil(t, err, "there should be no error on successful reconciliation")
 	assert.Equal(t, okReconcileResult, actual, "there should be a successful reconciliation if the password is a valid reference")
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	// since underlying implmentation of ReadAutomationConfig just has reference to automation config
 	// it's better to deep copy this version of AC so that it can be used to compare later.
 	originalAC, err := DeepCopy(ac)
@@ -133,7 +133,7 @@ func TestNoChange_InAC_After_Same_User_Reconciliation(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, okReconcileResult, reconcileResult)
 
-	acAfterSecondReconcile, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	acAfterSecondReconcile, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	// verify that the automation cnofig has not been changed because we ran reconciliation second time with the same user
 	assert.True(t, acAfterSecondReconcile.EqualsWithoutDeployment(*originalAC), "Automation config before the second reconciliation and after the second reconciliation should be same")
 }
@@ -213,7 +213,7 @@ func TestUserIsUpdated_IfNonIdentifierFieldIsUpdated_OnSuccessfulReconciliation(
 	assert.Nil(t, err, "there should be no error on successful reconciliation")
 	assert.Equal(t, expected, actual, "there should be a successful reconciliation if the password is a valid reference")
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 
 	assert.Len(t, ac.Auth.Users, 1, "we should still have a single MongoDBUser, no users should have been deleted")
 	_, updatedUser := ac.Auth.GetUser("my-user", "admin")
@@ -248,7 +248,7 @@ func TestUserIsReplaced_IfIdentifierFieldsAreChanged_OnSuccessfulReconciliation(
 	assert.Nil(t, err, "there should be no error on successful reconciliation")
 	assert.Equal(t, expected, actual, "there should be a successful reconciliation if the password is a valid reference")
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 
 	assert.Len(t, ac.Auth.Users, 2, "we should have a new user with the updated fields and a nil value for the deleted user")
 	assert.False(t, ac.Auth.HasUser("my-user", "admin"), "the deleted user should no longer be present")
@@ -283,7 +283,7 @@ func TestRetriesReconciliation_IfNoPasswordSecretExists(t *testing.T) {
 	assert.Equal(t, expected, actual, "the reconciliation should be retried as there is no password")
 
 	connection := omConnectionFactory.GetConnection()
-	ac, _ := connection.ReadAutomationConfig()
+	ac, _ := connection.ReadAutomationConfig(ctx)
 
 	assert.Len(t, ac.Auth.Users, 0, "the MongoDBUser should not have been added to the AutomationConfig")
 }
@@ -307,7 +307,7 @@ func TestRetriesReconciliation_IfPasswordSecretExists_ButHasNoPassword(t *testin
 	assert.Equal(t, expected, actual, "the reconciliation should be retried as there is a secret, but the key contains no password")
 
 	connection := omConnectionFactory.GetConnection()
-	ac, _ := connection.ReadAutomationConfig()
+	ac, _ := connection.ReadAutomationConfig(ctx)
 
 	assert.Len(t, ac.Auth.Users, 0, "the MongoDBUser should not have been added to the AutomationConfig")
 }
@@ -344,7 +344,7 @@ func AssertAuthModeTest(ctx context.Context, t *testing.T, mode mdbv1.AuthMode) 
 	actual, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: kube.ObjectKey(user.Namespace, user.Name)})
 
 	// reconciles if a $external user creation is attempted with no configured backends.
-	expected := reconcile.Result{Requeue: false, RequeueAfter: 10 * time.Second}
+	expected := reconcile.Result{RequeueAfter: 10 * time.Second}
 
 	assert.NoError(t, err)
 	assert.Equal(t, expected, actual)
@@ -373,7 +373,7 @@ func TestScramShaUserReconciliation_CreatesAgentUsers(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, expected, actual)
 
-	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 
 	assert.Len(t, ac.Auth.Users, 1, "users list should contain 1 user just added")
@@ -463,7 +463,7 @@ func TestFinalizerIsAdded_WhenUserIsCreated(t *testing.T) {
 	assert.Nil(t, err, "there should be no error on successful reconciliation")
 	assert.Equal(t, expected, actual, "there should be a successful reconciliation if the password is a valid reference")
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 
 	// the automation config should have been updated during reconciliation
 	assert.Len(t, ac.Auth.Users, 1, "the MongoDBUser should have been added to the AutomationConfig")
@@ -678,7 +678,7 @@ func TestFinalizerIsRemoved_WhenUserIsDeleted(t *testing.T) {
 	assert.Nil(t, err, "there should be no error on successful reconciliation")
 	assert.Equal(t, expected, actual, "there should be a successful reconciliation if the password is a valid reference")
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 
 	// the automation config should have been updated during reconciliation
 	assert.Len(t, ac.Auth.Users, 1, "the MongoDBUser should have been added to the AutomationConfig")
@@ -751,7 +751,7 @@ func BuildAuthenticationEnabledReplicaSet(ctx context.Context, t *testing.T, aut
 
 	reconciler, client, omConnectionFactory := defaultUserReconciler(ctx, user)
 	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
-		_ = connection.ReadUpdateAutomationConfig(func(ac *om.AutomationConfig) error {
+		_ = connection.ReadUpdateAutomationConfig(ctx, func(ac *om.AutomationConfig) error {
 			ac.Auth.DeploymentAuthMechanisms = append(ac.Auth.DeploymentAuthMechanisms, automationConfigOption)
 			return nil
 		}, nil)
@@ -768,7 +768,7 @@ func BuildAuthenticationEnabledReplicaSet(ctx context.Context, t *testing.T, aut
 	_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: kube.ObjectKey(user.Namespace, user.Name)})
 	assert.NoError(t, err)
 
-	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 
 	return ac
@@ -777,7 +777,7 @@ func BuildAuthenticationEnabledReplicaSet(ctx context.Context, t *testing.T, aut
 // createUserControllerConfigMap creates a configmap with credentials present
 func createUserControllerConfigMap(ctx context.Context, client client.Client) {
 	_ = client.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: om.TestGroupName, Namespace: mock.TestNamespace},
+		Name: om.TestGroupName, Namespace: mock.TestNamespace,
 		Data: map[string]string{
 			util.OmBaseUrl:     om.TestURL,
 			util.OmOrgId:       om.TestOrgID,
@@ -802,7 +802,7 @@ func createPasswordSecret(ctx context.Context, client client.Client, secretRef u
 
 func createPasswordSecretInNamespace(ctx context.Context, client client.Client, secretRef userv1.SecretKeyRef, password string, namespace string) {
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: secretRef.Name, Namespace: namespace},
+		Name: secretRef.Name, Namespace: namespace,
 		Data: map[string][]byte{
 			secretRef.Key: []byte(password),
 		},
@@ -828,9 +828,9 @@ func userReconcilerWithAuthMode(ctx context.Context, user *userv1.MongoDBUser, a
 	memberClusterMap := getFakeMultiClusterMap(omConnectionFactory)
 	reconciler := newMongoDBUserReconciler(ctx, kubeClient, omConnectionFactory.GetConnectionFunc, memberClusterMap, testBackupEnableDelay)
 	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
-		_ = connection.ReadUpdateAutomationConfig(func(ac *om.AutomationConfig) error {
+		_ = connection.ReadUpdateAutomationConfig(ctx, func(ac *om.AutomationConfig) error {
 			ac.Auth.DeploymentAuthMechanisms = append(ac.Auth.DeploymentAuthMechanisms, authMode)
-			// Enabling auth as it's required to be enabled for the user controller to proceed
+
 			ac.Auth.Disabled = false
 			return nil
 		}, nil)
@@ -856,18 +856,8 @@ func (b *MongoDBUserBuilder) SetConnectionStringSecretName(name string) *MongoDB
 	return b
 }
 
-func (b *MongoDBUserBuilder) SetPasswordRef(secretName, key string) *MongoDBUserBuilder {
-	b.passwordRef = userv1.SecretKeyRef{Name: secretName, Key: key}
-	return b
-}
-
 func (b *MongoDBUserBuilder) SetMongoDBResourceName(name string) *MongoDBUserBuilder {
 	b.mongodbResourceName = name
-	return b
-}
-
-func (b *MongoDBUserBuilder) SetUsername(username string) *MongoDBUserBuilder {
-	b.username = username
 	return b
 }
 
@@ -886,18 +876,8 @@ func (b *MongoDBUserBuilder) SetConnectionStringDatabase(db string) *MongoDBUser
 	return b
 }
 
-func (b *MongoDBUserBuilder) SetProject(project string) *MongoDBUserBuilder {
-	b.project = project
-	return b
-}
-
 func (b *MongoDBUserBuilder) SetResourceName(resourceName string) *MongoDBUserBuilder {
 	b.resourceName = resourceName
-	return b
-}
-
-func (b *MongoDBUserBuilder) SetRoles(roles []userv1.Role) *MongoDBUserBuilder {
-	b.roles = roles
 	return b
 }
 
@@ -934,10 +914,8 @@ func (b *MongoDBUserBuilder) Build() *userv1.MongoDBUser {
 	}
 
 	return &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      b.resourceName,
-			Namespace: b.namespace,
-		},
+		Name:      b.resourceName,
+		Namespace: b.namespace,
 		Spec: userv1.MongoDBUserSpec{
 			Roles:                      b.roles,
 			PasswordSecretKeyRef:       b.passwordRef,
@@ -992,7 +970,7 @@ func TestMdbUserIndexBuilder(t *testing.T) {
 	}{
 		"explicit namespace and name": {
 			user: &userv1.MongoDBUser{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "user-ns", Name: "u"},
+				Namespace: "user-ns", Name: "u",
 				Spec: userv1.MongoDBUserSpec{
 					MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "foo", Namespace: "bar"},
 				},
@@ -1001,7 +979,7 @@ func TestMdbUserIndexBuilder(t *testing.T) {
 		},
 		"empty namespace defaults to user's own namespace": {
 			user: &userv1.MongoDBUser{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "user-ns", Name: "u"},
+				Namespace: "user-ns", Name: "u",
 				Spec: userv1.MongoDBUserSpec{
 					MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "foo"},
 				},
@@ -1010,8 +988,8 @@ func TestMdbUserIndexBuilder(t *testing.T) {
 		},
 		"empty name returns nil": {
 			user: &userv1.MongoDBUser{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "user-ns", Name: "u"},
-				Spec:       userv1.MongoDBUserSpec{},
+				Namespace: "user-ns", Name: "u",
+				Spec: userv1.MongoDBUserSpec{},
 			},
 			want: nil,
 		},
@@ -1028,21 +1006,21 @@ func TestEnqueueUsersForMongoDBRef(t *testing.T) {
 	ctx := context.Background()
 
 	userA1 := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "u-a-1", Namespace: "ns-1"},
+		Name: "u-a-1", Namespace: "ns-1",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "alice",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-a", Namespace: "ns-1"},
 		},
 	}
 	userA2 := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "u-a-2", Namespace: "ns-1"},
+		Name: "u-a-2", Namespace: "ns-1",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "alex",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-a", Namespace: "ns-1"},
 		},
 	}
 	userB := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "u-b-1", Namespace: "ns-1"},
+		Name: "u-b-1", Namespace: "ns-1",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "bob",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-b", Namespace: "ns-1"},
@@ -1066,7 +1044,7 @@ func TestEnqueueUsersForMongoDBRef_NoMatch_ReturnsEmpty(t *testing.T) {
 	ctx := context.Background()
 
 	user := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "u-1", Namespace: "ns-1"},
+		Name: "u-1", Namespace: "ns-1",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "alice",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-a", Namespace: "ns-1"},
@@ -1089,7 +1067,7 @@ func TestEnqueueUsersForMongoDBRef_CrossNamespace(t *testing.T) {
 	// User lives in user-ns but references an MDB in mdb-ns. The index
 	// builder must store the ref's namespace, not the user's.
 	user := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "cross-u", Namespace: "user-ns"},
+		Name: "cross-u", Namespace: "user-ns",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "alice",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-x", Namespace: "mdb-ns"},
@@ -1097,7 +1075,7 @@ func TestEnqueueUsersForMongoDBRef_CrossNamespace(t *testing.T) {
 	}
 	// Decoy user in user-ns referencing a same-named MDB in user-ns.
 	decoy := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "decoy-u", Namespace: "user-ns"},
+		Name: "decoy-u", Namespace: "user-ns",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "bob",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-x", Namespace: "user-ns"},
@@ -1133,10 +1111,8 @@ func TestUpdateConnectionStringSecret_RejectsUnownedPreExistingSecret(t *testing
 	// Pre-create a Secret with the custom name, no controller owner at all,
 	// containing canary data that should NOT be overwritten.
 	preExistingSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "victim-app-secret",
-			Namespace: mock.TestNamespace,
-		},
+		Name:      "victim-app-secret",
+		Namespace: mock.TestNamespace,
 		Data: map[string][]byte{
 			"original-data": []byte("do-not-overwrite"),
 		},

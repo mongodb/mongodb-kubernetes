@@ -26,6 +26,7 @@ from tests.common.search.connectivity import (
     paging_baseline_and_fault,
     wait_for_mongot_pvcs_deleted,
     wait_for_mongot_statefulset_drained,
+    wait_for_oneshot_search_serving,
     wait_for_pods_by_label_replaced,
 )
 from tests.common.search.rs_search_helper import mc_rs_search_tester, mc_rs_search_tester_for_cluster_member
@@ -69,6 +70,13 @@ class TestSampleData(SearchSampleDataAndIndexTests):
 
     def user_tester(self, namespace: str):
         return mc_rs_search_tester(MDBS_NAME, namespace, MDB.user_name, MDB.user_password)
+
+    def wait_for_search_serving(self, namespace: str) -> None:
+        # Each cluster has its own mongot, so index readiness on the source doesn't
+        # prove every cluster finished its initial sync.
+        _wait_for_all_clusters_serving(
+            namespace, get_member_cluster_clients(), timeout=300, context="after index ready"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +193,8 @@ class TestSearchConnectivityToolMC:
                 mdbs.assert_reaches_phase(Phase.Running, timeout=1200)
                 logger.info(f"{outage_label}: restored per-cluster replicas, MDBS back to Running")
 
+            wait_for_oneshot_search_serving(tool, context=f"{outage_label} after mongot restore")
+
     def test_paging_through_per_cluster_envoy_restart(
         self,
         namespace: str,
@@ -194,6 +204,8 @@ class TestSearchConnectivityToolMC:
         disruption while the other clusters keep serving, then wait for the replacements.
         """
         helper = _mc_helper(namespace, member_cluster_clients)
+        _wait_for_all_clusters_serving(namespace, member_cluster_clients, context="precondition")
+
         for outage_mcc in member_cluster_clients:
             outage_idx = helper.cluster_index(outage_mcc.cluster_name)
             outage_label = f"{outage_mcc.cluster_name}/idx={outage_idx}"
@@ -231,6 +243,7 @@ class TestSearchConnectivityToolMC:
                 api_client=outage_mcc.api_client,
                 timeout=180,
             )
+            wait_for_oneshot_search_serving(tool, context=f"{outage_label} after envoy restart")
             logger.info(f"{outage_label}: envoy pods replaced, scenario complete")
 
     def test_single_cluster_mongot_outage_preserves_other_clusters(
@@ -313,3 +326,20 @@ def _direct_user_connectivity_tool(namespace: str, cluster_index: int, member_in
             MDBS_NAME, namespace, cluster_index, member_index, MDB.user_name, MDB.user_password
         )
     )
+
+
+def _wait_for_all_clusters_serving(
+    namespace: str,
+    member_cluster_clients: List[MultiClusterClient],
+    *,
+    context: str,
+    timeout: float = 60.0,
+) -> None:
+    helper = _mc_helper(namespace, member_cluster_clients)
+    for mcc in member_cluster_clients:
+        idx = helper.cluster_index(mcc.cluster_name)
+        wait_for_oneshot_search_serving(
+            _direct_user_connectivity_tool(namespace, idx),
+            timeout=timeout,
+            context=f"{context}: cluster {mcc.cluster_name}/idx={idx}",
+        )

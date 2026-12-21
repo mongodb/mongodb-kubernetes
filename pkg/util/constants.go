@@ -1,7 +1,6 @@
 package util
 
 import (
-	"strings"
 	"time"
 )
 
@@ -129,6 +128,12 @@ const (
 	// AgentCertMountPath defines where in the Pod the ca cert will be mounted.
 	AgentCertMountPath = PvcMmsHomeMountPath + "/" + AgentSecretName
 
+	// Agent startup settings file, shared by the Enterprise and Community operators.
+	AgentSettingsFileName = "automation-agent.conf"
+	AgentSettingsVolume   = "agent-settings"
+	AgentSettingsPath     = "/etc/mongodb-agent"
+	AgentSettingsHash     = "mongodb.com/agent-startup-config-hash"
+
 	// Key used in concatenated pem secrets to denote the hash of the latest certificate
 	LatestHashSecretKey   = "latestHash"
 	PreviousHashSecretKey = "previousHash"
@@ -137,8 +142,9 @@ const (
 	FsGroup   = 2000
 
 	// Service accounts
-	OpsManagerServiceAccount = "mongodb-kubernetes-ops-manager"
-	MongoDBServiceAccount    = "mongodb-kubernetes-database-pods"
+	OpsManagerServiceAccount       = "mongodb-kubernetes-ops-manager"
+	MongoDBServiceAccount          = "mongodb-kubernetes-database-pods"
+	MetricsForwarderServiceAccount = "mongodb-kubernetes-metrics-forwarder"
 
 	// Authentication
 	AgentSecretName                   = "agent-certs"
@@ -193,7 +199,7 @@ const (
 	InitDatabaseImageUrlEnv          = "INIT_DATABASE_IMAGE_REPOSITORY"
 	OpsManagerPullPolicy             = "OPS_MANAGER_IMAGE_PULL_POLICY"
 	NonStaticDatabaseEnterpriseImage = "MONGODB_ENTERPRISE_DATABASE_IMAGE"
-	AutomationAgentImagePullPolicy   = "IMAGE_PULL_POLICY"
+	ImagePullPolicyEnv               = "IMAGE_PULL_POLICY"
 	ImagePullSecrets                 = "IMAGE_PULL_SECRETS" //nolint
 	OmOperatorEnv                    = "OPERATOR_ENV"
 	MemberListConfigMapName          = OperatorName + "-member-list"
@@ -215,6 +221,10 @@ const (
 	AgentImageUrlEnv              = "MDB_AGENT_IMAGE_REPOSITORY"
 	AgentImageUrlDefault          = "quay.io/mongodb/mongodb-agent"
 	AgentImageEnv                 = "AGENT_IMAGE"
+
+	// MongodbProxyImageEnv is the full reference (registry/name:tag or digest) of the mongodb-proxy image.
+	// The image is mounted as an OCI image volume into the container that runs mongod/mongos.
+	MongodbProxyImageEnv = "MDB_MONGODB_PROXY_IMAGE"
 
 	MdbWebhookRegisterConfigurationEnv = "MDB_WEBHOOK_REGISTER_CONFIGURATION"
 	MdbWebhookPortEnv                  = "MDB_WEBHOOK_PORT"
@@ -262,18 +272,38 @@ const (
 	DefaultS3MaxConnections = 50
 
 	// Ops Manager related constants
-	OmPropertyPrefix           = "OM_PROP_"
-	MmsJvmParamEnvVar          = "CUSTOM_JAVA_MMS_UI_OPTS"
-	BackupDaemonJvmParamEnvVar = "CUSTOM_JAVA_DAEMON_OPTS"
-	GenKeyPath                 = "/mongodb-ops-manager/.mongodb-mms"
-	LatestOmVersion            = "5.0"
-	AppDBAutomationConfigKey   = "cluster-config.json"
-	DefaultAppDbPasswordKey    = "password"
-	AppDbConnectionStringKey   = "connectionString"
-	AppDbProjectIdKey          = "projectId"
+	OmPropertyPrefix                   = "OM_PROP_"
+	MmsJvmParamEnvVar                  = "CUSTOM_JAVA_MMS_UI_OPTS"
+	BackupDaemonJvmParamEnvVar         = "CUSTOM_JAVA_DAEMON_OPTS"
+	GenKeyPath                         = "/mongodb-ops-manager/.mongodb-mms"
+	LatestOmVersion                    = "5.0"
+	AppDBAutomationConfigKey           = "cluster-config.json"
+	DefaultAppDbPasswordKey            = "password"
+	DefaultOpsManagerLicenseKey        = "license"
+	DefaultOpsManagerReleaseReceiptKey = "release-receipt"
+	AppDbConnectionStringKey           = "connectionString"
+	AppDbProjectIdKey                  = "projectId"
 	// Immutable backups were introduced in 8.0.19
 	// This variable is used for validating the OM version when an s3 store with object lock is configured
 	MinimumVersionImmutableBackup = "8.0.19"
+
+	// S3 object lock retention settings (objectRetentionDays/objectRetentionMode) were
+	// introduced in 8.0.27; older versions reject them with INVALID_ATTRIBUTE.
+	// This variable is used both for validating the OM version when retention is configured
+	// and for omitting the fields from the OM API payload on older versions.
+	MinimumVersionS3ObjectLockRetention = "8.0.27"
+
+	// S3 Object Lock for OpLog stores (objectLockEnabled and the retention fields on
+	// spec.backup.s3OpLogStores) was introduced in 8.0.28 — later than for snapshot
+	// stores (8.0.19/8.0.27). Older versions reject objectLockEnabled on the OpLog S3
+	// config endpoint with INVALID_ATTRIBUTE.
+	MinimumVersionS3OpLogObjectLock = "8.0.28"
+
+	// From these versions (CLOUDP-470804), Ops Manager reads the S3 Object Lock settings from
+	// the bucket, ignores objectLockEnabled and the retention fields, and accepts
+	// portableBackupEnabled. 9.0.0 and 9.0.1 predate the change.
+	MinimumVersionS3BucketDerivedObjectLock80 = "8.0.28"
+	MinimumVersionS3BucketDerivedObjectLock90 = "9.0.2"
 
 	// Below is a list of non-persistent PV and PVCs for OpsManager
 	OpsManagerPvcNameData       = "data"
@@ -314,11 +344,17 @@ const (
 
 	TLSCertMountPath = PvcMmsHomeMountPath + "/tls"
 	TLSCaMountPath   = PvcMmsHomeMountPath + "/tls/ca"
+	// TLSClusterCaMountPath is where the operator-owned client-category CA bundle
+	// ConfigMap is mounted in managed-certificate mode. Wired to mongod's
+	// net.tls.clusterCAFile.
+	TLSClusterCaMountPath = PvcMmsHomeMountPath + "/tls/clusterca"
 
 	// Annotation keys used by the operator
-	LastAchievedSpec        = "mongodb.com/v1.lastSuccessfulConfiguration"
-	LastAchievedRsMemberIds = "mongodb.com/v1.lastAchievedRsMemberIds"
-	LastConfiguredRoles     = "mongodb.com/v1.lastConfiguredRoles"
+	LastAchievedSpec                = "mongodb.com/v1.lastSuccessfulConfiguration"
+	LastAchievedRsMemberIds         = "mongodb.com/v1.lastAchievedRsMemberIds"
+	LastConfiguredRoles             = "mongodb.com/v1.lastConfiguredRoles"
+	LicenseRotateIdentityAnnotation = "mongodb.com/license-rotate-identity"
+	LicenseRecomputeAnnotation      = "mongodb.com/license-recompute"
 
 	// Migration annotation keys. MigrationDryRunAnnotation triggers migration dry-run mode: when set to "true"
 	// on a MongoDB CR, the operator launches a connectivity validation Job instead of performing the
@@ -326,6 +362,19 @@ const (
 	// MigrateToolVersionAnnotation records the version of the import tool that generated the resource.
 	MigrationDryRunAnnotation    = "mongodb.com/migration-dry-run"
 	MigrateToolVersionAnnotation = "mongodb.com/migrate-tool-version"
+
+	// PrunePreviousCAAnnotation asks the operator to drop the CAs that it retains in the managed CA
+	// trust bundles from previously published bundles after a CA rotation. Accepted values are "true"
+	// (both categories), "server" or "client" (only that category); any other value is ignored.
+	// On a MongoDBOpsManager the accepted values are "true" or a comma-separated list of
+	// "om", "appdb", "backup".
+	PrunePreviousCAAnnotation = "mongodb.com/prune-previous-ca"
+
+	// CABundlePublishedAtAnnotation records, as RFC3339 in UTC, when the latest contents of an
+	// operator-managed CA trust bundle were published to its ConfigMap. Consumers that read the
+	// bundle from a fixed file path in a mounted ConfigMap wait until the kubelet has had time to
+	// propagate the update before they act on the new bundle.
+	CABundlePublishedAtAnnotation = "mongodb.com/ca-bundle-published-at"
 
 	// DisableReconciliationAnnotation when set to "true" on a CR, short-circuits
 	// the reconciler: it returns Result{} + nil without mutating any owned objects.
@@ -376,7 +425,38 @@ const (
 	UserFinalizer = "mongodb.com/v1.userRemovalFinalizer"
 
 	SearchMetricsForwarderFinalizer = "mongodb.com/v1.searchMongotHostsRemovalFinalizer"
+
+	// The MongoDB finalizers keep their CR until cleanup finishes. Without them,
+	// a delete can race a reconcile that re-adds the deployment and leaves SCRAM auth behind.
+	MongoDBFinalizer             = "mongodb.com/v1.mongoDBRemovalFinalizer"
+	MongoDBMultiClusterFinalizer = "mongodb.com/v1.mongoDBMultiClusterRemovalFinalizer"
+
+	OpsManagerLicenseFinalizer = "mongodb.com/v1.opsManagerLicenseRemovalFinalizer"
 )
+
+const (
+	MongoDBResourceOwnerLabel             = "mongodb.com/v1.mongodbResourceOwner"
+	MongoDBOpsManagerResourceOwnerLabel   = "mongodb.com/v1.mongodbOpsManagerResourceOwner"
+	MongoDBMultiClusterResourceOwnerLabel = "mongodbmulticluster"
+
+	// ManagedCertificateOwnerUIDLabel is the label operator-managed certificates put on the objects
+	// they create, holding the UID of the resource they were created for.
+	ManagedCertificateOwnerUIDLabel = "mongodb.com/v1.managedCertificateOwnerUID"
+)
+
+const (
+	// ManagedCertificateAllowedIssuersEnv is used to configure the list of issuers that can be used as issuerRef
+	// in managed certificate feature. The value is a comma-separated list of "Kind/name"
+	// entries (Issuer or ClusterIssuer). An entry without a kind means Issuer. Empty means any
+	// issuer is allowed. The helm chart sets it from security.managedCertificate.allowedIssuers helm field.
+	ManagedCertificateAllowedIssuersEnv = "MDB_MANAGED_CERTIFICATE_ALLOWED_ISSUERS"
+)
+
+var mongoDBOwnerLabels = []string{
+	MongoDBResourceOwnerLabel,
+	MongoDBOpsManagerResourceOwnerLabel,
+	MongoDBMultiClusterResourceOwnerLabel,
+}
 
 type OperatorEnvironment string
 
@@ -397,13 +477,7 @@ const (
 // "operator specific" part of the version tag
 var OperatorVersion string
 
-var LogAutomationConfigDiff string
-
 var OfficialMongodbRepoUrls = []string{"docker.io/mongodb", "quay.io/mongodb"}
-
-func ShouldLogAutomationConfigDiff() bool {
-	return strings.EqualFold(LogAutomationConfigDiff, "true")
-}
 
 const (
 	TWENTY_FOUR_HOURS = 24 * time.Hour

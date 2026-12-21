@@ -2,6 +2,7 @@ package statefulset
 
 import (
 	"context"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -55,12 +56,8 @@ type VolumeMountData struct {
 func CreateVolumeFromConfigMap(name, sourceName string, options ...func(v *corev1.Volume)) corev1.Volume {
 	volume := &corev1.Volume{
 		Name: name,
-		VolumeSource: corev1.VolumeSource{
-			ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{
-					Name: sourceName,
-				},
-			},
+		ConfigMap: &corev1.ConfigMapVolumeSource{
+			Name: sourceName,
 		},
 	}
 
@@ -74,11 +71,9 @@ func CreateVolumeFromSecret(name, sourceName string, options ...func(v *corev1.V
 	permission := int32(416)
 	volumeMount := &corev1.Volume{
 		Name: name,
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName:  sourceName,
-				DefaultMode: &permission,
-			},
+		Secret: &corev1.SecretVolumeSource{
+			SecretName:  sourceName,
+			DefaultMode: &permission,
 		},
 	}
 	for _, option := range options {
@@ -90,10 +85,8 @@ func CreateVolumeFromSecret(name, sourceName string, options ...func(v *corev1.V
 func CreateVolumeFromEmptyDir(name string) corev1.Volume {
 	return corev1.Volume{
 		Name: name,
-		VolumeSource: corev1.VolumeSource{
-			// No options EmptyDir means default storage medium and size.
-			EmptyDir: &corev1.EmptyDirVolumeSource{},
-		},
+		// No options EmptyDir means default storage medium and size.
+		EmptyDir: &corev1.EmptyDirVolumeSource{},
 	}
 }
 
@@ -262,14 +255,6 @@ func WithVolumeClaim(name string, f func(*corev1.PersistentVolumeClaim)) Modific
 	}
 }
 
-func WithVolumeClaimTemplates(pv []corev1.PersistentVolumeClaim) Modification {
-	pvCopy := make([]corev1.PersistentVolumeClaim, len(pv))
-	copy(pvCopy, pv)
-	return func(set *appsv1.StatefulSet) {
-		set.Spec.VolumeClaimTemplates = pvCopy
-	}
-}
-
 func WithCustomSpecs(spec appsv1.StatefulSetSpec) Modification {
 	return func(set *appsv1.StatefulSet) {
 		set.Spec = merge.StatefulSetSpecs(set.Spec, spec)
@@ -313,4 +298,10 @@ func ResetUpdateStrategy(ctx context.Context, mdb annotations.Versioned, kubeCli
 		sts.Spec.UpdateStrategy.Type = appsv1.RollingUpdateStatefulSetStrategyType
 	})
 	return err
+}
+
+func IsOwnedBy(sts *appsv1.StatefulSet, owner metav1.Object) bool {
+	return slices.ContainsFunc(sts.OwnerReferences, func(ref metav1.OwnerReference) bool {
+		return ref.UID == owner.GetUID()
+	})
 }

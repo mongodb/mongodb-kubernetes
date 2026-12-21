@@ -9,6 +9,7 @@ import (
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1"
 	"github.com/mongodb/mongodb-kubernetes/pkg/authentication/authtypes"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/constants"
 )
 
@@ -44,6 +45,10 @@ func validateSpec(mdb mdbv1.MongoDBCommunity, log *zap.SugaredLogger) error {
 	}
 
 	if err := validateStatefulSet(mdb); err != nil {
+		return err
+	}
+
+	if err := validateAgentSettings(mdb); err != nil {
 		return err
 	}
 
@@ -145,6 +150,11 @@ func validateArbiterSpec(mdb mdbv1.MongoDBCommunity) error {
 	if mdb.Spec.Arbiters < 0 {
 		return fmt.Errorf("number of arbiters must be greater or equal than 0")
 	}
+	// Zero members and zero arbiters scales the replica set down to no Pods while keeping
+	// the resource, its volumes and its secrets, for example to stop it outside working hours.
+	if mdb.Spec.Members == 0 && mdb.Spec.Arbiters == 0 {
+		return nil
+	}
 	if mdb.Spec.Arbiters >= mdb.Spec.Members {
 		return fmt.Errorf("number of arbiters specified (%v) is greater or equal than the number of members in the replicaset (%v). At least one member must not be an arbiter", mdb.Spec.Arbiters, mdb.Spec.Members)
 	}
@@ -205,5 +215,18 @@ func validateStatefulSet(mdb mdbv1.MongoDBCommunity) error {
 		return fmt.Errorf("spec.statefulset.spec.replicas has to be equal to spec.members")
 	}
 
+	return nil
+}
+
+// validateAgentSettings rejects values that would add extra lines to the agent settings file.
+func validateAgentSettings(mdb mdbv1.MongoDBCommunity) error {
+	for _, field := range []struct{ name, value string }{
+		{"spec.agent.logFile", mdb.Spec.AgentConfiguration.LogFile},
+		{"spec.agent.logLevel", string(mdb.Spec.AgentConfiguration.LogLevel)},
+	} {
+		if util.ContainsLineBreakOrNUL(field.value) {
+			return fmt.Errorf("%s must not contain a line break or NUL byte", field.name)
+		}
+	}
 	return nil
 }

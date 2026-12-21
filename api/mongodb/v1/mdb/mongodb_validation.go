@@ -34,11 +34,21 @@ var _ admission.CustomValidator = &MongoDBValidator{}
 // ValidateCreate and ValidateUpdate should be the same if we intend to do this
 // on every reconciliation as well
 func (m *MongoDBValidator) ValidateCreate(_ context.Context, obj runtime.Object) (warnings admission.Warnings, err error) {
-	return nil, obj.(*MongoDB).ProcessValidationsOnReconcile(nil)
+	mdb := obj.(*MongoDB)
+	return standaloneDeprecationWarnings(mdb), mdb.ProcessValidationsOnReconcile(nil)
 }
 
 func (m *MongoDBValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (warnings admission.Warnings, err error) {
-	return nil, newObj.(*MongoDB).ProcessValidationsOnReconcile(oldObj.(*MongoDB))
+	mdb := newObj.(*MongoDB)
+	return standaloneDeprecationWarnings(mdb), mdb.ProcessValidationsOnReconcile(oldObj.(*MongoDB))
+}
+
+// standaloneDeprecationWarnings surfaces the Standalone deprecation to kubectl clients through the admission response.
+func standaloneDeprecationWarnings(mdb *MongoDB) admission.Warnings {
+	if mdb.Spec.ResourceType == Standalone {
+		return admission.Warnings{StandaloneDeprecationMessage}
+	}
+	return nil
 }
 
 // ValidateDelete does nothing as we assume validation on deletion is
@@ -416,6 +426,30 @@ func noTopologyMigration(newObj, oldObj MongoDbSpec) v1.ValidationResult {
 	return v1.ValidationSuccess()
 }
 
+// DenyManagedCertificateX509InternalClusterTransition keeps internalCluster fixed
+// while operator-managed certificates are enabled: changing it goes through a
+// mixed state where old and restarted members validate each other against different CAs.
+//
+// Deliberately a webhook validator and not a CRD CEL rule: this restriction is expected
+// to be lifted once the transition is supported (KUBE-714), and a CEL rule would then require
+// users to re-apply the CRDs to get past it. Keep it here, where it is removed with the operator.
+func DenyManagedCertificateX509InternalClusterTransition(newObj, oldObj DbCommonSpec) v1.ValidationResult {
+	newSecurity := newObj.GetSecurity()
+	if !newSecurity.IsManagedCertificateEnabled() {
+		return v1.ValidationSuccess()
+	}
+	if newSecurity.GetInternalClusterAuthenticationMode() != oldObj.GetSecurity().GetInternalClusterAuthenticationMode() {
+		return v1.ValidationError("Cannot change spec.security.authentication.internalCluster when spec.security.managedCertificate is enabled")
+	}
+	return v1.ValidationSuccess()
+}
+
+// denyManagedCertificateX509InternalClusterTransition adapts the shared DbCommonSpec validator
+// (which MongoDBMultiCluster calls directly) to the MongoDbSpec update-validator signature.
+func denyManagedCertificateX509InternalClusterTransition(newObj, oldObj MongoDbSpec) v1.ValidationResult {
+	return DenyManagedCertificateX509InternalClusterTransition(newObj.DbCommonSpec, oldObj.DbCommonSpec)
+}
+
 func noSimultaneousTLSDisablingAndScaling(newObj, oldObj MongoDbSpec) v1.ValidationResult {
 	if newObj.ResourceType != ReplicaSet {
 		return v1.ValidationSuccess()
@@ -630,6 +664,8 @@ func noExternalDomainChanges(newObj, oldObj MongoDbSpec) v1.ValidationResult {
 		case oldDomain == nil && newDomain == nil:
 		case oldDomain == nil:
 			return v1.ValidationError("Cannot add externalDomain%s to an existing MongoDB resource.", loc.describe())
+		case newDomain == nil && *oldDomain == "":
+			// The CRD rejects "", but CRD validation ratcheting lets older resources keep it, so they must always be able to drop it.
 		case newDomain == nil:
 			return v1.ValidationError("Cannot remove externalDomain%s from an existing MongoDB resource.", loc.describe())
 		case *oldDomain != *newDomain:
@@ -728,7 +764,7 @@ func ValidateFCV(fcvStringPointer *string) v1.ValidationResult {
 // entry appended for a freshly added k8s member is not counted as a change.
 func countMemberConfigChangesForExistingMembers(newConf, oldConf []automationconfig.MemberOptions, existingMembersCount int) int {
 	changes := 0
-	for i := 0; i < existingMembersCount; i++ {
+	for i := range existingMembersCount {
 		var oldOpts, newOpts automationconfig.MemberOptions
 		if i < len(oldConf) {
 			oldOpts = oldConf[i]
@@ -821,6 +857,7 @@ func (m *MongoDB) RunValidations(old *MongoDB) []v1.ValidationResult {
 		resourceTypeImmutable,
 		downloadBaseImmutable,
 		noTopologyMigration,
+		denyManagedCertificateX509InternalClusterTransition,
 		noSimultaneousTLSDisablingAndScaling,
 		atMostOneMigrationChangeAtATime,
 		noExternalMembersAdditionOrChanges,

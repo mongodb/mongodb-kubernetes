@@ -17,8 +17,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	apiv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	mdbmulti "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
@@ -82,7 +80,7 @@ func newTestScheme(t *testing.T) *runtime.Scheme {
 
 func newTestMDBMulti(name, ns string, annotations map[string]string) *mdbmulti.MongoDBMultiCluster {
 	return &mdbmulti.MongoDBMultiCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Annotations: annotations},
+		Name: name, Namespace: ns, Annotations: annotations,
 		Spec: mdbmulti.MongoDBMultiSpec{
 			ClusterSpecList: mdb.ClusterSpecList{{ClusterName: "cluster1", Members: 2}},
 		},
@@ -372,7 +370,7 @@ func TestAllMDBMultiResourcesCleared(t *testing.T) {
 		go checker.WatchMemberClusterHealth(ctx, zap.S(), watchChannel, central, nil)
 
 		var evtNames []string
-		for i := 0; i < 2; i++ {
+		for i := range 2 {
 			select {
 			case evt := <-watchChannel:
 				evtNames = append(evtNames, evt.Object.GetName())

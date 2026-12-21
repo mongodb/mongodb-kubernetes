@@ -16,6 +16,7 @@
 #   P2: update-release-json — reads/writes release.json
 #   P3: update-values-yaml — reads release.json, writes helm_chart/values.yaml
 #   P4: generate-standalone-yaml — reads helm_chart/values.yaml (P3) + helm_chart/crds/ (P1)
+#   P5: go-fix — rewrites .go files; must finish before the P6 linters read them
 #   P6: Lint/validate group — all linters and validators run concurrently
 
 default_stages: [pre-commit]
@@ -105,6 +106,18 @@ repos:
         stages: [pre-commit]
         priority: 4
 
+  # ── P5: serial — rewrites Go sources; runs before the concurrent linters ──
+  - repo: local
+    hooks:
+      - id: go-fix
+        name: go fix
+        entry: go fix ./...
+        language: system
+        pass_filenames: false
+        files: \.go$
+        stages: [pre-commit]
+        priority: 5
+
   # ── P6: linters & validators (all concurrent) ─────────────────────────────
   - repo: local
     hooks:
@@ -137,13 +150,13 @@ repos:
         entry: scripts/evergreen/validate_evergreen_config.py
         language: system
         pass_filenames: false
-        files: ^\.evergreen.*\.yml$
+        files: ^\.evergreen.*\.ya?ml$
         stages: [pre-commit]
         priority: 6
 
       - id: ty
         name: ty
-        entry: bash -c 'cd docker/mongodb-kubernetes-tests && uvx ty check tests/'
+        entry: bash -c 'cd docker/mongodb-kubernetes-tests && uvx ty==0.0.100 check tests/'
         language: system
         pass_filenames: false
         files: docker/mongodb-kubernetes-tests/tests/.*\.py$
@@ -151,7 +164,7 @@ repos:
         priority: 6
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: v6.0.0
     hooks:
       # TODO: Enable these hooks in a follow-up PR - they modify 200+ files
       # - id: trailing-whitespace
@@ -186,25 +199,28 @@ repos:
         exclude: |
           (?x)^(
             vendor/.*|
-            testdata/.*
+            testdata/.*|
+            \.devcontainer/devcontainer\.json$
           )
         priority: 6
 
   - repo: https://github.com/psf/black
-    rev: 24.10.0
+    rev: 26.10.1
     hooks:
       - id: black
+        language_version: "3.13"
         priority: 6
 
   - repo: https://github.com/pycqa/isort
-    rev: 5.13.2
+    rev: 9.0.2
     hooks:
       - id: isort
         args: ["--profile", "black"]
+        language_version: "3.13"
         priority: 6
 
   - repo: https://github.com/koalaman/shellcheck-precommit
-    rev: v0.10.0
+    rev: v0.11.0
     hooks:
       - id: shellcheck
         exclude: |
@@ -241,15 +257,15 @@ repos:
         stages: [pre-commit]
 
   - repo: https://github.com/golangci/golangci-lint
-    rev: v2.1.0
+    rev: v2.15.0
     hooks:
       # golangci-lint-full (not golangci-lint) runs on the entire module rather than only
       # files changed since HEAD, so linters that need whole-program analysis (e.g. unused,
       # staticcheck) see the full codebase and pre-existing violations are not silently skipped.
       - id: golangci-lint-full
         args: [--timeout=10m]
-        language_version: 1.26.6
+        language_version: 1.27.5 # go-version
         priority: 6
       - id: golangci-lint-fmt
-        language_version: 1.26.6
+        language_version: 1.27.5 # go-version
         priority: 6

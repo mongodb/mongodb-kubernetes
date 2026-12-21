@@ -40,31 +40,44 @@ func TestSearchDeploymentUsageSnapshotProperties_ConvertToFlatMap(t *testing.T) 
 	appDBClusters := 3
 	omClusters := 2
 	externalMembersCount := 2
+	managedCertDuration := int64(2160)
+	managedCertRenewBefore := int64(720)
 
 	props := SearchDeploymentUsageSnapshotProperties{
-		DeploymentUsageSnapshotProperties: DeploymentUsageSnapshotProperties{
-			DatabaseClusters:         &databaseClusters,
-			AppDBClusters:            &appDBClusters,
-			AppDBBackupMode:          "enabled",
-			ExternalAppDB:            "MongoDB",
-			OmClusters:               &omClusters,
-			Role:                     "AppDB",
-			DeploymentUID:            "test-deployment-uid",
-			OperatorID:               "test-operator-id",
-			Architecture:             "amd64",
-			IsMultiCluster:           true,
-			Type:                     "RS",
-			IsRunningEnterpriseImage: true,
-			ExternalDomains:          "Uniform",
-			CustomRoles:              "ClusterSpecific",
-			AuthenticationAgentMode:  "SCRAM",
-			AuthenticationModes:      []string{"SCRAM", "X509"},
-			MigrationPhase:           "InProgress",
-			ExternalMembersCount:     &externalMembersCount,
-			MigrationStartedAt:       "2026-01-01T00:00:00Z",
-			MigrationCompletedAt:     "2026-01-01T01:00:00Z",
-		},
-		IsAutoEmbeddingEnabled: true,
+		DatabaseClusters:         &databaseClusters,
+		AppDBClusters:            &appDBClusters,
+		AppDBBackupMode:          "enabled",
+		ExternalAppDB:            "MongoDB",
+		OmClusters:               &omClusters,
+		Role:                     "AppDB",
+		DeploymentUID:            "test-deployment-uid",
+		OperatorID:               "test-operator-id",
+		Architecture:             "amd64",
+		IsMultiCluster:           true,
+		Type:                     "RS",
+		IsRunningEnterpriseImage: true,
+		ExternalDomains:          "Uniform",
+		CustomRoles:              "ClusterSpecific",
+		AuthenticationAgentMode:  "SCRAM",
+		AuthenticationModes:      []string{"SCRAM", "X509"},
+		MigrationPhase:           "InProgress",
+		ExternalMembersCount:     &externalMembersCount,
+		MigrationStartedAt:       "2026-01-01T00:00:00Z",
+		MigrationCompletedAt:     "2026-01-01T01:00:00Z",
+
+		ManagedCertificateIssuers:       "serverUserConfigured",
+		BackupManagedCertificateIssuers: "bothOperatorManaged",
+		AppDBManagedCertificateIssuers:  "bothUserConfigured",
+
+		ManagedCertificateServerDurationSeconds:         &managedCertDuration,
+		ManagedCertificateServerRenewBeforeSeconds:      &managedCertRenewBefore,
+		ManagedCertificateClientDurationSeconds:         &managedCertDuration,
+		ManagedCertificateClientRenewBeforeSeconds:      &managedCertRenewBefore,
+		BackupManagedCertificateDurationSeconds:         &managedCertDuration,
+		BackupManagedCertificateRenewBeforeSeconds:      &managedCertRenewBefore,
+		AppDBManagedCertificateServerDurationSeconds:    &managedCertDuration,
+		AppDBManagedCertificateServerRenewBeforeSeconds: &managedCertRenewBefore,
+		IsAutoEmbeddingEnabled:                          true,
 	}
 
 	result, err := props.ConvertToFlatMap()
@@ -72,7 +85,7 @@ func TestSearchDeploymentUsageSnapshotProperties_ConvertToFlatMap(t *testing.T) 
 	assert.NotNil(t, result)
 
 	// Extract expected keys from struct using reflection
-	expectedKeys := getExpectedKeysFromStruct(reflect.TypeOf(props))
+	expectedKeys := getExpectedKeysFromStruct(reflect.TypeFor[SearchDeploymentUsageSnapshotProperties]())
 
 	// Add special keys from AuthenticationModes transformation
 	for _, mode := range props.AuthenticationModes {
@@ -99,7 +112,7 @@ func getExpectedKeysFromStruct(t reflect.Type) []string {
 	var keys []string
 
 	// Handle pointer types
-	if t.Kind() == reflect.Ptr {
+	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 
@@ -107,8 +120,7 @@ func getExpectedKeysFromStruct(t reflect.Type) []string {
 		return keys
 	}
 
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
+	for field := range t.Fields() {
 		jsonTag := field.Tag.Get("json")
 
 		// Skip fields without json tags or with "-" tag
@@ -131,4 +143,27 @@ func getExpectedKeysFromStruct(t reflect.Type) []string {
 	}
 
 	return keys
+}
+
+func TestDeploymentUsageSnapshotProperties_ManagedCertificateDurations(t *testing.T) {
+	duration := int64(2160)
+	renewBefore := int64(720)
+	props := DeploymentUsageSnapshotProperties{
+		ManagedCertificateServerDurationSeconds:    &duration,
+		ManagedCertificateServerRenewBeforeSeconds: &renewBefore,
+	}
+
+	result, err := props.ConvertToFlatMap()
+	assert.NoError(t, err)
+	assert.EqualValues(t, 2160, result["managedCertificateServerDurationSeconds"])
+	assert.EqualValues(t, 720, result["managedCertificateServerRenewBeforeSeconds"])
+
+	zero := int64(0)
+	zeroProps := DeploymentUsageSnapshotProperties{
+		ManagedCertificateClientDurationSeconds: &zero,
+	}
+	zeroResult, err := zeroProps.ConvertToFlatMap()
+	assert.NoError(t, err)
+	assert.Contains(t, zeroResult, "managedCertificateClientDurationSeconds")
+	assert.EqualValues(t, 0, zeroResult["managedCertificateClientDurationSeconds"])
 }

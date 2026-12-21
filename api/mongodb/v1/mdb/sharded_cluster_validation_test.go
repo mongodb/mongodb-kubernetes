@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/utils/ptr"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -66,7 +65,7 @@ func TestMandatorySingleClusterFieldsAreSpecified_WaivedDuringMigration(t *testi
 }
 
 func TestShardOverridesAreCorrect(t *testing.T) {
-	intPointer := ptr.To(3)
+	intPointer := new(3)
 	resourceName := "foo"
 	tests := []struct {
 		name                   string
@@ -136,10 +135,8 @@ func TestShardOverridesAreCorrect(t *testing.T) {
 			shardCount:     2,
 			shardOverrides: []ShardOverride{
 				{
-					ShardNames: []string{"foo-0"},
-					ShardedClusterComponentOverrideSpec: ShardedClusterComponentOverrideSpec{
-						ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "", Members: intPointer}},
-					},
+					ShardNames:      []string{"foo-0"},
+					ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "", Members: intPointer}},
 				},
 			},
 			expectError:  true,
@@ -151,10 +148,8 @@ func TestShardOverridesAreCorrect(t *testing.T) {
 			shardCount:     5,
 			shardOverrides: []ShardOverride{
 				{
-					ShardNames: []string{"foo-0", "foo-1", "foo-4"},
-					ShardedClusterComponentOverrideSpec: ShardedClusterComponentOverrideSpec{
-						ClusterSpecList: []ClusterSpecItemOverride{},
-					},
+					ShardNames:      []string{"foo-0", "foo-1", "foo-4"},
+					ClusterSpecList: []ClusterSpecItemOverride{},
 				},
 			},
 			expectError:  true,
@@ -283,7 +278,7 @@ func TestNoIgnoredFieldUsed(t *testing.T) {
 			mongosCount:       2,
 			shardOverrides: []ShardOverride{
 				{ShardNames: []string{"foo-0"}, MemberConfig: defaultMemberConfig},
-				{ShardNames: []string{"foo-1"}, Members: ptr.To(2)},
+				{ShardNames: []string{"foo-1"}, Members: new(2)},
 				{ShardNames: []string{"foo-2"}, StatefulSetConfiguration: &v1.StatefulSetConfiguration{}},
 			},
 			expectWarning:    false,
@@ -329,7 +324,7 @@ func TestNoIgnoredFieldUsed(t *testing.T) {
 			name:           "Warning when Members is set in ShardOverrides in MultiCluster topology",
 			isMultiCluster: true,
 			shardOverrides: []ShardOverride{
-				{ShardNames: []string{"foo-0"}, Members: ptr.To(2)},
+				{ShardNames: []string{"foo-0"}, Members: new(2)},
 			},
 			expectWarning: true,
 			expectedWarnings: []status.Warning{
@@ -341,8 +336,8 @@ func TestNoIgnoredFieldUsed(t *testing.T) {
 			isMultiCluster: true,
 			members:        1,
 			memberConfig: []automationconfig.MemberOptions{{
-				Votes:    ptr.To(1),
-				Priority: ptr.To("3"),
+				Votes:    new(1),
+				Priority: new("3"),
 			}},
 			expectWarning: true,
 			expectedWarnings: []status.Warning{
@@ -355,17 +350,15 @@ func TestNoIgnoredFieldUsed(t *testing.T) {
 			isMultiCluster: true,
 			shardOverrides: []ShardOverride{
 				{ShardNames: []string{"foo-0"}, MemberConfig: defaultMemberConfig},
-				{ShardNames: []string{"foo-1"}, Members: ptr.To(2)},
+				{ShardNames: []string{"foo-1"}, Members: new(2)},
 				{ShardNames: []string{"foo-2"}, StatefulSetConfiguration: &v1.StatefulSetConfiguration{}},
 				{
 					ShardNames: []string{"foo-3"},
 					PodSpec:    podSpecWithTemplate,
-					ShardedClusterComponentOverrideSpec: ShardedClusterComponentOverrideSpec{
-						ClusterSpecList: []ClusterSpecItemOverride{{
-							ClusterName: "cluster-0",
-							PodSpec:     podSpecWithTemplate,
-						}},
-					},
+					ClusterSpecList: []ClusterSpecItemOverride{{
+						ClusterName: "cluster-0",
+						PodSpec:     podSpecWithTemplate,
+					}},
 				},
 			},
 			expectWarning: true,
@@ -441,7 +434,7 @@ func TestPodSpecTemplatesWarnings(t *testing.T) {
 
 func TestDuplicateServiceObjectsIsIgnoredInSingleCluster(t *testing.T) {
 	sc := NewDefaultShardedClusterBuilder().Build()
-	truePointer := ptr.To(true)
+	truePointer := new(true)
 	sc.Spec.DuplicateServiceObjects = truePointer
 	_, err := validator.ValidateCreate(ctx, sc)
 	assert.NoError(t, err)
@@ -452,10 +445,8 @@ func TestEmptyClusterSpecListInOverrides(t *testing.T) {
 	sc := NewDefaultShardedClusterBuilder().SetShardCountSpec(1).Build()
 	sc.Spec.ShardOverrides = []ShardOverride{
 		{
-			ShardNames: []string{fmt.Sprintf("%s-0", sc.Name)},
-			ShardedClusterComponentOverrideSpec: ShardedClusterComponentOverrideSpec{
-				ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "test-cluster"}},
-			},
+			ShardNames:      []string{fmt.Sprintf("%s-0", sc.Name)},
+			ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "test-cluster"}},
 		},
 	}
 	_, err := validator.ValidateCreate(ctx, sc)
@@ -592,16 +583,12 @@ func TestValidateMemberClusterIsSubsetOfKubeConfig(t *testing.T) {
 			},
 			shardOverrides: []ShardOverride{
 				{
-					ShardNames: []string{"foo-0"},
-					ShardedClusterComponentOverrideSpec: ShardedClusterComponentOverrideSpec{
-						ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "foo"}, {ClusterName: "bar"}},
-					},
+					ShardNames:      []string{"foo-0"},
+					ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "foo"}, {ClusterName: "bar"}},
 				},
 				{
-					ShardNames: []string{"foo-1", "foo-2"},
-					ShardedClusterComponentOverrideSpec: ShardedClusterComponentOverrideSpec{
-						ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "foo"}},
-					},
+					ShardNames:      []string{"foo-1", "foo-2"},
+					ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "foo"}},
 				},
 			},
 			expectedWarning: false,
@@ -614,16 +601,12 @@ func TestValidateMemberClusterIsSubsetOfKubeConfig(t *testing.T) {
 			},
 			shardOverrides: []ShardOverride{
 				{
-					ShardNames: []string{"foo-0"},
-					ShardedClusterComponentOverrideSpec: ShardedClusterComponentOverrideSpec{
-						ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "foo"}, {ClusterName: "unknown"}},
-					},
+					ShardNames:      []string{"foo-0"},
+					ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "foo"}, {ClusterName: "unknown"}},
 				},
 				{
-					ShardNames: []string{"foo-1", "foo-2"},
-					ShardedClusterComponentOverrideSpec: ShardedClusterComponentOverrideSpec{
-						ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "foo"}},
-					},
+					ShardNames:      []string{"foo-1", "foo-2"},
+					ClusterSpecList: []ClusterSpecItemOverride{{ClusterName: "foo"}},
 				},
 			},
 			expectedWarning: true,

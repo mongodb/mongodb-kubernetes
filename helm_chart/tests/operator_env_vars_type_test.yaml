@@ -44,3 +44,13 @@ tests:
           content:
             name: INIT_OPS_MANAGER_VERSION
             value: "1.2.3"
+  - it: should pass the configured mongodb-proxy image
+    set:
+      mongodbProxy.image: registry.example.com/mongodb/proxy:1.2.3
+      relatedImages.agent: []
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MDB_MONGODB_PROXY_IMAGE
+            value: "registry.example.com/mongodb/proxy:1.2.3"

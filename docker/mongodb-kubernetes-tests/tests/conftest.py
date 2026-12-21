@@ -35,6 +35,9 @@ def _load_env_from_local_file_for_development():
         print(f"NAMESPACE already set, skipping loading environment variables from {env_file}")
         return
 
+    # The file of this side goes first: load_dotenv keeps the value a key already has.
+    side = "devc" if Path("/.dockerenv").exists() else "host"
+    load_dotenv(env_file.with_name(f"context.{side}.env"))
     load_dotenv(env_file)
     print(f"Loaded environment variables from file {env_file}")
 
@@ -47,7 +50,6 @@ import kubernetes
 import kubernetes.client.rest
 import requests
 from kubernetes import client
-from kubernetes.client import ApiextensionsV1Api
 from kubetester import (
     create_or_update_configmap,
     get_deployments,
@@ -61,7 +63,7 @@ from kubetester.awss3client import AwsS3Client
 from kubetester.helm import helm_chart_path_and_version, helm_install_from_chart, helm_repo_add
 from kubetester.kubetester import KubernetesTester
 from kubetester.kubetester import fixture as _fixture
-from kubetester.kubetester import running_locally
+from kubetester.kubetester import kube_config_proxy_url, running_locally, with_custom_env_var
 from kubetester.multicluster_client import MultiClusterClient
 from kubetester.omtester import OMContext, OMTester
 from kubetester.operator import Operator
@@ -85,10 +87,7 @@ from tests.constants import (
 )
 from tests.multicluster import prepare_multi_cluster_namespaces
 
-try:
-    kubernetes.config.load_kube_config()
-except Exception:
-    kubernetes.config.load_incluster_config()
+KubernetesTester.load_configuration()
 
 from urllib3.util.retry import Retry
 
@@ -137,7 +136,7 @@ def get_operator_installation_config(namespace):
     """Returns the ConfigMap containing configuration data for the Operator to be created.
     Created in the single_e2e.sh"""
     config = KubernetesTester.read_configmap(namespace, "operator-installation-config")
-    config["customEnvVars"] = f"OPS_MANAGER_MONITOR_APPDB={MONITOR_APPDB_E2E_DEFAULT}"
+    with_custom_env_var(config, "OPS_MANAGER_MONITOR_APPDB", MONITOR_APPDB_E2E_DEFAULT)
     if os.getenv("OM_DEBUG_HTTP") == "true":
         logger.debug("Adding OM_DEBUG_HTTP=true to operator_installation_config")
         config["customEnvVars"] += "\&OM_DEBUG_HTTP=true"
@@ -153,7 +152,7 @@ def monitored_appdb_operator_installation_config(operator_installation_config: d
     and for the AppDB to be monitored.
     Created in the single_e2e.sh"""
     config = operator_installation_config
-    config["customEnvVars"] = "OPS_MANAGER_MONITOR_APPDB=true"
+    with_custom_env_var(config, "OPS_MANAGER_MONITOR_APPDB", "true")
     return config
 
 
@@ -165,7 +164,7 @@ def get_multi_cluster_operator_installation_config(namespace: str) -> dict[str, 
         "operator-installation-config",
         api_client=get_central_cluster_client(),
     )
-    config["customEnvVars"] = f"OPS_MANAGER_MONITOR_APPDB={MONITOR_APPDB_E2E_DEFAULT}"
+    with_custom_env_var(config, "OPS_MANAGER_MONITOR_APPDB", MONITOR_APPDB_E2E_DEFAULT)
     return config
 
 
@@ -182,8 +181,7 @@ def multi_cluster_monitored_appdb_operator_installation_config(
     namespace: str,
     multi_cluster_operator_installation_config: dict[str, str],
 ) -> dict[str, str]:
-    multi_cluster_operator_installation_config["customEnvVars"] = f"OPS_MANAGER_MONITOR_APPDB=true"
-    return multi_cluster_operator_installation_config
+    return with_custom_env_var(multi_cluster_operator_installation_config, "OPS_MANAGER_MONITOR_APPDB", "true")
 
 
 @fixture(scope="module")
@@ -255,17 +253,18 @@ def aws_s3_client(evergreen_task_id: str) -> AwsS3Client:
 
 
 def get_aws_s3_client(evergreen_task_id: str = ""):
-    tags = {"environment": "mongodb-enterprise-operator-tests"}
+    # mongodb-owner and mongodb-env are required tags for AWS resources.
+    # environment and evg_task are used by scripts/evergreen/prepare_aws.sh to clean up buckets.
+    tags = {
+        "environment": "mongodb-enterprise-operator-tests",
+        "mongodb-owner": "kubernetes-hosted-team@mongodb.com",
+        "mongodb-env": "test",
+    }
 
     if evergreen_task_id != "":
         tags["evg_task"] = evergreen_task_id
 
     return AwsS3Client("us-east-1", **tags)
-
-
-@fixture(scope="session")
-def crd_api():
-    return ApiextensionsV1Api()
 
 
 @fixture(scope="module")
@@ -436,7 +435,7 @@ def issuer_ca_plus(issuer_ca_filepath: str, namespace: str) -> Iterator[str]:
     data = {"ca-pem": ca + plus_ca, "mms-ca.crt": ca + plus_ca}
 
     name = "issuer-plus-ca"
-    create_or_update_configmap(namespace, name, data)
+    create_or_update_configmap(namespace, name, data, api_client=get_central_cluster_client())
     yield name
 
 
@@ -679,12 +678,19 @@ def get_multi_cluster_operator(
     member_cluster_names: List[str],
     apply_crds_first: bool = False,
     watched_resources: Optional[List[str]] = None,
+    create_managed_certificate_roles: bool = False,
 ) -> Operator:
     os.environ["HELM_KUBECONTEXT"] = central_cluster_name
 
     # when running with the local operator, this is executed by scripts/dev/prepare_local_e2e_run.sh
     if not local_operator():
-        run_kube_config_creation_tool(member_cluster_names, namespace, namespace, member_cluster_names)
+        run_kube_config_creation_tool(
+            member_cluster_names,
+            namespace,
+            namespace,
+            member_cluster_names,
+            create_managed_certificate_roles=create_managed_certificate_roles,
+        )
     helm_opts = {
         "operator.name": MULTI_CLUSTER_OPERATOR_NAME,
         # override the serviceAccountName for the operator deployment
@@ -883,6 +889,7 @@ def _install_multi_cluster_operator(
         central_cluster_name,
         skip_central_cluster=True,
         helm_chart_path=helm_chart_path,
+        helm_chart_version=operator_version,
     )
 
     operator = Operator(
@@ -1007,6 +1014,9 @@ def install_official_operator(
     logger.debug(
         f"Installing latest released {'multi' if is_multi_cluster() else 'single'} cluster operator from helm charts"
     )
+    from kubetester.kubetester import released_agent_config
+
+    operator_installation_config = released_agent_config(operator_installation_config)
 
     # When running in Openshift "managedSecurityContext" will be true.
     # When running in kind "managedSecurityContext" will be false, but still use the ubi images.
@@ -1227,11 +1237,13 @@ def _get_client_for_cluster(
         raise ValueError(f"No token found for cluster {cluster_name}")
 
     configuration = kubernetes.client.Configuration()
+    kube_config_file = os.environ.get("KUBECONFIG", KUBECONFIG_FILEPATH)
     kubernetes.config.load_kube_config(
         context=cluster_name,
-        config_file=os.environ.get("KUBECONFIG", KUBECONFIG_FILEPATH),
+        config_file=kube_config_file,
         client_configuration=configuration,
     )
+    configuration.proxy = kube_config_proxy_url(kube_config_file, cluster_name)
     configuration.host = CLUSTER_HOST_MAPPING.get(cluster_name, configuration.host)
 
     configuration.verify_ssl = False
@@ -1359,6 +1371,7 @@ def run_kube_config_creation_tool(
     cluster_scoped: bool = False,
     service_account_name: str = "mongodb-kubernetes-operator-multi-cluster",
     operator_name: str = OPERATOR_NAME,
+    create_managed_certificate_roles: bool = False,
 ):
     central_cluster = _read_multi_cluster_config_value("central_cluster")
     member_clusters_str = ",".join(member_clusters)
@@ -1395,6 +1408,12 @@ def run_kube_config_creation_tool(
 
     if cluster_scoped:
         args.append("--cluster-scoped")
+
+    # In multi-cluster mode the chart does not create the operator RBAC (the operator is installed
+    # with operator.createOperatorServiceAccount=false), this tool does. So the cert-manager RBAC
+    # that operator-managed certificates need has to be asked for here.
+    if create_managed_certificate_roles:
+        args.append("--create-managed-certificate-roles")
 
     try:
         print(f"Running multi-cluster cli setup tool: {' '.join(args)}")
@@ -1492,7 +1511,6 @@ def create_issuer(
     certificates. This is based on a Cert-Manager CA Issuer.
     More info here: https://cert-manager.io/docs/configuration/ca/
 
-    Please note, this cert will expire on Dec 8 07:53:14 2023 GMT.
     """
     issuer_data = {
         "tls.key": open(_fixture("ca-tls.key")).read(),
@@ -1628,9 +1646,28 @@ def coredns_config(tld: str, mappings: str, additional_rules: Optional[str] = No
 """
 
 
+def _om_project_ids_from_cr_status() -> str:
+    """Returns the Ops Manager project IDs recorded in the namespace's MongoDB resources."""
+    try:
+        response = client.CustomObjectsApi(api_client=get_central_cluster_client()).list_namespaced_custom_object(
+            group="mongodb.com", version="v1", namespace=os.environ.get("NAMESPACE"), plural="mongodb"
+        )
+    except Exception as e:
+        logging.debug(f"Failed to list MongoDB resources: {e}")
+        return ""
+
+    project_ids: list[str] = []
+    for resource in response.get("items", []):
+        project_id = (resource.get("status") or {}).get("projectId")
+        if project_id and project_id not in project_ids:
+            project_ids.append(project_id)
+
+    return ",".join(project_ids)
+
+
 @hookimpl(tryfirst=True)
 def pytest_sessionfinish(session, exitstatus):
-    project_id = os.environ.get("OM_PROJECT_ID", "")
+    project_id = os.environ.get("OM_PROJECT_ID", "") or _om_project_ids_from_cr_status()
     if project_id:
         base_url = os.environ.get("OM_HOST")
         if base_url is None:
@@ -1678,7 +1715,7 @@ def pytest_sessionfinish(session, exitstatus):
                 else:
                     logging.info("om is not healthy - not collecting events information")
 
-            except Exception as e:
+            except Exception:
                 continue
 
 

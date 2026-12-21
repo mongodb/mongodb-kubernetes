@@ -96,6 +96,14 @@ func PredicatesForMongoDB(resourceType mdbv1.ResourceType) predicate.Funcs {
 			oldResource := e.ObjectOld.(*mdbv1.MongoDB)
 			newResource := e.ObjectNew.(*mdbv1.MongoDB)
 
+			// A deletion timestamp change must enqueue cleanup. The finalizer keeps
+			// the object until Reconcile removes it, so this update is the only
+			// delete notification for a Vault-backed resource with unchanged
+			// secret annotations.
+			if !newResource.DeletionTimestamp.IsZero() {
+				return newResource.Spec.ResourceType == resourceType
+			}
+
 			oldSpecAnnotation := oldResource.GetAnnotations()[util.LastAchievedSpec]
 			newSpecAnnotation := newResource.GetAnnotations()[util.LastAchievedSpec]
 
@@ -112,7 +120,7 @@ func PredicatesForMongoDB(resourceType mdbv1.ResourceType) predicate.Funcs {
 				if oldResource.GetAnnotations()[credentialsAnnotation] != newResource.GetAnnotations()[credentialsAnnotation] {
 					vaultReconcile = true
 				}
-				for _, e := range oldResource.GetSecretsMountedIntoDBPod() {
+				for _, e := range oldResource.GetSecretsMountedIntoDBPod(oldResource.Status.ProjectId) {
 					if oldResource.GetAnnotations()[e] != newResource.GetAnnotations()[e] {
 						vaultReconcile = true
 					}
@@ -244,6 +252,18 @@ func PredicatesForMultiStatefulSet() predicate.Funcs {
 			// check if it is owned by MultiCluster CR first
 			if _, ok := newSts.Annotations[handler.MongoDBMultiResourceAnnotation]; !ok {
 				return false
+			}
+
+			for _, annotation := range []string{util.AppDBMigrationReadyAnnotation, util.AppDBReverseMigrationReadyAnnotation} {
+				if oldSts.Annotations[annotation] != newSts.Annotations[annotation] {
+					return true
+				}
+			}
+
+			for _, label := range []string{util.MongoDBMultiClusterResourceOwnerLabel, util.MongoDBOpsManagerResourceOwnerLabel, util.MongoDBResourceOwnerLabel} {
+				if oldSts.Labels[label] != newSts.Labels[label] {
+					return true
+				}
 			}
 
 			return !reflect.DeepEqual(oldSts.Status, newSts.Status)

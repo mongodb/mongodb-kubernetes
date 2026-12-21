@@ -17,6 +17,7 @@ from kubetester.helm import (
     helm_uninstall,
     helm_upgrade,
 )
+from kubetester.kubetester import with_static_ga_internal
 from tests import test_logger
 
 OPERATOR_CRDS = (
@@ -24,7 +25,6 @@ OPERATOR_CRDS = (
     "mongodbusers.mongodb.com",
     "opsmanagers.mongodb.com",
 )
-
 
 logger = test_logger.get_test_logger(__name__)
 
@@ -57,6 +57,7 @@ class Operator(object):
         if helm_args is None:
             helm_args = {}
 
+        helm_args = with_static_ga_internal(helm_args)
         helm_args["namespace"] = namespace
         helm_args["operator.env"] = "dev"
 
@@ -77,7 +78,9 @@ class Operator(object):
     def install_from_template(self):
         """Uses helm to generate yaml specification and then uses python K8s client to apply them to the cluster
         This is equal to helm template...| kubectl apply -"""
-        yaml_file = helm_template(self.helm_arguments, helm_chart_path=self.helm_chart_path)
+        yaml_file = helm_template(
+            self.helm_arguments, helm_chart_path=self.helm_chart_path, version=self.operator_version
+        )
         create_or_replace_from_yaml(client.api_client.ApiClient(), yaml_file)
         self.wait_for_operator_ready()
         self.wait_for_operator_webhook_ready()
@@ -186,17 +189,6 @@ class Operator(object):
             logger.info("Operator pods: %d", len(pods))
             logger.info("Operator spec: %s", pods[0].spec)
             logger.info("Operator status: %s", pods[0].status)
-
-    def disable_webhook(self):
-        webhook_api = client.AdmissionregistrationV1Api()
-
-        # break the existing webhook
-        webhook = webhook_api.read_validating_webhook_configuration("mdbpolicy.mongodb.com")
-
-        # First webhook is for mongodb validations, second is for ops manager
-        webhook.webhooks[1].client_config.service.name = "a-non-existent-service"
-        webhook.metadata.uid = ""
-        webhook_api.replace_validating_webhook_configuration("mdbpolicy.mongodb.com", webhook)
 
     def restart_operator_deployment(self):
         client.AppsV1Api(api_client=self.api_client).patch_namespaced_deployment_scale(

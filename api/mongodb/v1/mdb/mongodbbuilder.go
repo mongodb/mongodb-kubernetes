@@ -2,7 +2,6 @@ package mdb
 
 import (
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
@@ -146,6 +145,11 @@ func (b *MongoDBBuilder) SetShardAdditionalConfig(c *AdditionalMongodConfig) *Mo
 	return b
 }
 
+func (b *MongoDBBuilder) SetSecurity(s *Security) *MongoDBBuilder {
+	b.mdb.Spec.Security = s
+	return b
+}
+
 func (b *MongoDBBuilder) SetSecurityTLSEnabled() *MongoDBBuilder {
 	b.mdb.Spec.Security.TLSConfig.Enabled = true
 	return b
@@ -226,11 +230,6 @@ func (b *MongoDBBuilder) SetMongosCountSpec(count int) *MongoDBBuilder {
 	return b
 }
 
-func (b *MongoDBBuilder) SetAdditionalOptions(config AdditionalMongodConfig) *MongoDBBuilder {
-	b.mdb.Spec.AdditionalMongodConfig = &config
-	return b
-}
-
 func (b *MongoDBBuilder) SetBackup(backupSpec Backup) *MongoDBBuilder {
 	if b.mdb.Spec.ResourceType == Standalone {
 		panic("Backup is only supported for ReplicaSets and ShardedClusters")
@@ -290,12 +289,10 @@ func (b *MongoDBBuilder) Build() *MongoDB {
 
 func defaultMongoDB(resourceType ResourceType) *MongoDBBuilder {
 	spec := MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{
-			Version:      "4.0.0",
-			ResourceType: resourceType,
-		},
+		Version:      "4.0.0",
+		ResourceType: resourceType,
 	}
-	mdb := &MongoDB{Spec: spec, ObjectMeta: metav1.ObjectMeta{Name: "test-mdb", Namespace: "testNS"}}
+	mdb := &MongoDB{Spec: spec, Name: "test-mdb", Namespace: "testNS"}
 	mdb.InitDefaults()
 	return &MongoDBBuilder{mdb}
 }

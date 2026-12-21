@@ -37,7 +37,7 @@ export NAMESPACE
 export CLUSTER_TYPE="kind"
 # Empty sting means that we're not using it.
 export EVG_HOST_NAME=""
-export GOROOT="/opt/golang/go1.25"
+export GOROOT="/opt/golang/go1.27"
 
 if [[ ! ${PATH} =~ .*${workdir:-.}/bin.* ]]; then
   export PATH=${workdir:-.}/bin:${PATH}
@@ -78,8 +78,6 @@ export EXECUTION="${execution:-"unknown"}"
 export BUILD_VARIANT="${build_variant:-"unknown"}"
 export VERSION_ID="${version_id:-"unknown"}"
 GIT_TAG="${triggered_by_git_tag:-}"
-IS_DRYRUN="${IS_DRYRUN:-false}"
-export IS_DRYRUN
 export GIT_TAG
 
 # var used in pipeline.py to determine if we're running on EVG host
@@ -99,6 +97,12 @@ export cognito_user_password="${cognito_user_password}"
 export cognito_workload_url="${cognito_workload_url}"
 export cognito_workload_user_id="${cognito_workload_user_id}"
 
+export oidc_provider="${oidc_provider:-cognito}"
+export auth0_issuer="${auth0_issuer:-}"
+export auth0_client_id="${auth0_client_id:-}"
+export auth0_client_secret="${auth0_client_secret:-}"
+export auth0_audience="${auth0_audience:-}"
+
 export MDB_UPDATE_LICENSES=true
 
 # Set BUILD_SCENARIO based on evergreen variables
@@ -106,6 +110,7 @@ export MDB_UPDATE_LICENSES=true
 BUILD_SCENARIO_RELEASE="release" # Official release triggered by a git tag
 BUILD_SCENARIO_STAGING="staging" # CI build from a merge to the master
 BUILD_SCENARIO_PATCH="patch" # CI build for a patch/pull request
+BUILD_SCENARIO_DRYRUN_RELEASE="dryrun-release" # Release pipeline dry-run
 if [ -n "${BUILD_SCENARIO-}" ]; then
   echo "Build scenario has been set externally, not overriding it"
 elif [ "${GIT_TAG}" ]; then
@@ -117,7 +122,30 @@ else
 fi
 echo "Setting BUILD_SCENARIO=${BUILD_SCENARIO}"
 export BUILD_SCENARIO="${BUILD_SCENARIO}"
+
+if [ -z "${preflight_submit:-}" ]; then
+  if [ "${BUILD_SCENARIO}" = "release" ]; then
+    preflight_submit=true
+  else
+    preflight_submit=false
+  fi
+fi
+export preflight_submit
+
+# Select Quay credentials: staging and dryrun-release use staging creds, everything else uses prod creds.
+source "${script_dir:-scripts/dev/contexts}/select_quay_credentials.sh"
+select_quay_credentials "${BUILD_SCENARIO}"
+
 export RELEASE_VERSION="${RELEASE_VERSION:-$(jq -r '.mongodbOperator' "${PROJECT_DIR}/release.json")}"
+
+# Detect "test" branches, e.g. "release-v1-test", "release-v2-test" -- these simulate real backport branches
+# (e.g. "release-v1", "release-v2") for CI/CD testing purposes only, without affecting production registries.
+IS_TEST_BRANCH=false
+if [[ "${branch_name:-}" =~ ^release-v[0-9]+-test$ ]]; then
+  IS_TEST_BRANCH=true
+fi
+export IS_TEST_BRANCH
+echo "IS_TEST_BRANCH=${IS_TEST_BRANCH}"
 
 # Set REGISTRY and OPERATOR_VERSION, READINESS_PROBE_VERSION, VERSION_UPGRADE_HOOK_VERSION based on build scenario
 # REGISTRY and OPERATOR_VERSION, READINESS_PROBE_VERSION, VERSION_UPGRADE_HOOK_VERSION can be overridden externally if needed
@@ -125,8 +153,13 @@ PATCH_REGISTRY="268558157000.dkr.ecr.us-east-1.amazonaws.com/dev"
 STAGING_REGISTRY="268558157000.dkr.ecr.us-east-1.amazonaws.com/staging"
 RELEASE_REGISTRY="quay.io/mongodb"
 case ${BUILD_SCENARIO} in
-  "${BUILD_SCENARIO_RELEASE}")
-    REGISTRY="${REGISTRY:-${RELEASE_REGISTRY}}"
+  "${BUILD_SCENARIO_RELEASE}"|"${BUILD_SCENARIO_DRYRUN_RELEASE}")
+    # Dry-run defaults REGISTRY to the staging org; both use release version resolution.
+    if [ "${BUILD_SCENARIO}" == "${BUILD_SCENARIO_DRYRUN_RELEASE}" ]; then
+      REGISTRY="${REGISTRY:-quay.io/mongodb/staging}"
+    else
+      REGISTRY="${REGISTRY:-${RELEASE_REGISTRY}}"
+    fi
     OPERATOR_VERSION="${OPERATOR_VERSION:-${GIT_TAG}}"
     READINESS_PROBE_VERSION_FROM_RELEASE_JSON="$(jq -r '.readinessProbeVersion' "${PROJECT_DIR}/release.json")"
     READINESS_PROBE_VERSION="${READINESS_PROBE_VERSION:-${READINESS_PROBE_VERSION_FROM_RELEASE_JSON}}"
@@ -136,6 +169,10 @@ case ${BUILD_SCENARIO} in
 
   "${BUILD_SCENARIO_STAGING}")
     COMMIT_SHA_SHORT=$(git rev-parse --short=8 HEAD)
+    if [ "${IS_TEST_BRANCH}" == "true" ]; then
+      REGISTRY="${REGISTRY:-${TEST_BRANCH_REGISTRY:-268558157000.dkr.ecr.us-east-1.amazonaws.com/test}}"
+      export FLAGS="${FLAGS:-} --registry ${REGISTRY}"
+    fi
     REGISTRY="${REGISTRY:-${STAGING_REGISTRY}}"
     OPERATOR_VERSION="${OPERATOR_VERSION:-${COMMIT_SHA_SHORT}}"
     READINESS_PROBE_VERSION="${READINESS_PROBE_VERSION:-${COMMIT_SHA_SHORT}}"
@@ -155,3 +192,6 @@ case ${BUILD_SCENARIO} in
     ;;
 esac
 echo "Setting REGISTRY=${REGISTRY} and OPERATOR_VERSION=${OPERATOR_VERSION}, READINESS_PROBE_VERSION=${READINESS_PROBE_VERSION}, VERSION_UPGRADE_HOOK_VERSION=${VERSION_UPGRADE_HOOK_VERSION} for ${BUILD_SCENARIO} build scenario"
+
+# E2E installs and OLM bundles use the proxy image built with the operator.
+export MDB_MONGODB_PROXY_IMAGE="${MDB_MONGODB_PROXY_IMAGE:-${mdb_mongodb_proxy_image:-${REGISTRY}/mongodb-kubernetes-mongodb-proxy:${OPERATOR_VERSION}}}"

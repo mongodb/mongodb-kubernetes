@@ -3,11 +3,13 @@ package mdbmulti
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/blang/semver"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
@@ -35,7 +37,7 @@ const (
 	TransportSecurityNone TransportSecurity = "none"
 	TransportSecurityTLS  TransportSecurity = "tls"
 
-	LabelResourceOwner = "mongodbmulticluster"
+	LabelResourceOwner = util.MongoDBMultiClusterResourceOwnerLabel
 )
 
 // The MongoDBMultiCluster resource allows users to create MongoDB deployment spread over
@@ -47,6 +49,8 @@ const (
 // +kubebuilder:resource:path= mongodbmulticluster,scope=Namespaced,shortName=mdbmc
 // +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase",description="Current state of the MongoDB deployment."
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp",description="The time since the MongoDBMultiCluster resource was created."
+// +kubebuilder:printcolumn:name="ServerCertRenewal",type="string",JSONPath=".status.certificateRenewals.server.renewalTime",priority=1,description="Next automatic renewal of the operator-managed server certificates."
+// +kubebuilder:printcolumn:name="ClientCertRenewal",type="string",JSONPath=".status.certificateRenewals.client.renewalTime",priority=1,description="Next automatic renewal of the operator-managed client certificates."
 type MongoDBMultiCluster struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -73,6 +77,10 @@ func (m *MongoDBMultiCluster) GetProjectConfigMapName() string {
 
 func (m *MongoDBMultiCluster) GetCredentialsSecretName() string {
 	return m.Spec.Credentials
+}
+
+func (m *MongoDBMultiCluster) IsRoleAppDB() bool {
+	return m.Spec.Role == mdbv1.RoleAppDB
 }
 
 func (m *MongoDBMultiCluster) GetMultiClusterAgentHostnames() ([]string, error) {
@@ -106,6 +114,19 @@ func (m *MongoDBMultiCluster) GetResourceType() mdbv1.ResourceType {
 }
 
 func (m *MongoDBMultiCluster) GetResourceName() string {
+	return m.Name
+}
+
+func (m *MongoDBMultiCluster) TelemetryIdentifier() string {
+	return string(m.UID)
+}
+
+func (m *MongoDBMultiCluster) DeploymentTopology() v1.DeploymentTopology {
+	return v1.DeploymentTopologyMultiCluster
+}
+
+// OpsManagerDeploymentName matches the replica set name the reconciler writes to the automation config.
+func (m *MongoDBMultiCluster) OpsManagerDeploymentName() string {
 	return m.Name
 }
 
@@ -168,10 +189,6 @@ func (m *MongoDBMultiCluster) GetLDAP(password, caContents string) *ldap.Ldap {
 	}
 }
 
-func (m *MongoDBMultiCluster) GetHostNameOverrideConfigmapName() string {
-	return fmt.Sprintf("%s-hostname-override", m.Name)
-}
-
 func (m *MongoDBMultiCluster) ObjectKey() client.ObjectKey {
 	return kube.ObjectKey(m.Namespace, m.Name)
 }
@@ -206,6 +223,10 @@ func (m *MongoDBMultiCluster) GetClusterSpecByName(clusterName string) *mdbv1.Cl
 	return nil
 }
 
+func (m *MongoDBMultiCluster) StatefulSetNameForCluster(clusterName string) string {
+	return dns.GetMultiStatefulSetName(m.Name, m.ClusterNum(clusterName))
+}
+
 // ClusterStatusList holds a list of clusterStatuses corresponding to each cluster
 type ClusterStatusList struct {
 	ClusterStatuses []ClusterStatusItem `json:"clusterStatuses,omitempty"`
@@ -231,9 +252,30 @@ type MongoDBMultiStatus struct {
 	Link                        string              `json:"link,omitempty"`
 	FeatureCompatibilityVersion string              `json:"featureCompatibilityVersion,omitempty"`
 	Warnings                    []status.Warning    `json:"warnings,omitempty"`
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// CertificateRenewals reports the next automatic renewal of the operator-managed leaf certificates,
+	// per category. Set only with spec.security.managedCertificate.
+	// +optional
+	CertificateRenewals *status.CertificateRenewalStatus `json:"certificateRenewals,omitempty"`
 }
 
-// +kubebuilder:validation:XValidation:rule="!has(self.role) || self.role == \"\"",message="spec.role is not supported on MongoDBMultiCluster"
+// SetStatusCondition adds or updates a status condition on the resource, recording the resource
+// generation the condition was computed for.
+func (m *MongoDBMultiCluster) SetStatusCondition(condition metav1.Condition) {
+	condition.ObservedGeneration = m.GetGeneration()
+	apimeta.SetStatusCondition(&m.Status.Conditions, condition)
+}
+
+// SetCertificateRenewals records the next automatic renewal of the operator-managed leaf
+// certificates on the resource status. This only changes the in-memory object; the controllers
+// persist it along with the rest of the status.
+func (m *MongoDBMultiCluster) SetCertificateRenewals(renewals *status.CertificateRenewalStatus) {
+	m.Status.CertificateRenewals = renewals
+}
+
+// +kubebuilder:validation:XValidation:rule="!has(self.role) || self.role != 'AppDB' || self.clusterSpecList.map(c, c.members).sum() >= 3",message="the total number of members across spec.clusterSpecList must be >= 3 when spec.role is AppDB"
 type MongoDBMultiSpec struct {
 	// +kubebuilder:pruning:PreserveUnknownFields
 	mdbv1.DbCommonSpec `json:",inline"`
@@ -248,7 +290,7 @@ func (m *MongoDBMultiSpec) GetAgentConfig() mdbv1.AgentConfig {
 	return m.Agent
 }
 
-func (m *MongoDBMultiCluster) GetStatus(...status.Option) interface{} {
+func (m *MongoDBMultiCluster) GetStatus(...status.Option) any {
 	return m.Status
 }
 
@@ -272,6 +314,10 @@ func (m *MongoDBMultiCluster) UpdateStatus(phase status.Phase, statusOptions ...
 			m.Status.BackupStatus = &mdbv1.BackupStatus{}
 		}
 		m.Status.BackupStatus.StatusName = option.(status.BackupStatusOption).Value().(string)
+	}
+
+	if option, exists := status.GetOption(statusOptions, status.BaseUrlOption{}); exists {
+		m.Status.Link = option.(status.BaseUrlOption).BaseUrl
 	}
 
 	if phase == status.PhaseRunning {
@@ -358,13 +404,17 @@ func (m *MongoDBMultiCluster) GetClusterSpecItems() (mdbv1.ClusterSpecList, erro
 			}
 			return append(specsForThisReconciliation, item), nil
 		}
+		// specsForThisReconciliation follows the order of the previous spec, so the item is looked up by name.
+		idx := slices.IndexFunc(specsForThisReconciliation, func(s mdbv1.ClusterSpecItem) bool {
+			return s.ClusterName == item.ClusterName
+		})
 		// can only scale one member at a time, so we return early on each increment.
 		if item.Members > prevItem.Members {
-			specsForThisReconciliation[m.ClusterNum(item.ClusterName)].Members += 1
+			specsForThisReconciliation[idx].Members += 1
 			return specsForThisReconciliation, nil
 		}
 		if item.Members < prevItem.Members {
-			specsForThisReconciliation[m.ClusterNum(item.ClusterName)].Members -= 1
+			specsForThisReconciliation[idx].Members -= 1
 			return specsForThisReconciliation, nil
 		}
 	}
@@ -438,10 +488,10 @@ func (m *MongoDBMultiCluster) ReadLastAchievedSpec() (*MongoDBMultiSpec, error) 
 	return prevSpec, nil
 }
 
-func (m *MongoDBMultiCluster) GetLastAdditionalMongodConfig() map[string]interface{} {
+func (m *MongoDBMultiCluster) GetLastAdditionalMongodConfig() map[string]any {
 	lastSpec, err := m.ReadLastAchievedSpec()
 	if lastSpec == nil || err != nil {
-		return map[string]interface{}{}
+		return map[string]any{}
 	}
 	return lastSpec.GetAdditionalMongodConfig().ToMap()
 }
@@ -449,8 +499,8 @@ func (m *MongoDBMultiCluster) GetLastAdditionalMongodConfig() map[string]interfa
 // when unmarshalling a MongoDBMultiCluster instance, we don't want to have any nil references
 // these are replaced with an empty instance to prevent nil references
 func (m *MongoDBMultiCluster) UnmarshalJSON(data []byte) error {
-	type MongoDBJSON *MongoDBMultiCluster
-	if err := json.Unmarshal(data, (MongoDBJSON)(m)); err != nil {
+	type MongoDBJSON MongoDBMultiCluster
+	if err := json.Unmarshal(data, (*MongoDBJSON)(m)); err != nil {
 		return err
 	}
 
@@ -493,6 +543,14 @@ func (m *MongoDBMultiCluster) InitDefaults() {
 	}
 
 	m.Spec.Security = mdbv1.EnsureSecurity(m.Spec.Security)
+
+	if m.IsRoleAppDB() {
+		m.Spec.Security.Authentication = &mdbv1.Authentication{
+			Enabled:            true,
+			Modes:              []mdbv1.AuthMode{util.SCRAM},
+			IgnoreUnknownUsers: true,
+		}
+	}
 }
 
 // Replicas returns the total number of MongoDB members running across all the clusters
@@ -634,9 +692,6 @@ func (m *MongoDBMultiCluster) ClusterNum(clusterName string) int {
 }
 
 // BuildConnectionString for a MultiCluster user.
-//
-// Not yet functional, because m.Service() is not defined. Waiting for CLOUDP-105817
-// to complete.
 func (m *MongoDBMultiCluster) BuildConnectionString(username, password, connectionStringDatabase string, scheme connectionstring.Scheme, connectionParams map[string]string) string {
 	hostnames := make([]string, 0)
 	for _, spec := range m.Spec.GetClusterSpecList() {

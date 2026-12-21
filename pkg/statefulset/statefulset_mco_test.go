@@ -7,7 +7,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestGetContainerIndexByName_MCO(t *testing.T) {
@@ -101,9 +100,7 @@ func TestAddVolumeAndMount_MCO(t *testing.T) {
 
 func TestMCOAddVolumeClaimTemplates(t *testing.T) {
 	claim := corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "claim-0",
-		},
+		Name: "claim-0",
 	}
 	mount := corev1.VolumeMount{
 		Name: "mount-0",

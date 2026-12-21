@@ -4,10 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"k8s.io/utils/ptr"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
@@ -133,13 +131,11 @@ func TestMerge(t *testing.T) {
 	initContainerCustom.Name = "init-container-custom"
 
 	expected := corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "my-default-name",
-			Namespace: "my-default-namespace",
-			Labels: map[string]string{
-				"app":    "operator",
-				"custom": "some",
-			},
+		Name:      "my-default-name",
+		Namespace: "my-default-namespace",
+		Labels: map[string]string{
+			"app":    "operator",
+			"custom": "some",
 		},
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
@@ -147,8 +143,8 @@ func TestMerge(t *testing.T) {
 				"node-1": "node-1",
 			},
 			ServiceAccountName:            "my-service-account-override",
-			TerminationGracePeriodSeconds: int64Ref(11),
-			ActiveDeadlineSeconds:         int64Ref(10),
+			TerminationGracePeriodSeconds: new(int64(11)),
+			ActiveDeadlineSeconds:         new(int64(10)),
 			NodeName:                      "my-node-name",
 			RestartPolicy:                 corev1.RestartPolicyAlways,
 			Containers: []corev1.Container{
@@ -208,7 +204,7 @@ func TestMultipleMerges(t *testing.T) {
 	mergedSpec := defaultPodSpec
 
 	// multiple merges must give the same result
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		mergedSpec := merge.PodTemplateSpecs(mergedSpec, customPodSpecTemplate)
 		assert.Equal(t, referenceSpec, mergedSpec)
 	}
@@ -396,7 +392,7 @@ func TestMergeContainer(t *testing.T) {
 	otherDefaultContainer.Name = "default-side-car"
 	otherDefaultContainer.VolumeMounts = []corev1.VolumeMount{sideCarVol}
 	otherDefaultContainer.SecurityContext = &corev1.SecurityContext{
-		AllowPrivilegeEscalation: ptr.To(false),
+		AllowPrivilegeEscalation: new(false),
 		Capabilities: &corev1.Capabilities{
 			Drop: []corev1.Capability{"ALL"},
 		},
@@ -426,9 +422,7 @@ func TestMergeContainer(t *testing.T) {
 		Ports:        []corev1.ContainerPort{},
 		ReadinessProbe: &corev1.Probe{
 			// only "periodSeconds" was overwritten - other fields stayed untouched
-			ProbeHandler: corev1.ProbeHandler{
-				HTTPGet: &corev1.HTTPGetAction{Path: "/foo"},
-			},
+			HTTPGet:       &corev1.HTTPGetAction{Path: "/foo"},
 			PeriodSeconds: 20,
 		},
 	}
@@ -449,7 +443,7 @@ func TestMergeContainer(t *testing.T) {
 		},
 		ReadinessProbe: otherDefaultContainer.ReadinessProbe,
 		SecurityContext: &corev1.SecurityContext{
-			AllowPrivilegeEscalation: ptr.To(false),
+			AllowPrivilegeEscalation: new(false),
 			Capabilities: &corev1.Capabilities{
 				Drop: []corev1.Capability{"ALL"},
 			},
@@ -462,10 +456,8 @@ func TestMergeVolumes_DoesNotAddDuplicatesWithSameName(t *testing.T) {
 	defaultPodSpec := getDefaultPodSpec()
 	defaultPodSpec.Spec.Volumes = append(defaultPodSpec.Spec.Volumes, corev1.Volume{
 		Name: "new-volume",
-		VolumeSource: corev1.VolumeSource{
-			HostPath: &corev1.HostPathVolumeSource{
-				Path: "old-host-path",
-			},
+		HostPath: &corev1.HostPathVolumeSource{
+			Path: "old-host-path",
 		},
 	})
 	defaultPodSpec.Spec.Volumes = append(defaultPodSpec.Spec.Volumes, corev1.Volume{
@@ -475,10 +467,8 @@ func TestMergeVolumes_DoesNotAddDuplicatesWithSameName(t *testing.T) {
 	overridePodSpec := getDefaultPodSpec()
 	overridePodSpec.Spec.Volumes = append(overridePodSpec.Spec.Volumes, corev1.Volume{
 		Name: "new-volume",
-		VolumeSource: corev1.VolumeSource{
-			HostPath: &corev1.HostPathVolumeSource{
-				Path: "updated-host-path",
-			},
+		HostPath: &corev1.HostPathVolumeSource{
+			Path: "updated-host-path",
 		},
 	})
 	overridePodSpec.Spec.Volumes = append(overridePodSpec.Spec.Volumes, corev1.Volume{
@@ -497,10 +487,8 @@ func TestMergeVolumes_DoesNotAddDuplicatesWithSameName(t *testing.T) {
 func TestAddVolumes(t *testing.T) {
 	volumeModification := WithVolume(corev1.Volume{
 		Name: "new-volume",
-		VolumeSource: corev1.VolumeSource{
-			HostPath: &corev1.HostPathVolumeSource{
-				Path: "old-host-path",
-			},
+		HostPath: &corev1.HostPathVolumeSource{
+			Path: "old-host-path",
 		},
 	},
 	)
@@ -508,10 +496,8 @@ func TestAddVolumes(t *testing.T) {
 	toAddVolumes := []corev1.Volume{
 		{
 			Name: "new-volume",
-			VolumeSource: corev1.VolumeSource{
-				HostPath: &corev1.HostPathVolumeSource{
-					Path: "new-host-path",
-				},
+			HostPath: &corev1.HostPathVolumeSource{
+				Path: "new-host-path",
 			},
 		},
 		{
@@ -528,28 +514,22 @@ func TestAddVolumes(t *testing.T) {
 	assert.Equal(t, "new-host-path", p.Spec.Volumes[0].HostPath.Path)
 }
 
-func int64Ref(i int64) *int64 {
-	return &i
-}
-
 func getDefaultPodSpec() corev1.PodTemplateSpec {
 	initContainer := getDefaultContainer()
 	initContainer.Name = "init-container-default"
 
 	return corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "my-default-name",
-			Namespace:   "my-default-namespace",
-			Labels:      map[string]string{"app": "operator"},
-			Annotations: map[string]string{},
-		},
+		Name:        "my-default-name",
+		Namespace:   "my-default-namespace",
+		Labels:      map[string]string{"app": "operator"},
+		Annotations: map[string]string{},
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
 				"node-0": "node-0",
 			},
 			ServiceAccountName:            "my-default-service-account",
-			TerminationGracePeriodSeconds: int64Ref(12),
-			ActiveDeadlineSeconds:         int64Ref(10),
+			TerminationGracePeriodSeconds: new(int64(12)),
+			ActiveDeadlineSeconds:         new(int64(10)),
 			Containers:                    []corev1.Container{getDefaultContainer()},
 			InitContainers:                []corev1.Container{initContainer},
 			Affinity:                      affinity("hostname", "default"),
@@ -563,16 +543,14 @@ func getCustomPodSpec() corev1.PodTemplateSpec {
 	initContainer.Name = "init-container-custom"
 
 	return corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Labels:      map[string]string{"custom": "some"},
-			Annotations: map[string]string{},
-		},
+		Labels:      map[string]string{"custom": "some"},
+		Annotations: map[string]string{},
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
 				"node-1": "node-1",
 			},
 			ServiceAccountName:            "my-service-account-override",
-			TerminationGracePeriodSeconds: int64Ref(11),
+			TerminationGracePeriodSeconds: new(int64(11)),
 			NodeName:                      "my-node-name",
 			RestartPolicy:                 corev1.RestartPolicyAlways,
 			Containers:                    []corev1.Container{getCustomContainer()},
@@ -610,9 +588,9 @@ func getDefaultContainer() corev1.Container {
 		Name:    "container-0",
 		Image:   "image-0",
 		ReadinessProbe: &corev1.Probe{
-			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+			HTTPGet: &corev1.HTTPGetAction{
 				Path: "/foo",
-			}},
+			},
 			PeriodSeconds: 10,
 		},
 		VolumeMounts: []corev1.VolumeMount{

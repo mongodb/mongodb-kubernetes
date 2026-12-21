@@ -28,6 +28,19 @@ type SecretClient struct {
 	KubeClient  kubernetesClient.KubernetesSecretClient
 }
 
+// WithVaultClient returns a client that keeps this client's Kubernetes access but reads Vault
+// secrets through vaultClient. Member cluster clients carry no Vault client because Vault is not
+// supported for multi-cluster databases. Single-cluster sharded clusters and AppDBs still read
+// the agent credential from Vault, so they compose the member cluster's Kubernetes client with
+// the operator's Vault client.
+func (r SecretClient) WithVaultClient(vaultClient *vault.VaultClient) SecretClient {
+	if r.VaultClient != nil {
+		return r
+	}
+	r.VaultClient = vaultClient
+	return r
+}
+
 func namespacedNameToVaultPath(nsName types.NamespacedName, basePath string) string {
 	return fmt.Sprintf("%s/%s/%s", basePath, nsName.Namespace, nsName.Name)
 }
@@ -94,11 +107,11 @@ func (r SecretClient) ReadBinarySecret(ctx context.Context, secretName types.Nam
 func (r SecretClient) PutSecret(ctx context.Context, s corev1.Secret, basePath string) error {
 	if vault.IsVaultSecretBackend() {
 		secretPath := namespacedNameToVaultPath(secretNamespacedName(s), basePath)
-		secretData := map[string]interface{}{}
+		secretData := map[string]any{}
 		for k, v := range s.Data {
 			secretData[k] = string(v)
 		}
-		data := map[string]interface{}{
+		data := map[string]any{
 			"data": secretData,
 		}
 		return r.VaultClient.PutSecret(secretPath, data)
@@ -111,11 +124,11 @@ func (r SecretClient) PutSecret(ctx context.Context, s corev1.Secret, basePath s
 func (r SecretClient) PutBinarySecret(ctx context.Context, s corev1.Secret, basePath string) error {
 	if vault.IsVaultSecretBackend() {
 		secretPath := namespacedNameToVaultPath(secretNamespacedName(s), basePath)
-		secretData := map[string]interface{}{}
+		secretData := map[string]any{}
 		for k, v := range s.Data {
 			secretData[k] = base64.StdEncoding.EncodeToString(v)
 		}
-		data := map[string]interface{}{
+		data := map[string]any{
 			"data": secretData,
 		}
 		return r.VaultClient.PutSecret(secretPath, data)

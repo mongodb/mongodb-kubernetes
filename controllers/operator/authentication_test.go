@@ -19,13 +19,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	certsv1 "k8s.io/api/certificates/v1beta1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
@@ -48,7 +46,7 @@ func TestX509CanBeEnabled_WhenThereAreOnlyTlsDeployments_ReplicaSet(t *testing.T
 
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
 }
 
@@ -58,7 +56,7 @@ func TestX509ClusterAuthentication_CanBeEnabled_IfX509AuthenticationIsEnabled_Re
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
 }
 
@@ -91,10 +89,10 @@ func TestUpdateOmAuthentication_NoAuthenticationEnabled(t *testing.T) {
 	processNames := []string{"my-rs-0", "my-rs-1", "my-rs-2"}
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	r.updateOmAuthentication(ctx, conn, processNames, rs, "", "", "", util.DefaultPvcMmsMountPath, false, zap.S())
 
-	ac, _ := conn.ReadAutomationConfig()
+	ac, _ := conn.ReadAutomationConfig(ctx)
 
 	assert.True(t, ac.Auth.Disabled, "authentication was not specified to enabled, so it should remain disabled in Ops Manager")
 	assert.Len(t, ac.Auth.Users, 0)
@@ -112,7 +110,7 @@ func TestUpdateOmAuthentication_EnableX509_TlsNotEnabled(t *testing.T) {
 	rs.Spec.Security.TLSConfig.Enabled = true
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	status, isMultiStageReconciliation := r.updateOmAuthentication(ctx, conn, []string{"my-rs-0", "my-rs-1", "my-rs-2"}, rs, "", "", "", util.DefaultPvcMmsMountPath, false, zap.S())
 
 	assert.True(t, status.IsOK(), "configuring both options at once should not result in a failed status")
@@ -124,7 +122,7 @@ func TestUpdateOmAuthentication_EnableX509_WithTlsAlreadyEnabled(t *testing.T) {
 	rs := DefaultReplicaSetBuilder().SetName("my-rs").SetMembers(3).EnableTLS().Build()
 	omConnectionFactory := om.NewCachedOMConnectionFactoryWithInitializedConnection(om.NewMockedOmConnection(deployment.CreateFromReplicaSet("fake-mongoDBImage", false, rs)))
 	kubeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, rs)
-	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	status, isMultiStageReconciliation := r.updateOmAuthentication(ctx, omConnectionFactory.GetConnection(), []string{"my-rs-0", "my-rs-1", "my-rs-2"}, rs, "", "", "", util.DefaultPvcMmsMountPath, false, zap.S())
 
 	assert.True(t, status.IsOK(), "configuring x509 when tls has already been enabled should not result in a failed status")
@@ -139,12 +137,12 @@ func TestUpdateOmAuthentication_AuthenticationIsNotConfigured_IfAuthIsNotSet(t *
 
 	omConnectionFactory := om.NewCachedOMConnectionFactoryWithInitializedConnection(om.NewMockedOmConnection(deployment.CreateFromReplicaSet("fake-mongoDBImage", false, rs)))
 	kubeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, rs)
-	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 	status, _ := r.updateOmAuthentication(ctx, omConnectionFactory.GetConnection(), []string{"my-rs-0", "my-rs-1", "my-rs-2"}, rs, "", "", "", util.DefaultPvcMmsMountPath, false, zap.S())
 	assert.True(t, status.IsOK(), "no authentication should have been configured")
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 
 	// authentication has not been touched
 	assert.True(t, ac.Auth.Disabled)
@@ -162,24 +160,24 @@ func TestUpdateOmAuthentication_DoesNotDisableAuth_IfAuthIsNotSet(t *testing.T) 
 		Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
 	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	// x509 auth has been enabled
 	assert.True(t, ac.Auth.IsEnabled())
 	assert.Contains(t, ac.Auth.AutoAuthMechanism, authentication.MongoDBX509)
 
 	rs.Spec.Security.Authentication = nil
 
-	reconciler = newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler = newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
 
-	ac, _ = omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ = omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	assert.True(t, ac.Auth.IsEnabled())
 	assert.Contains(t, ac.Auth.AutoAuthMechanism, authentication.MongoDBX509)
 }
@@ -197,7 +195,7 @@ func TestCanConfigureAuthenticationDisabled_WithNoModes(t *testing.T) {
 		Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
@@ -209,7 +207,7 @@ func TestUpdateOmAuthentication_EnableX509_FromEmptyDeployment(t *testing.T) {
 	rs := DefaultReplicaSetBuilder().SetName("my-rs").SetMembers(3).EnableTLS().EnableAuth().EnableX509().Build()
 	omConnectionFactory := om.NewCachedOMConnectionFactoryWithInitializedConnection(om.NewMockedOmConnection(om.NewDeployment()))
 	kubeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, rs)
-	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	secretName := util.AgentSecretName
 	createAgentCSRs(t, ctx, r.client, secretName, certsv1.CertificateApproved)
 
@@ -230,7 +228,7 @@ func TestX509AgentUserIsCorrectlyConfigured(t *testing.T) {
 
 	// configure x509/tls resources
 	addKubernetesTlsResources(ctx, kubeClient, rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
 
@@ -242,8 +240,135 @@ func TestX509AgentUserIsCorrectlyConfigured(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, expected, actual)
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	assert.Equal(t, ac.Auth.AutoUser, "CN=mms-automation-agent,OU=cloud,O=MongoDB,L=New York,ST=New York,C=US")
+}
+
+func TestX509AgentAuthentication_ClientCertificateModeFollowsSpecChanges_ReplicaSet(t *testing.T) {
+	tests := map[string]struct {
+		updateSpec func(rs *mdbv1.MongoDB)
+	}{
+		"Removing SCRAM leaves X509 as the only mode": {
+			updateSpec: func(rs *mdbv1.MongoDB) {
+				rs.Spec.Security.Authentication.Modes = []mdbv1.AuthMode{util.X509}
+			},
+		},
+		"Setting requireClientTLSAuthentication": {
+			updateSpec: func(rs *mdbv1.MongoDB) {
+				rs.Spec.Security.Authentication.RequiresClientTLSAuthentication = true
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			rs := DefaultReplicaSetBuilder().
+				SetName("my-rs").
+				SetMembers(3).
+				EnableTLS().
+				SetTLSCA("custom-ca").
+				AgentAuthMode(util.X509).
+				EnableX509().
+				EnableSCRAM().
+				Build()
+
+			kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
+			addKubernetesTlsResources(ctx, kubeClient, rs)
+			reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
+
+			checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
+
+			ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
+			require.NoError(t, err)
+			require.Equal(t, util.OptionalClientCertficates, ac.AgentSSL.ClientCertificateMode)
+
+			tc.updateSpec(rs)
+			checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
+
+			ac, err = omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, util.RequireClientCertificates, ac.AgentSSL.ClientCertificateMode)
+		})
+	}
+}
+
+func TestX509AgentAuthentication_ClientCertificateModeFollowsSpecChanges_ShardedCluster(t *testing.T) {
+	tests := map[string]struct {
+		updateSpec func(sc *mdbv1.MongoDB)
+	}{
+		"Removing SCRAM leaves X509 as the only mode": {
+			updateSpec: func(sc *mdbv1.MongoDB) {
+				sc.Spec.Security.Authentication.Modes = []mdbv1.AuthMode{util.X509}
+			},
+		},
+		"Setting requireClientTLSAuthentication": {
+			updateSpec: func(sc *mdbv1.MongoDB) {
+				sc.Spec.Security.Authentication.RequiresClientTLSAuthentication = true
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			sc := test.DefaultClusterBuilder().
+				SetName("my-sc").
+				EnableTLS().
+				SetTLSCA("custom-ca").
+				EnableX509().
+				EnableSCRAM().
+				Build()
+			sc.Spec.Security.Authentication.Agents.Mode = util.X509
+
+			r, _, kubeClient, omConnectionFactory, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
+			require.NoError(t, err)
+			addKubernetesTlsResources(ctx, r.client, sc)
+
+			checkReconcileSuccessful(ctx, t, r, sc, kubeClient)
+
+			ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
+			require.NoError(t, err)
+			require.Equal(t, util.OptionalClientCertficates, ac.AgentSSL.ClientCertificateMode)
+
+			tc.updateSpec(sc)
+			checkReconcileSuccessful(ctx, t, r, sc, kubeClient)
+
+			ac, err = omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, util.RequireClientCertificates, ac.AgentSSL.ClientCertificateMode)
+		})
+	}
+}
+
+// TestX509OnlyMode_AlwaysRequiresClientCertificates_ReplicaSet pins that X509 as the only mode implies REQUIRE,
+// regardless of requireClientTLSAuthentication.
+func TestX509OnlyMode_AlwaysRequiresClientCertificates_ReplicaSet(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().
+		SetName("my-rs").
+		SetMembers(3).
+		EnableTLS().
+		SetTLSCA("custom-ca").
+		AgentAuthMode(util.X509).
+		EnableX509().
+		Build()
+	rs.Spec.Security.Authentication.RequiresClientTLSAuthentication = true
+
+	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
+	addKubernetesTlsResources(ctx, kubeClient, rs)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
+
+	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
+
+	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, util.RequireClientCertificates, ac.AgentSSL.ClientCertificateMode)
+
+	rs.Spec.Security.Authentication.RequiresClientTLSAuthentication = false
+	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
+
+	ac, err = omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, util.RequireClientCertificates, ac.AgentSSL.ClientCertificateMode)
 }
 
 func TestScramAgentUserIsCorrectlyConfigured(t *testing.T) {
@@ -266,7 +391,7 @@ func TestScramAgentUserIsCorrectlyConfigured(t *testing.T) {
 
 	assert.NoError(t, err)
 
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
 
@@ -278,7 +403,7 @@ func TestScramAgentUserIsCorrectlyConfigured(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, expected, actual)
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	assert.Equal(t, ac.Auth.AutoUser, util.AutomationAgentName)
 }
 
@@ -287,7 +412,7 @@ func TestScramAgentUser_IsNotOverridden(t *testing.T) {
 	rs := DefaultReplicaSetBuilder().SetName("my-rs").SetMembers(3).EnableAuth().EnableSCRAM().Build()
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
 	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
-		err := connection.ReadUpdateAutomationConfig(func(ac *om.AutomationConfig) error {
+		err := connection.ReadUpdateAutomationConfig(ctx, func(ac *om.AutomationConfig) error {
 			ac.Auth.AutoUser = "my-custom-agent-name"
 			return nil
 		}, nil)
@@ -296,11 +421,11 @@ func TestScramAgentUser_IsNotOverridden(t *testing.T) {
 		}
 	})
 
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
 
-	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, _ := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 
 	assert.Equal(t, "my-custom-agent-name", ac.Auth.AutoUser)
 }
@@ -315,12 +440,12 @@ func TestX509InternalClusterAuthentication_CanBeEnabledWithScram_ReplicaSet(t *t
 		Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	addKubernetesTlsResources(ctx, r.client, rs)
 
 	checkReconcileSuccessful(ctx, t, r, rs, kubeClient)
 
-	dep, _ := omConnectionFactory.GetConnection().ReadDeployment()
+	dep, _ := omConnectionFactory.GetConnection().ReadDeployment(ctx)
 	for _, p := range dep.ProcessesCopy() {
 		assert.Equal(t, p.ClusterAuthMode(), "x509")
 	}
@@ -338,7 +463,7 @@ func TestX509InternalClusterAuthentication_CanBeEnabledWithScram_ShardedCluster(
 	addKubernetesTlsResources(ctx, r.client, sc)
 	checkReconcileSuccessful(ctx, t, r, sc, kubeClient)
 
-	dep, _ := omConnectionFactory.GetConnection().ReadDeployment()
+	dep, _ := omConnectionFactory.GetConnection().ReadDeployment(ctx)
 	for _, p := range dep.ProcessesCopy() {
 		assert.Equal(t, p.ClusterAuthMode(), "x509")
 	}
@@ -368,7 +493,7 @@ func TestConfigureLdapDeploymentAuthentication_WithScramAgentAuthentication(t *t
 		Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	data := map[string]string{
 		"password": "LITZTOd6YiCV8j",
 	}
@@ -381,7 +506,7 @@ func TestConfigureLdapDeploymentAuthentication_WithScramAgentAuthentication(t *t
 	assert.NoError(t, err)
 	checkReconcileSuccessful(ctx, t, r, rs, kubeClient)
 
-	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 	assert.Equal(t, "LITZTOd6YiCV8j", ac.Ldap.BindQueryPassword)
 	assert.Equal(t, "bindQueryUser", ac.Ldap.BindQueryUser)
@@ -425,7 +550,7 @@ func TestConfigureLdapDeploymentAuthentication_WithCustomRole(t *testing.T) {
 		Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	data := map[string]string{
 		"password": "LITZTOd6YiCV8j",
 	}
@@ -438,7 +563,7 @@ func TestConfigureLdapDeploymentAuthentication_WithCustomRole(t *testing.T) {
 	assert.NoError(t, err)
 	checkReconcileSuccessful(ctx, t, r, rs, kubeClient)
 
-	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 	assert.Equal(t, "server0:1234", ac.Ldap.Servers)
 
@@ -479,7 +604,7 @@ func TestConfigureLdapDeploymentAuthentication_WithAuthzQueryTemplate_AndUserToD
 		Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	data := map[string]string{
 		"password": "LITZTOd6YiCV8j",
 	}
@@ -492,7 +617,7 @@ func TestConfigureLdapDeploymentAuthentication_WithAuthzQueryTemplate_AndUserToD
 	assert.NoError(t, err)
 	checkReconcileSuccessful(ctx, t, r, rs, kubeClient)
 
-	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig()
+	ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 	assert.Equal(t, "server0:0000,server1:1111,server2:2222", ac.Ldap.Servers)
 
@@ -503,7 +628,7 @@ func TestConfigureLdapDeploymentAuthentication_WithAuthzQueryTemplate_AndUserToD
 // addKubernetesTlsResources ensures all the required TLS secrets exist for the given MongoDB resource
 func addKubernetesTlsResources(ctx context.Context, client kubernetesClient.Client, mdb *mdbv1.MongoDB) {
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: mock.TestCredentialsSecretName, Namespace: mock.TestNamespace},
+		Name: mock.TestCredentialsSecretName, Namespace: mock.TestNamespace,
 		Data: map[string][]byte{
 			"publicApiKey": []byte("someapi"),
 			"user":         []byte("someuser"),
@@ -578,11 +703,9 @@ func createMockCertAndKeyBytes(certOpts ...func(cert *x509.Certificate)) (cert, 
 func createReplicaSetTLSData(ctx context.Context, client client.Client, mdb *mdbv1.MongoDB) {
 	// Lets create a secret with Certificates and private keys!
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-cert", mdb.Name),
-			Namespace: mock.TestNamespace,
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      fmt.Sprintf("%s-cert", mdb.Name),
+		Namespace: mock.TestNamespace,
+		Type:      corev1.SecretTypeTLS,
 	}
 
 	certs := map[string][]byte{}
@@ -595,17 +718,15 @@ func createReplicaSetTLSData(ctx context.Context, client client.Client, mdb *mdb
 	_ = client.Create(ctx, secret)
 
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-clusterfile", mdb.Name), Namespace: mock.TestNamespace},
-		Data:       clientCerts,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-clusterfile", mdb.Name), Namespace: mock.TestNamespace,
+		Data: clientCerts,
+		Type: corev1.SecretTypeTLS,
 	})
 
 	agentCerts := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "agent-certs",
-			Namespace: mock.TestNamespace,
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      "agent-certs",
+		Namespace: mock.TestNamespace,
+		Type:      corev1.SecretTypeTLS,
 	}
 
 	subjectModifier := func(cert *x509.Certificate) {
@@ -630,14 +751,14 @@ func createShardedClusterTLSData(ctx context.Context, client kubernetesClient.Cl
 		shardData["tls.crt"], shardData["tls.key"] = createMockCertAndKeyBytes()
 
 		_ = client.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: mock.TestNamespace},
-			Data:       shardData,
-			Type:       corev1.SecretTypeTLS,
+			Name: secretName, Namespace: mock.TestNamespace,
+			Data: shardData,
+			Type: corev1.SecretTypeTLS,
 		})
 		_ = client.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d-clusterfile", mdb.Name, i), Namespace: mock.TestNamespace},
-			Data:       shardData,
-			Type:       corev1.SecretTypeTLS,
+			Name: fmt.Sprintf("%s-%d-clusterfile", mdb.Name, i), Namespace: mock.TestNamespace,
+			Data: shardData,
+			Type: corev1.SecretTypeTLS,
 		})
 	}
 
@@ -648,15 +769,15 @@ func createShardedClusterTLSData(ctx context.Context, client kubernetesClient.Cl
 	// create the mongos secret
 	mongosSecretName := fmt.Sprintf("%s-mongos-cert", mdb.Name)
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: mongosSecretName, Namespace: mock.TestNamespace},
-		Data:       mongosData,
-		Type:       corev1.SecretTypeTLS,
+		Name: mongosSecretName, Namespace: mock.TestNamespace,
+		Data: mongosData,
+		Type: corev1.SecretTypeTLS,
 	})
 
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-mongos-clusterfile", mdb.Name), Namespace: mock.TestNamespace},
-		Data:       mongosData,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-mongos-clusterfile", mdb.Name), Namespace: mock.TestNamespace,
+		Data: mongosData,
+		Type: corev1.SecretTypeTLS,
 	})
 
 	// create secret for config server
@@ -664,22 +785,20 @@ func createShardedClusterTLSData(ctx context.Context, client kubernetesClient.Cl
 	configData["tls.crt"], configData["tls.key"] = createMockCertAndKeyBytes()
 
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-config-cert", mdb.Name), Namespace: mock.TestNamespace},
-		Data:       configData,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-config-cert", mdb.Name), Namespace: mock.TestNamespace,
+		Data: configData,
+		Type: corev1.SecretTypeTLS,
 	})
 
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-config-clusterfile", mdb.Name), Namespace: mock.TestNamespace},
-		Data:       configData,
-		Type:       corev1.SecretTypeTLS,
+		Name: fmt.Sprintf("%s-config-clusterfile", mdb.Name), Namespace: mock.TestNamespace,
+		Data: configData,
+		Type: corev1.SecretTypeTLS,
 	})
 	agentCerts := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "agent-certs",
-			Namespace: mock.TestNamespace,
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      "agent-certs",
+		Namespace: mock.TestNamespace,
+		Type:      corev1.SecretTypeTLS,
 	}
 
 	subjectModifier := func(cert *x509.Certificate) {
@@ -698,10 +817,8 @@ func createShardedClusterTLSData(ctx context.Context, client kubernetesClient.Cl
 func createMultiClusterReplicaSetTLSData(t *testing.T, ctx context.Context, client client.Client, mdbm *mdbmulti.MongoDBMultiCluster, caName string) {
 	// Create CA configmap
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      caName,
-			Namespace: mock.TestNamespace,
-		},
+		Name:      caName,
+		Namespace: mock.TestNamespace,
 	}
 	cm.Data = map[string]string{
 		"ca-pem":     "capublickey",
@@ -716,11 +833,9 @@ func createMultiClusterReplicaSetTLSData(t *testing.T, ctx context.Context, clie
 	}
 
 	secret := &corev1.Secret{
-		Type: corev1.SecretTypeTLS,
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: mock.TestNamespace,
-		},
+		Type:      corev1.SecretTypeTLS,
+		Name:      secretName,
+		Namespace: mock.TestNamespace,
 	}
 
 	certs := map[string][]byte{}
@@ -742,16 +857,14 @@ func TestInvalidPEM_SecretDoesNotContainKey(t *testing.T) {
 		Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
 	// Replace the secret with an empty one
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-cert", rs.Name),
-			Namespace: mock.TestNamespace,
-		},
-		Type: corev1.SecretTypeTLS,
+		Name:      fmt.Sprintf("%s-cert", rs.Name),
+		Namespace: mock.TestNamespace,
+		Type:      corev1.SecretTypeTLS,
 	}
 
 	_ = kubeClient.Update(ctx, secret)
@@ -772,7 +885,7 @@ func Test_NoAdditionalDomainsPresent(t *testing.T) {
 	rs.Spec.Security.TLSConfig.AdditionalCertificateDomains = []string{"foo"}
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
 	certSecret := &corev1.Secret{}
@@ -795,10 +908,10 @@ func Test_NoExternalDomainPresent(t *testing.T) {
 		EnableX509().
 		Build()
 
-	rs.Spec.ExternalAccessConfiguration = &mdbv1.ExternalAccessConfiguration{ExternalDomain: ptr.To("foo")}
+	rs.Spec.ExternalAccessConfiguration = &mdbv1.ExternalAccessConfiguration{ExternalDomain: new("foo")}
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(rs)
-	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+	reconciler := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 	addKubernetesTlsResources(ctx, kubeClient, rs)
 
 	secret := &corev1.Secret{}
@@ -834,7 +947,7 @@ func addCsrs(ctx context.Context, client kubernetesClient.Client, csrs ...certsv
 // createCSR creates a CSR object which can be set to either CertificateApproved or CertificateDenied
 func createCSR(name, ns string, conditionType certsv1.RequestConditionType) certsv1.CertificateSigningRequest {
 	return certsv1.CertificateSigningRequest{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s.%s", name, ns)},
+		Name: fmt.Sprintf("%s.%s", name, ns),
 		Spec: certsv1.CertificateSigningRequestSpec{
 			Request: createMockCSRBytes(),
 		},
@@ -881,12 +994,12 @@ func TestUpdateOmAuthentication_KeyFileFollowsDownloadBase(t *testing.T) {
 		rs := DefaultReplicaSetBuilder().SetName("my-rs").SetMembers(3).EnableTLS().Build()
 		omConnectionFactory := om.NewCachedOMConnectionFactoryWithInitializedConnection(om.NewMockedOmConnection(deployment.CreateFromReplicaSet("fake-mongoDBImage", false, rs)))
 		kubeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, rs)
-		r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+		r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 		status, _ := r.updateOmAuthentication(ctx, omConnectionFactory.GetConnection(), []string{"my-rs-0", "my-rs-1", "my-rs-2"}, rs, "", "", "", "/custom/download/base", false, zap.S())
 		assert.True(t, status.IsOK())
 
-		ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig()
+		ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 		require.NoError(t, err)
 		assert.Equal(t, "/custom/download/base/keyfile", ac.Auth.KeyFile)
 	})
@@ -895,12 +1008,12 @@ func TestUpdateOmAuthentication_KeyFileFollowsDownloadBase(t *testing.T) {
 		rs := DefaultReplicaSetBuilder().SetName("my-rs").SetMembers(3).EnableTLS().Build()
 		omConnectionFactory := om.NewCachedOMConnectionFactoryWithInitializedConnection(om.NewMockedOmConnection(deployment.CreateFromReplicaSet("fake-mongoDBImage", false, rs)))
 		kubeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, rs)
-		r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc)
+		r := newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{})
 
 		status, _ := r.updateOmAuthentication(ctx, omConnectionFactory.GetConnection(), []string{"my-rs-0", "my-rs-1", "my-rs-2"}, rs, "", "", "", util.DefaultPvcMmsMountPath, false, zap.S())
 		assert.True(t, status.IsOK())
 
-		ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig()
+		ac, err := omConnectionFactory.GetConnection().ReadAutomationConfig(ctx)
 		require.NoError(t, err)
 		assert.Equal(t, util.AutomationAgentKeyFilePathInContainer, ac.Auth.KeyFile)
 	})

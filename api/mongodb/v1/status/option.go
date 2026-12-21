@@ -7,12 +7,12 @@ import (
 )
 
 type Option interface {
-	Value() interface{}
+	Value() any
 }
 
 type noOption struct{}
 
-func (o noOption) Value() interface{} {
+func (o noOption) Value() any {
 	return nil
 }
 
@@ -25,7 +25,7 @@ func NewMessageOption(message string) MessageOption {
 	return MessageOption{Message: message}
 }
 
-func (o MessageOption) Value() interface{} {
+func (o MessageOption) Value() any {
 	return o.Message
 }
 
@@ -38,7 +38,7 @@ func NewWarningsOption(warnings []Warning) WarningsOption {
 	return WarningsOption{Warnings: warnings}
 }
 
-func (o WarningsOption) Value() interface{} {
+func (o WarningsOption) Value() any {
 	return o.Warnings
 }
 
@@ -51,7 +51,7 @@ func NewBaseUrlOption(baseUrl string) BaseUrlOption {
 	return BaseUrlOption{BaseUrl: baseUrl}
 }
 
-func (o BaseUrlOption) Value() interface{} {
+func (o BaseUrlOption) Value() any {
 	return o.BaseUrl
 }
 
@@ -68,6 +68,20 @@ func (o ProjectIdOption) Value() any {
 	return o.ProjectId
 }
 
+// UsernameOption is the name a MongoDBUser is registered with in MongoDB, recorded in its status
+// once the user is registered.
+type UsernameOption struct {
+	Username string
+}
+
+func NewUsernameOption(username string) UsernameOption {
+	return UsernameOption{Username: username}
+}
+
+func (o UsernameOption) Value() any {
+	return o.Username
+}
+
 // OMPartOption describes the part of Ops Manager resource status to be updated
 type OMPartOption struct {
 	StatusPart Part
@@ -77,7 +91,7 @@ func NewOMPartOption(statusPart Part) OMPartOption {
 	return OMPartOption{StatusPart: statusPart}
 }
 
-func (o OMPartOption) Value() interface{} {
+func (o OMPartOption) Value() any {
 	return o.StatusPart
 }
 
@@ -90,7 +104,7 @@ func NewResourcesNotReadyOption(resourceNotReady []ResourceNotReady) ResourcesNo
 	return ResourcesNotReadyOption{ResourcesNotReady: resourceNotReady}
 }
 
-func (o ResourcesNotReadyOption) Value() interface{} {
+func (o ResourcesNotReadyOption) Value() any {
 	return o.ResourcesNotReady
 }
 
@@ -104,7 +118,7 @@ func NewBackupStatusOption(statusName string) BackupStatusOption {
 	}
 }
 
-func (o BackupStatusOption) Value() interface{} {
+func (o BackupStatusOption) Value() any {
 	return o.statusName
 }
 
@@ -126,7 +140,7 @@ func NewPVCsStatusOption(pvc *PVC) PVCStatusOption {
 	return PVCStatusOption{PVC: pvc}
 }
 
-func (o PVCStatusOption) Value() interface{} {
+func (o PVCStatusOption) Value() any {
 	return o.PVC
 }
 
@@ -148,6 +162,18 @@ func NewMigrationStatusOptionWithCondition(condition metav1.Condition) Migration
 	return MigrationStatusOption{Condition: condition}
 }
 
-func (o MigrationStatusOption) Value() interface{} {
+func (o MigrationStatusOption) Value() any {
+	return o.Condition
+}
+
+type LicenseStatusOption struct {
+	Condition metav1.Condition
+}
+
+func NewLicenseStatusOptionWithCondition(condition metav1.Condition) LicenseStatusOption {
+	return LicenseStatusOption{Condition: condition}
+}
+
+func (o LicenseStatusOption) Value() any {
 	return o.Condition
 }

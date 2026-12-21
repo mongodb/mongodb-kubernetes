@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -16,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -26,9 +26,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
+	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
@@ -53,7 +53,7 @@ func observeControllerLogs(t *testing.T) *observer.ObservedLogs {
 
 func newMongoDBCommunity(name, namespace string) *mdbcv1.MongoDBCommunity {
 	return &mdbcv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Spec: mdbcv1.MongoDBCommunitySpec{
 			Type:    mdbcv1.ReplicaSet,
 			Members: 1,
@@ -64,7 +64,7 @@ func newMongoDBCommunity(name, namespace string) *mdbcv1.MongoDBCommunity {
 
 func newMongoDBSearch(name, namespace, mdbcName string) *searchv1.MongoDBSearch {
 	return &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{}},
 			Source: &searchv1.MongoDBSource{
@@ -90,10 +90,8 @@ func newSearchReconcilerWithOperatorConfig(
 
 	if mdbc != nil {
 		keyfileSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      mdbc.GetAgentKeyfileSecretNamespacedName().Name,
-				Namespace: mdbc.Namespace,
-			},
+			Name:      mdbc.GetAgentKeyfileSecretNamespacedName().Name,
+			Namespace: mdbc.Namespace,
 			StringData: map[string]string{
 				constants.AgentKeyfileKey: "keyfile",
 			},
@@ -152,11 +150,11 @@ func buildExpectedMongotConfig(search *searchv1.MongoDBSearch, mdbc *mdbcv1.Mong
 					TLS: &mongot.ScramAuthTLS{
 						Enabled: false,
 					},
-					AuthSource: ptr.To("admin"),
+					AuthSource: new("admin"),
 				},
 			},
 			ReplicationReader: &mongot.ConfigReplicationReader{
-				ReadPreference: ptr.To("secondaryPreferred"),
+				ReadPreference: new("secondaryPreferred"),
 			},
 		},
 		Storage: mongot.ConfigStorage{
@@ -179,7 +177,7 @@ func buildExpectedMongotConfig(search *searchv1.MongoDBSearch, mdbc *mdbcv1.Mong
 		},
 		// OverloadRetrySignal defaults to true (see featureFlagsMongotMod) unless the CR disables it.
 		FeatureFlags: &mongot.ConfigFeatureFlags{
-			OverloadRetrySignal: ptr.To(true),
+			OverloadRetrySignal: new(true),
 		},
 	}
 
@@ -199,7 +197,7 @@ func TestMongoDBSearchReconcile_NotFound(t *testing.T) {
 
 	res, err := reconciler.Reconcile(
 		ctx,
-		reconcile.Request{NamespacedName: types.NamespacedName{Name: "missing", Namespace: "test"}},
+		reconcile.Request{Name: "missing", Namespace: "test"},
 	)
 
 	assert.Error(t, err)
@@ -232,8 +230,8 @@ func TestMongoDBSearchOnDelete_SweepsOwnedResourcesAndDependentWatches(t *testin
 	// A single named member cluster in spec.clusters: OnDelete sweeps every
 	// member client by owner labels regardless of the spec's shape.
 	deletedSearch := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: searchKey.Name, Namespace: searchKey.Namespace, UID: "deleted-search-uid"},
-		Spec:       searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{Name: "member-a"}}},
+		Name: searchKey.Name, Namespace: searchKey.Namespace, UID: "deleted-search-uid",
+		Spec: searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{Name: "member-a"}}},
 	}
 	ownerLabels := khandler.SearchOwnershipLabels(deletedSearch, "", "")
 	foreignLabels := maps.Clone(ownerLabels)
@@ -246,9 +244,9 @@ func TestMongoDBSearchOnDelete_SweepsOwnedResourcesAndDependentWatches(t *testin
 	}
 	newFixture := func(prefix string) clusterFixture {
 		return clusterFixture{
-			ownedSts: &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-owned-sts", Namespace: searchKey.Namespace, Labels: maps.Clone(ownerLabels)}},
-			ownedDep: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-owned-deployment", Namespace: searchKey.Namespace, Labels: maps.Clone(ownerLabels)}},
-			foreign:  &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: prefix + "-foreign", Namespace: searchKey.Namespace, Labels: foreignLabels}},
+			ownedSts: &appsv1.StatefulSet{Name: prefix + "-owned-sts", Namespace: searchKey.Namespace, Labels: maps.Clone(ownerLabels)},
+			ownedDep: &appsv1.Deployment{Name: prefix + "-owned-deployment", Namespace: searchKey.Namespace, Labels: maps.Clone(ownerLabels)},
+			foreign:  &corev1.Service{Name: prefix + "-foreign", Namespace: searchKey.Namespace, Labels: foreignLabels},
 		}
 	}
 	deleteErr := fmt.Errorf("injected StatefulSet sweep failure")
@@ -317,15 +315,15 @@ func TestMongoDBSearchOnDelete_SweepsOwnedResourcesAndDependentWatches(t *testin
 func TestMongoDBSearchDeploymentWatchesRouteLifecycleEvents(t *testing.T) {
 	reconciler, _ := newSearchReconciler(nil)
 	searchKey := types.NamespacedName{Name: "search", Namespace: mock.TestNamespace}
-	labeled := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+	labeled := &appsv1.Deployment{
 		Name:      "owned",
 		Namespace: searchKey.Namespace,
 		Labels: map[string]string{
 			khandler.MongoDBSearchOwnerNameLabel:      searchKey.Name,
 			khandler.MongoDBSearchOwnerNamespaceLabel: searchKey.Namespace,
 		},
-	}}
-	plain := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: labeled.Name, Namespace: labeled.Namespace}}
+	}
+	plain := &appsv1.Deployment{Name: labeled.Name, Namespace: labeled.Namespace}
 
 	for _, topology := range []struct {
 		name    string
@@ -366,8 +364,8 @@ func TestRegisterTLSResourceWatchesIncludesShardedMemberDependencies(t *testing.
 	reconciler, _ := newSearchReconciler(nil)
 	search := newMongoDBSearch("search", mock.TestNamespace, "")
 	search.Spec.Clusters = []searchv1.ClusterSpec{
-		{Name: "cluster-a", Index: ptr.To(int32(0))},
-		{Name: "cluster-b", Index: ptr.To(int32(3))},
+		{Name: "cluster-a", Index: new(int32(0))},
+		{Name: "cluster-b", Index: new(int32(3))},
 	}
 	search.Spec.Security.TLS = &searchv1.TLS{CertsSecretPrefix: "source-certs"}
 	externalSource := &searchv1.ExternalMongoDBSource{
@@ -408,7 +406,7 @@ func TestMongoDBSearchReconcile_MissingSource(t *testing.T) {
 
 	res, err := reconciler.Reconcile(
 		ctx,
-		reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}},
+		reconcile.Request{Name: search.Name, Namespace: search.Namespace},
 	)
 
 	assert.NoError(t, err)
@@ -429,7 +427,7 @@ func TestMongoDBSearchReconcile_DisableReconciliationAnnotation_SkipsReconcile(t
 
 	res, err := reconciler.Reconcile(
 		ctx,
-		reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}},
+		reconcile.Request{Name: search.Name, Namespace: search.Namespace},
 	)
 	assert.NoError(t, err)
 	assert.Equal(t, reconcile.Result{}, res)
@@ -452,7 +450,7 @@ func TestMongoDBSearchReconcile_DisableReconciliationAnnotation_SkipsReconcile(t
 	require.NoError(t, c.Update(ctx, updated))
 	res, err = reconciler.Reconcile(
 		ctx,
-		reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}},
+		reconcile.Request{Name: search.Name, Namespace: search.Namespace},
 	)
 	assert.NoError(t, err)
 	assert.True(t, res.RequeueAfter > 0)
@@ -480,9 +478,10 @@ func TestMongoDBSearchReconcile_Success(t *testing.T) {
 
 			mdbc := newMongoDBCommunity("mdb", mock.TestNamespace)
 			operatorConfig := searchcontroller.OperatorSearchConfig{
-				SearchRepo:    "testrepo",
-				SearchName:    "mongot",
-				SearchVersion: "1.70.1",
+				SearchRepo:      "testrepo",
+				SearchName:      "mongot",
+				SearchVersion:   "1.70.1",
+				ImagePullPolicy: corev1.PullIfNotPresent,
 			}
 			reconciler, c := newSearchReconcilerWithOperatorConfig(mdbc, operatorConfig, search)
 
@@ -521,6 +520,8 @@ func TestMongoDBSearchReconcile_Success(t *testing.T) {
 			sts := &appsv1.StatefulSet{}
 			err = c.Get(ctx, search.StatefulSetNamespacedNameForCluster(0), sts)
 			assert.NoError(t, err)
+			require.Len(t, sts.Spec.Template.Spec.Containers, 1)
+			assert.Equal(t, corev1.PullIfNotPresent, sts.Spec.Template.Spec.Containers[0].ImagePullPolicy)
 		})
 	}
 
@@ -531,7 +532,7 @@ func TestMongoDBSearchReconcile_Success(t *testing.T) {
 		// A state CM without owner labels forces the pre-reconcile no-op state
 		// mutation to attempt a metadata-repair update, which conflicts here.
 		stateCM := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: searchcontroller.SearchStateCMName(search), Namespace: search.Namespace},
+			Name: searchcontroller.SearchStateCMName(search), Namespace: search.Namespace,
 		}
 		c := mock.NewEmptyFakeClientBuilder().
 			WithObjects(search, mdbc, stateCM).
@@ -566,7 +567,7 @@ func checkSearchReconcileFailed(
 ) {
 	res, err := reconciler.Reconcile(
 		ctx,
-		reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}},
+		reconcile.Request{Name: search.Name, Namespace: search.Namespace},
 	)
 	assert.NoError(t, err)
 	assert.Less(t, res.RequeueAfter, util.TWENTY_FOUR_HOURS)
@@ -726,43 +727,352 @@ func TestMongoDBSearchReconcile_MissingSecret_Requeues(t *testing.T) {
 
 	res, err := reconciler.Reconcile(
 		ctx,
-		reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}},
+		reconcile.Request{Name: search.Name, Namespace: search.Namespace},
 	)
 
 	require.NoError(t, err, "missing secret must surface as RequeueAfter, not an error")
 	require.True(t, res.RequeueAfter > 0, "must requeue when a customer-replicated secret is missing")
 }
 
-func TestMongoDBSearchReconcile_RegistersOperatorTLSSecretWatch(t *testing.T) {
+// A source-less search is the supported POC path: it syncs from the same-named MongoDB with the
+// default sync user, so the operator-derived default-named password secret is the one mongot
+// authenticates with. Before the fix the SCRAM predicate excluded it, so that secret was neither
+// watched nor hashed; once included, the hash read must not dereference the absent spec.source.
+func TestMongoDBSearchReconcile_SourceLessSearchMissingPasswordSecret_Requeues(t *testing.T) {
 	ctx := context.Background()
 	search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
-	search.Spec.Security = searchv1.Security{TLS: &searchv1.TLS{CertsSecretPrefix: "certs"}}
-	mdbc := newMongoDBCommunity("mdb", mock.TestNamespace)
-	reconciler, c := newSearchReconciler(mdbc, search)
+	search.Spec.Source = nil
+	// The fallback source: the search's own name.
+	mdbc := newMongoDBCommunity("search", mock.TestNamespace)
+	operatorConfig := searchcontroller.OperatorSearchConfig{
+		SearchRepo:      "testrepo",
+		SearchName:      "mongot",
+		SearchVersion:   "1.70.1",
+		ImagePullPolicy: corev1.PullIfNotPresent,
+	}
 
-	sourceTLS := search.TLSSecretNamespacedName()
-	require.NoError(t, c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: sourceTLS.Name, Namespace: sourceTLS.Namespace},
-		Data: map[string][]byte{
-			"tls.crt": []byte("dummy"),
-			"tls.key": []byte("dummy"),
+	reconciler, c := newSearchReconcilerWithOperatorConfig(mdbc, operatorConfig, search)
+
+	res, err := reconciler.Reconcile(
+		ctx,
+		reconcile.Request{Name: search.Name, Namespace: search.Namespace},
+	)
+
+	require.NoError(t, err, "a missing operator-derived password secret must fold nothing, not fail the reconcile")
+	require.True(t, res.RequeueAfter > 0, "must requeue while the default password secret is missing")
+
+	updated := &searchv1.MongoDBSearch{}
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: search.Name, Namespace: search.Namespace}, updated))
+	assert.NotEqual(t, status.PhaseFailed, updated.Status.Phase)
+	assert.NotContains(t, updated.Status.Message, "reading sync-source password secret")
+}
+
+func TestMongoDBSearchReconcile_RegistersSourceAuthSecretWatches(t *testing.T) {
+	ctx := context.Background()
+	operatorConfig := searchcontroller.OperatorSearchConfig{
+		SearchRepo:      "testrepo",
+		SearchName:      "mongot",
+		SearchVersion:   "1.70.1",
+		ImagePullPolicy: corev1.PullIfNotPresent,
+	}
+	searchNN := types.NamespacedName{Name: "search", Namespace: mock.TestNamespace}
+	secretWatch := func(name string) watch.Object {
+		return watch.Object{ResourceType: watch.Secret, Resource: types.NamespacedName{Name: name, Namespace: mock.TestNamespace}}
+	}
+	keyfileSecret := func(mdbc *mdbcv1.MongoDBCommunity) *corev1.Secret {
+		return &corev1.Secret{
+			Name: mdbc.GetAgentKeyfileSecretNamespacedName().Name, Namespace: mdbc.Namespace,
+			StringData: map[string]string{constants.AgentKeyfileKey: "keyfile"},
+		}
+	}
+	tlsSecret := func(name string) *corev1.Secret {
+		return &corev1.Secret{
+			Name: name, Namespace: mock.TestNamespace,
+			Data: map[string][]byte{"tls.crt": []byte("dummy"), "tls.key": []byte("dummy")},
+		}
+	}
+	passwordSecret := func(name string) *corev1.Secret {
+		return &corev1.Secret{
+			Name: name, Namespace: mock.TestNamespace,
+			Data: map[string][]byte{"password": []byte("source-password")},
+		}
+	}
+
+	tests := []struct {
+		name     string
+		mutate   func(*searchv1.MongoDBSearch)
+		objects  func(*searchv1.MongoDBSearch) []client.Object
+		expected func(*searchv1.MongoDBSearch) map[watch.Object][]types.NamespacedName
+	}{
+		{
+			name: "operator TLS secret",
+			mutate: func(s *searchv1.MongoDBSearch) {
+				s.Spec.Security = searchv1.Security{TLS: &searchv1.TLS{CertsSecretPrefix: "certs"}}
+			},
+			objects: func(s *searchv1.MongoDBSearch) []client.Object {
+				mdbc := newMongoDBCommunity("mdb", mock.TestNamespace)
+				return []client.Object{mdbc, keyfileSecret(mdbc), tlsSecret(s.TLSSecretNamespacedName().Name), passwordSecret(s.SourceUserPasswordSecretRef().Name)}
+			},
+			expected: func(s *searchv1.MongoDBSearch) map[watch.Object][]types.NamespacedName {
+				return map[watch.Object][]types.NamespacedName{
+					{ResourceType: "MongoDBCommunity", Resource: types.NamespacedName{Name: "mdb", Namespace: mock.TestNamespace}}: {searchNN},
+					secretWatch(s.TLSSecretNamespacedName().Name):                                                                  {searchNN},
+					secretWatch(s.TLSOperatorSecretNamespacedName().Name):                                                          {searchNN},
+					secretWatch(s.SourceUserPasswordSecretRef().Name):                                                              {searchNN},
+				}
+			},
 		},
-	}))
+		{
+			name: "scram source password with default name",
+			mutate: func(s *searchv1.MongoDBSearch) {
+				s.Spec.Source.Username = new("search-user")
+			},
+			objects: func(s *searchv1.MongoDBSearch) []client.Object {
+				mdbc := newMongoDBCommunity("mdb", mock.TestNamespace)
+				return []client.Object{mdbc, keyfileSecret(mdbc), passwordSecret(s.SourceUserPasswordSecretRef().Name)}
+			},
+			expected: func(s *searchv1.MongoDBSearch) map[watch.Object][]types.NamespacedName {
+				return map[watch.Object][]types.NamespacedName{
+					{ResourceType: "MongoDBCommunity", Resource: types.NamespacedName{Name: "mdb", Namespace: mock.TestNamespace}}: {searchNN},
+					secretWatch("search-search-user-password"): {searchNN},
+				}
+			},
+		},
+		{
+			// No spec.source is the supported POC path: the search syncs from the same-named
+			// MongoDB with the default sync user, so the operator-derived default-named password
+			// secret is the one mongot reads and a rotation of it must roll the pods.
+			name: "source-less search with the default sync user",
+			mutate: func(s *searchv1.MongoDBSearch) {
+				s.Spec.Source = nil
+			},
+			objects: func(s *searchv1.MongoDBSearch) []client.Object {
+				return []client.Object{
+					newEnterpriseSearchSourceDB("search", mock.TestNamespace, "SCRAM"),
+					passwordSecret("search-search-sync-source-password"),
+				}
+			},
+			expected: func(s *searchv1.MongoDBSearch) map[watch.Object][]types.NamespacedName {
+				return map[watch.Object][]types.NamespacedName{
+					{ResourceType: watch.MongoDB, Resource: types.NamespacedName{Name: "search", Namespace: mock.TestNamespace}}: {searchNN},
+					{ResourceType: watch.ConfigMap, Resource: types.NamespacedName{Namespace: mock.TestNamespace}}:               {searchNN},
+					secretWatch("search-search-sync-source-password"):                                                            {searchNN},
+				}
+			},
+		},
+		{
+			name: "x509 client certificate",
+			mutate: func(s *searchv1.MongoDBSearch) {
+				s.Spec.Source.X509 = &searchv1.X509Auth{ClientCertificateSecret: corev1.LocalObjectReference{Name: "x509-cert"}}
+			},
+			objects: func(s *searchv1.MongoDBSearch) []client.Object {
+				return []client.Object{
+					newEnterpriseSearchSourceDB("mdb", mock.TestNamespace, "SCRAM", "X509"),
+					tlsSecret("x509-cert"),
+				}
+			},
+			expected: func(s *searchv1.MongoDBSearch) map[watch.Object][]types.NamespacedName {
+				return map[watch.Object][]types.NamespacedName{
+					{ResourceType: watch.MongoDB, Resource: types.NamespacedName{Name: "mdb", Namespace: mock.TestNamespace}}: {searchNN},
+					// The source's TLS config registers its CA ConfigMap unconditionally; a source
+					// with no custom CA (like this fixture) yields an empty-name watch entry.
+					{ResourceType: watch.ConfigMap, Resource: types.NamespacedName{Namespace: mock.TestNamespace}}: {searchNN},
+					secretWatch("x509-cert"): {searchNN},
+				}
+			},
+		},
+		{
+			name: "scram client certificate",
+			mutate: func(s *searchv1.MongoDBSearch) {
+				s.Spec.Source.Username = new("search-user")
+				s.Spec.Source.PasswordSecretRef = &userv1.SecretKeyRef{Name: "source-user-password", Key: "password"}
+				s.Spec.Source.TLS = &searchv1.SourceTLS{ClientCertificateSecret: corev1.LocalObjectReference{Name: "scram-client-cert"}}
+			},
+			objects: func(s *searchv1.MongoDBSearch) []client.Object {
+				return []client.Object{
+					newEnterpriseSearchSourceDB("mdb", mock.TestNamespace, "SCRAM"),
+					passwordSecret("source-user-password"),
+					tlsSecret("scram-client-cert"),
+				}
+			},
+			expected: func(s *searchv1.MongoDBSearch) map[watch.Object][]types.NamespacedName {
+				return map[watch.Object][]types.NamespacedName{
+					{ResourceType: watch.MongoDB, Resource: types.NamespacedName{Name: "mdb", Namespace: mock.TestNamespace}}: {searchNN},
+					{ResourceType: watch.ConfigMap, Resource: types.NamespacedName{Namespace: mock.TestNamespace}}:            {searchNN},
+					secretWatch("source-user-password"): {searchNN},
+					secretWatch("scram-client-cert"):    {searchNN},
+				}
+			},
+		},
+		{
+			name: "oidc client secret and idp CA configmap",
+			mutate: func(s *searchv1.MongoDBSearch) {
+				// 1.78.0 is the first mongot release that understands the oidc sync-source block.
+				s.Spec.Version = "1.78.0"
+				s.Spec.Source.OIDC = &searchv1.OIDCAuth{
+					TokenEndpoint:     "https://idp.example.com/token",
+					ClientID:          "mongot-client",
+					ClientSecretRef:   userv1.SecretKeyRef{Name: "oidc-client-secret", Key: "clientSecret"},
+					IdPCAConfigMapRef: corev1.LocalObjectReference{Name: "oidc-idp-ca"},
+				}
+			},
+			objects: func(s *searchv1.MongoDBSearch) []client.Object {
+				mdb := newEnterpriseSearchSourceDB("mdb", mock.TestNamespace, "SCRAM", "OIDC")
+				mdb.Spec.Security.Authentication.OIDCProviderConfigs = []mdbv1.OIDCProviderConfig{{ConfigurationName: "test-provider"}}
+				return []client.Object{
+					mdb,
+					&corev1.Secret{
+						Name: "oidc-client-secret", Namespace: mock.TestNamespace,
+						Data: map[string][]byte{"clientSecret": []byte("client-secret")},
+					},
+					&corev1.ConfigMap{
+						Name: "oidc-idp-ca", Namespace: mock.TestNamespace,
+						Data: map[string]string{"ca-pem": "ca-data"},
+					},
+					// OIDC replaces password auth, so the default-named password secret is not used
+					// and must not be watched even when it exists.
+					passwordSecret(s.SourceUserPasswordSecretRef().Name),
+				}
+			},
+			expected: func(s *searchv1.MongoDBSearch) map[watch.Object][]types.NamespacedName {
+				return map[watch.Object][]types.NamespacedName{
+					{ResourceType: watch.MongoDB, Resource: types.NamespacedName{Name: "mdb", Namespace: mock.TestNamespace}}: {searchNN},
+					{ResourceType: watch.ConfigMap, Resource: types.NamespacedName{Namespace: mock.TestNamespace}}:            {searchNN},
+					secretWatch("oidc-client-secret"): {searchNN},
+					{ResourceType: watch.ConfigMap, Resource: types.NamespacedName{Name: "oidc-idp-ca", Namespace: mock.TestNamespace}}: {searchNN},
+				}
+			},
+		},
+	}
 
-	_, err := reconciler.Reconcile(ctx, reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace},
-	})
-	require.NoError(t, err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
+			tc.mutate(search)
+			objects := append([]client.Object{search}, tc.objects(search)...)
+			c := mock.NewEmptyFakeClientBuilder().WithObjects(objects...).Build()
+			reconciler := newMongoDBSearchReconciler(c, operatorConfig, map[string]client.Client{}, "")
 
-	operatorTLS := search.TLSOperatorSecretNamespacedName()
-	watched := reconciler.watch.GetWatchedResources()
-	assert.Contains(t, watched[watch.Object{ResourceType: watch.Secret, Resource: operatorTLS}], search.NamespacedName())
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{
+				Name: search.Name, Namespace: search.Namespace,
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.expected(search), reconciler.watch.GetWatchedResources())
+		})
+	}
+}
+
+// newEnterpriseSearchSourceDB builds an enterprise MongoDB replica-set source
+// with TLS enabled and the given auth modes, as x509 and SCRAM-mTLS sync sources require.
+func newEnterpriseSearchSourceDB(name, namespace string, modes ...mdbv1.AuthMode) *mdbv1.MongoDB {
+	return &mdbv1.MongoDB{
+		Name: name, Namespace: namespace,
+		Spec: mdbv1.MongoDbSpec{
+			DbCommonSpec: mdbv1.DbCommonSpec{
+				Version:      "8.2.0",
+				ResourceType: mdbv1.ReplicaSet,
+				Security: &mdbv1.Security{
+					TLSConfig: &mdbv1.TLSConfig{Enabled: true},
+					Authentication: &mdbv1.Authentication{
+						Enabled: true,
+						Modes:   modes,
+					},
+				},
+			},
+			Members: 1,
+		},
+	}
+}
+
+// An x509 search against a source without an X509 auth mode fails in the search controller's
+// reconcile with a clear message (the same gate the DB controllers use to skip the wiring).
+func TestMongoDBSearchReconcile_FailsX509SearchWhenSourceLacksX509Mode(t *testing.T) {
+	ctx := context.Background()
+	search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
+	search.Spec.Source.X509 = &searchv1.X509Auth{ClientCertificateSecret: corev1.LocalObjectReference{Name: "x509-cert"}}
+	mdb := newEnterpriseSearchSourceDB("mdb", mock.TestNamespace, "SCRAM")
+	operatorConfig := searchcontroller.OperatorSearchConfig{
+		SearchRepo:      "testrepo",
+		SearchName:      "mongot",
+		SearchVersion:   "1.70.1",
+		ImagePullPolicy: corev1.PullIfNotPresent,
+	}
+
+	c := mock.NewEmptyFakeClientBuilder().WithObjects(
+		search,
+		mdb,
+		&corev1.Secret{
+			Name: "x509-cert", Namespace: mock.TestNamespace,
+			Data: map[string][]byte{"tls.crt": []byte("cert-data"), "tls.key": []byte("key-data")},
+		},
+	).Build()
+	reconciler := newMongoDBSearchReconciler(c, operatorConfig, map[string]client.Client{}, "")
+
+	checkSearchReconcileFailed(ctx, t, reconciler, c, search, "X509 search authentication requires an X509 auth mode")
+}
+
+// TestMemberMongoDBSearchResourceWatches_RoutesUnlabeledReferencedRotation pins the member-cluster
+// route for referenced user-provided objects (OIDC client secret, IdP CA ConfigMap): they carry no
+// search-owner labels, so they route by name through the dependency watcher.
+func TestMemberMongoDBSearchResourceWatches_RoutesUnlabeledReferencedRotation(t *testing.T) {
+	search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
+	reconciler := newMongoDBSearchReconciler(mock.NewEmptyFakeClientBuilder().Build(), searchcontroller.OperatorSearchConfig{}, map[string]client.Client{}, "")
+
+	// Reconcile-time registration of the referenced user-provided objects.
+	reconciler.watch.AddWatchedResourceIfNotAdded("oidc-client-secret", search.Namespace, watch.Secret, search.NamespacedName())
+	reconciler.watch.AddWatchedResourceIfNotAdded("oidc-idp-ca", search.Namespace, watch.ConfigMap, search.NamespacedName())
+
+	oldSecret := &corev1.Secret{
+		Name: "oidc-client-secret", Namespace: search.Namespace,
+		Data: map[string][]byte{"clientSecret": []byte("old")},
+	}
+	newSecret := oldSecret.DeepCopy()
+	newSecret.Data["clientSecret"] = []byte("rotated")
+
+	oldCa := &corev1.ConfigMap{
+		Name: "oidc-idp-ca", Namespace: search.Namespace,
+		Data: map[string]string{"ca.crt": "old-ca"},
+	}
+	newCa := oldCa.DeepCopy()
+	newCa.Data["ca.crt"] = "rotated-ca"
+
+	for _, tc := range []struct {
+		name string
+		old  client.Object
+		new  client.Object
+	}{
+		{name: "client secret", old: oldSecret, new: newSecret},
+		{name: "idp ca configmap", old: oldCa, new: newCa},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The name-based route for the object type carries no owner-label predicates.
+			var nameBasedWatch *mongoDBSearchResourceWatch
+			watches := memberMongoDBSearchResourceWatches(reconciler)
+			for i := range watches {
+				if reflect.TypeOf(watches[i].obj) == reflect.TypeOf(tc.old) && len(watches[i].predicates) == 0 {
+					nameBasedWatch = &watches[i]
+				}
+			}
+			require.NotNil(t, nameBasedWatch, "member watches must include a name-based route for referenced %T", tc.old)
+
+			// An unlabeled member-side rotation (changed data) must enqueue the search CR.
+			q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+			defer q.ShutDown()
+			nameBasedWatch.handler.Update(t.Context(), event.TypedUpdateEvent[client.Object]{ObjectOld: tc.old, ObjectNew: tc.new}, q)
+			require.Equal(t, 1, q.Len())
+			req, shutdown := q.Get()
+			require.False(t, shutdown)
+			assert.Equal(t, search.NamespacedName(), req.NamespacedName)
+			q.Done(req)
+		})
+	}
 }
 
 // pinnedCluster builds a spec.clusters[] entry with an explicit clusterIndex
 // (required on every entry of a multi-cluster spec).
 func pinnedCluster(name string, idx int32) searchv1.ClusterSpec {
-	return searchv1.ClusterSpec{Name: name, Index: ptr.To(idx)}
+	return searchv1.ClusterSpec{Name: name, Index: new(idx)}
 }
 
 func TestMongoDBSearchReconcile_Success_MultiCluster(t *testing.T) {
@@ -770,7 +1080,7 @@ func TestMongoDBSearchReconcile_Success_MultiCluster(t *testing.T) {
 
 	// MC GA requires external source (Q2); managed source + MC (Q3) is post-MVP.
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: mock.TestNamespace},
+		Name: "mdb-search", Namespace: mock.TestNamespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Version: "1.70.1",
 			Source: &searchv1.MongoDBSource{
@@ -782,11 +1092,11 @@ func TestMongoDBSearchReconcile_Success_MultiCluster(t *testing.T) {
 	}
 	search.Spec.Clusters = []searchv1.ClusterSpec{
 		{
-			Name: "us-east", Index: ptr.To(int32(0)), Replicas: ptr.To(int32(1)),
+			Name: "us-east", Index: new(int32(0)), Replicas: new(int32(1)),
 			LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-us-east.example.com"}},
 		},
 		{
-			Name: "us-west", Index: ptr.To(int32(1)), Replicas: ptr.To(int32(1)),
+			Name: "us-west", Index: new(int32(1)), Replicas: new(int32(1)),
 			LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-us-west.example.com"}},
 		},
 	}
@@ -881,10 +1191,10 @@ func driveSearchReconcileToRunning(
 	readyOn ...client.Client,
 ) *searchv1.MongoDBSearch {
 	t.Helper()
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
+	req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 	readyClients := append([]client.Client{c}, readyOn...)
 	got := &searchv1.MongoDBSearch{}
-	for i := 0; i < maxPasses; i++ {
+	for range maxPasses {
 		_, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
 		require.NoError(t, c.Get(ctx, req.NamespacedName, got))
@@ -925,16 +1235,16 @@ func assertSearchOwnerLabels(t *testing.T, search *searchv1.MongoDBSearch, sameC
 func newOperatorPerClusterMongoDBSearch(name, namespace string) *searchv1.MongoDBSearch {
 	clusters := []searchv1.ClusterSpec{
 		{
-			Name: "cluster-a", Index: ptr.To(int32(0)), Replicas: ptr.To(int32(1)),
+			Name: "cluster-a", Index: new(int32(0)), Replicas: new(int32(1)),
 			LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-cluster-a.example.com"}},
 		},
 		{
-			Name: "cluster-b", Index: ptr.To(int32(1)), Replicas: ptr.To(int32(1)),
+			Name: "cluster-b", Index: new(int32(1)), Replicas: new(int32(1)),
 			LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-cluster-b.example.com"}},
 		},
 	}
 	return &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID(name + "-uid")},
+		Name: name, Namespace: namespace, UID: types.UID(name + "-uid"),
 		Spec: searchv1.MongoDBSearchSpec{
 			Version: "1.70.1",
 			Source: &searchv1.MongoDBSource{
@@ -957,7 +1267,7 @@ var operatorPerClusterProjectionCases = []struct {
 	wrongIdx    int
 }{
 	{name: "default_pins_cluster_a_index_0", opCluster: "cluster-a", pinClusterB: nil, wantIdx: 0, wrongIdx: 1},
-	{name: "cluster_b_pinned_to_index_7", opCluster: "cluster-b", pinClusterB: ptr.To(int32(7)), wantIdx: 7, wrongIdx: 0},
+	{name: "cluster_b_pinned_to_index_7", opCluster: "cluster-b", pinClusterB: new(int32(7)), wantIdx: 7, wrongIdx: 0},
 }
 
 func TestReconcile_OperatorPerCluster_ProjectedReconcilesLocalOnly(t *testing.T) {
@@ -1012,34 +1322,32 @@ func TestReconcile_OperatorPerCluster_RemovedClusterCleansLocalResources(t *test
 	reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-c", search)
 	legacyAuthLabels := khandler.SearchOwnershipLabels(search, "", "")
 	managed := []client.Object{
-		&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "removed-mongot", Namespace: search.Namespace, UID: "removed-sts", Labels: khandler.SearchOwnershipLabels(search, "", searchMongotComponent)}},
-		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "removed-headless", Namespace: search.Namespace, UID: "removed-headless", Labels: khandler.SearchOwnershipLabels(search, "", searchMongotComponent)}},
-		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "removed-proxy", Namespace: search.Namespace, UID: "removed-proxy", Labels: khandler.SearchOwnershipLabels(search, "", searchProxyComponent)}},
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "removed-config", Namespace: search.Namespace, UID: "removed-config", Labels: khandler.SearchOwnershipLabels(search, "", searchMongotComponent)}},
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: searchcontroller.SearchStateCMName(search), Namespace: search.Namespace, UID: "removed-state", Labels: khandler.SearchOwnershipLabels(search, "", "")}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: search.X509OperatorManagedSecret().Name, Namespace: search.Namespace, UID: "legacy-x509", Labels: maps.Clone(legacyAuthLabels)}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: search.ScramClientCertOperatorManagedSecret().Name, Namespace: search.Namespace, UID: "legacy-scram", Labels: maps.Clone(legacyAuthLabels)}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "removed-secret", Namespace: search.Namespace, UID: "removed-secret", Labels: khandler.SearchOwnershipLabels(search, "", searchMongotComponent)}},
+		&appsv1.StatefulSet{Name: "removed-mongot", Namespace: search.Namespace, UID: "removed-sts", Labels: khandler.SearchOwnershipLabels(search, "", searchMongotComponent)},
+		&corev1.Service{Name: "removed-headless", Namespace: search.Namespace, UID: "removed-headless", Labels: khandler.SearchOwnershipLabels(search, "", searchMongotComponent)},
+		&corev1.Service{Name: "removed-proxy", Namespace: search.Namespace, UID: "removed-proxy", Labels: khandler.SearchOwnershipLabels(search, "", searchProxyComponent)},
+		&corev1.ConfigMap{Name: "removed-config", Namespace: search.Namespace, UID: "removed-config", Labels: khandler.SearchOwnershipLabels(search, "", searchMongotComponent)},
+		&corev1.ConfigMap{Name: searchcontroller.SearchStateCMName(search), Namespace: search.Namespace, UID: "removed-state", Labels: khandler.SearchOwnershipLabels(search, "", "")},
+		&corev1.Secret{Name: search.X509OperatorManagedSecret().Name, Namespace: search.Namespace, UID: "legacy-x509", Labels: maps.Clone(legacyAuthLabels)},
+		&corev1.Secret{Name: search.ScramClientCertOperatorManagedSecret().Name, Namespace: search.Namespace, UID: "legacy-scram", Labels: maps.Clone(legacyAuthLabels)},
+		&corev1.Secret{Name: "removed-secret", Namespace: search.Namespace, UID: "removed-secret", Labels: khandler.SearchOwnershipLabels(search, "", searchMongotComponent)},
 	}
 	for _, obj := range managed {
 		require.NoError(t, c.Create(ctx, obj))
 	}
-	metricsConfig := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+	metricsConfig := &corev1.ConfigMap{
 		Name:      "metrics-owned",
 		Namespace: search.Namespace,
 		UID:       "metrics-owned",
 		Labels:    khandler.SearchOwnershipLabels(search, "", metricsForwarderLabelName),
-	}}
+	}
 	require.NoError(t, c.Create(ctx, metricsConfig))
 	customerSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "customer-source-secret", Namespace: search.Namespace, UID: "customer-source", Labels: maps.Clone(legacyAuthLabels),
-		},
+		Name: "customer-source-secret", Namespace: search.Namespace, UID: "customer-source", Labels: maps.Clone(legacyAuthLabels),
 		Data: map[string][]byte{"value": []byte("customer")},
 	}
 	require.NoError(t, c.Create(ctx, customerSecret))
 
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
+	req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 
 	// An invalid spec (here the renamed-to-empty [{}] shape) must never drive
 	// the removed-cluster sweep: validation runs first and the CR reports it.
@@ -1103,8 +1411,8 @@ func TestMongoDBSearchReconcile_HubRemovedClusterCleansManagedMemberResources(t 
 			var memberB client.Client = mock.NewEmptyFakeClientBuilder().Build()
 			labels := khandler.SearchOwnershipLabels(search, "", searchMongotComponent)
 
-			sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: search.StatefulSetNamespacedNameForCluster(1).Name, Namespace: search.Namespace, UID: "removed-sts", Labels: labels}}
-			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: search.StatefulSetNamespacedNameForCluster(1).Name + "-tls", Namespace: search.Namespace, UID: "removed-secret", Labels: maps.Clone(labels)}}
+			sts := &appsv1.StatefulSet{Name: search.StatefulSetNamespacedNameForCluster(1).Name, Namespace: search.Namespace, UID: "removed-sts", Labels: labels}
+			secret := &corev1.Secret{Name: search.StatefulSetNamespacedNameForCluster(1).Name + "-tls", Namespace: search.Namespace, UID: "removed-secret", Labels: maps.Clone(labels)}
 			require.NoError(t, memberB.Create(ctx, sts))
 			require.NoError(t, memberB.Create(ctx, secret))
 			injectedErr := fmt.Errorf("injected member delete failure")
@@ -1123,12 +1431,12 @@ func TestMongoDBSearchReconcile_HubRemovedClusterCleansManagedMemberResources(t 
 			// sweep runs against the central cluster's storage, where the LIVE state
 			// ConfigMap resides.
 			centralClient := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-			stateCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			stateCM := &corev1.ConfigMap{
 				Name:      searchcontroller.SearchStateCMName(search),
 				Namespace: search.Namespace,
 				UID:       "live-state-cm",
 				Labels:    khandler.SearchOwnershipLabels(search, "", ""),
-			}}
+			}
 			require.NoError(t, centralClient.Create(ctx, stateCM))
 			reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{
 				"cluster-a":   memberA,
@@ -1137,7 +1445,7 @@ func TestMongoDBSearchReconcile_HubRemovedClusterCleansManagedMemberResources(t 
 			}, "")
 			logs := observeControllerLogs(t)
 
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}})
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{Name: search.Name, Namespace: search.Namespace})
 			require.NoError(t, err)
 
 			// The removed-member sweep on the hub's own cluster must not touch the
@@ -1172,10 +1480,10 @@ func TestMongoDBSearchReconcile_HubRemovedClusterCleansManagedMemberResources(t 
 		centralClient := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
 		labels := khandler.SearchOwnershipLabels(search, "", searchMongotComponent)
 		live := []client.Object{
-			&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: search.StatefulSetNamespacedNameForCluster(0).Name, Namespace: search.Namespace, UID: "live-sts", Labels: maps.Clone(labels)}},
-			&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: search.SearchServiceNamespacedNameForCluster(0).Name, Namespace: search.Namespace, UID: "live-svc", Labels: maps.Clone(labels)}},
-			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: search.MongotConfigConfigMapNameForCluster(0).Name, Namespace: search.Namespace, UID: "live-cm", Labels: maps.Clone(labels)}},
-			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: search.Name + "-live-tls", Namespace: search.Namespace, UID: "live-secret", Labels: maps.Clone(labels)}},
+			&appsv1.StatefulSet{Name: search.StatefulSetNamespacedNameForCluster(0).Name, Namespace: search.Namespace, UID: "live-sts", Labels: maps.Clone(labels)},
+			&corev1.Service{Name: search.SearchServiceNamespacedNameForCluster(0).Name, Namespace: search.Namespace, UID: "live-svc", Labels: maps.Clone(labels)},
+			&corev1.ConfigMap{Name: search.MongotConfigConfigMapNameForCluster(0).Name, Namespace: search.Namespace, UID: "live-cm", Labels: maps.Clone(labels)},
+			&corev1.Secret{Name: search.Name + "-live-tls", Namespace: search.Namespace, UID: "live-secret", Labels: maps.Clone(labels)},
 		}
 		for _, obj := range live {
 			require.NoError(t, centralClient.Create(ctx, obj))
@@ -1184,7 +1492,7 @@ func TestMongoDBSearchReconcile_HubRemovedClusterCleansManagedMemberResources(t 
 			"cluster-hub": centralClient,
 		}, "")
 
-		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}})
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{Name: search.Name, Namespace: search.Namespace})
 		require.NoError(t, err)
 
 		for _, obj := range live {
@@ -1208,7 +1516,7 @@ func TestReconcile_OperatorPerCluster_RePinUpdatesNames(t *testing.T) {
 	// Customer re-pins cluster-a from 0 to 2.
 	got := &searchv1.MongoDBSearch{}
 	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: search.Name, Namespace: search.Namespace}, got))
-	got.Spec.Clusters[0].Index = ptr.To(int32(2))
+	got.Spec.Clusters[0].Index = new(int32(2))
 	require.NoError(t, c.Update(ctx, got))
 
 	driveSearchReconcileToRunning(ctx, t, reconciler, c, search, 5)
@@ -1224,16 +1532,16 @@ func newOperatorPerClusterShardedMongoDBSearch(name, namespace string) *searchv1
 	// distinct shard-agnostic routerHostname (required for external sharded + managed LB).
 	clusters := []searchv1.ClusterSpec{
 		{
-			Name: "cluster-a", Index: ptr.To(int32(0)), Replicas: ptr.To(int32(1)),
+			Name: "cluster-a", Index: new(int32(0)), Replicas: new(int32(1)),
 			LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "{shardName}.cluster-a.example.com", RouterHostname: "router.cluster-a.example.com"}},
 		},
 		{
-			Name: "cluster-b", Index: ptr.To(int32(1)), Replicas: ptr.To(int32(1)),
+			Name: "cluster-b", Index: new(int32(1)), Replicas: new(int32(1)),
 			LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "{shardName}.cluster-b.example.com", RouterHostname: "router.cluster-b.example.com"}},
 		},
 	}
 	return &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID(name + "-uid")},
+		Name: name, Namespace: namespace, UID: types.UID(name + "-uid"),
 		Spec: searchv1.MongoDBSearchSpec{
 			Version: "1.70.1",
 			Source: &searchv1.MongoDBSource{
@@ -1259,8 +1567,8 @@ func operatorPerClusterShardedTLSSecrets(search *searchv1.MongoDBSearch, cluster
 	for _, shard := range shards {
 		nsName := search.TLSSecretForClusterShard(clusterIndex, shard)
 		out = append(out, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: nsName.Name, Namespace: nsName.Namespace},
-			Data:       map[string][]byte{"tls.crt": []byte("dummy"), "tls.key": []byte("dummy")},
+			Name: nsName.Name, Namespace: nsName.Namespace,
+			Data: map[string][]byte{"tls.crt": []byte("dummy"), "tls.key": []byte("dummy")},
 		})
 	}
 	return out
@@ -1389,7 +1697,7 @@ func TestReconcile_OperatorPerCluster_ShardedSource_NoMatchSilentNoOp(t *testing
 	// operatorClusterName="cluster-c" — NOT in spec.clusters[].
 	reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-c", search)
 
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
+	req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 	res, err := reconciler.Reconcile(ctx, req)
 	require.NoError(t, err)
 	assert.Equal(t, reconcile.Result{}, res, "no-match sharded reconcile must return zero Result with no error")
@@ -1426,11 +1734,11 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 		// Single-entry unpinned passes ValidateSpec (MC validators skip at len==1), so the
 		// failure is attributable to the sim-MC gate requiring the pin even on one entry.
 		search.Spec.Clusters = []searchv1.ClusterSpec{
-			{Name: "cluster-a", Replicas: ptr.To(int32(1))},
+			{Name: "cluster-a", Replicas: new(int32(1))},
 		}
 
 		reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-a", search)
-		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
+		req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 		_, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err, "workflow.Invalid returns nil error; assert via Status")
 
@@ -1451,7 +1759,7 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 		search.Spec.Clusters[1].Index = nil
 
 		reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-a", search)
-		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
+		req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 		_, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err, "workflow.Invalid returns nil error; assert via Status")
 
@@ -1472,7 +1780,7 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 		search.Spec.Clusters = []searchv1.ClusterSpec{}
 
 		reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-a", search)
-		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
+		req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 		_, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err, "workflow.Invalid returns nil error; assert via Status")
 
@@ -1491,15 +1799,13 @@ func TestMongoDBSearchReconcile_MCSharded_CrossControllerLabelInvariant(t *testi
 	ctx := context.Background()
 
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mdb-search",
-			Namespace: mock.TestNamespace,
-		},
+		Name:      "mdb-search",
+		Namespace: mock.TestNamespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Version: "1.70.1",
 			Clusters: []searchv1.ClusterSpec{
 				{
-					Name: "cluster-a", Index: ptr.To(int32(0)), Replicas: ptr.To(int32(1)),
+					Name: "cluster-a", Index: new(int32(0)), Replicas: new(int32(1)),
 					LoadBalancer: &searchv1.LoadBalancerConfig{
 						Managed: &searchv1.ManagedLBConfig{
 							ExternalHostname: "{shardName}.mdb-search-search-0-proxy-svc.example.com",
@@ -1508,7 +1814,7 @@ func TestMongoDBSearchReconcile_MCSharded_CrossControllerLabelInvariant(t *testi
 					},
 				},
 				{
-					Name: "cluster-b", Index: ptr.To(int32(1)), Replicas: ptr.To(int32(1)),
+					Name: "cluster-b", Index: new(int32(1)), Replicas: new(int32(1)),
 					LoadBalancer: &searchv1.LoadBalancerConfig{
 						Managed: &searchv1.ManagedLBConfig{
 							ExternalHostname: "{shardName}.mdb-search-search-1-proxy-svc.example.com",
@@ -1537,11 +1843,9 @@ func TestMongoDBSearchReconcile_MCSharded_CrossControllerLabelInvariant(t *testi
 		out := make([]client.Object, 0, 3)
 		for _, shard := range []string{"sh-0", "sh-1", "sh-2"} {
 			out = append(out, &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      fmt.Sprintf("certs-mdb-search-search-%d-%s-cert", clusterIndex, shard),
-					Namespace: mock.TestNamespace,
-				},
-				Data: map[string][]byte{"tls.crt": []byte("dummy"), "tls.key": []byte("dummy")},
+				Name:      fmt.Sprintf("certs-mdb-search-search-%d-%s-cert", clusterIndex, shard),
+				Namespace: mock.TestNamespace,
+				Data:      map[string][]byte{"tls.crt": []byte("dummy"), "tls.key": []byte("dummy")},
 			})
 		}
 		return out
@@ -1552,9 +1856,9 @@ func TestMongoDBSearchReconcile_MCSharded_CrossControllerLabelInvariant(t *testi
 	memberClients := map[string]client.Client{"cluster-a": clusterA, "cluster-b": clusterB}
 
 	searchReconciler, centralClient := newSearchReconcilerWithMembers(t, nil, memberClients, "", search)
-	envoyReconciler := newMongoDBSearchEnvoyReconciler(centralClient, "envoy:test", memberClients, "")
+	envoyReconciler := newMongoDBSearchEnvoyReconciler(centralClient, "envoy:test", corev1.PullAlways, memberClients, "")
 
-	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
+	req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 
 	// Cooperative loop: each pass runs Search → Envoy, marks STSs+Deployments
 	// ready in fake clients, and seeds the LB status if the Envoy reconciler
@@ -1562,7 +1866,7 @@ func TestMongoDBSearchReconcile_MCSharded_CrossControllerLabelInvariant(t *testi
 	// invariant after the search resource reaches Running.
 	got := &searchv1.MongoDBSearch{}
 	const maxPasses = 5
-	for i := 0; i < maxPasses; i++ {
+	for range maxPasses {
 		_, err := searchReconciler.Reconcile(ctx, req)
 		require.NoError(t, err)
 		_, err = envoyReconciler.Reconcile(ctx, req)

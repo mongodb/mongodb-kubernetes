@@ -13,6 +13,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,40 @@ func TestDatabaseRoles_GetCreated(t *testing.T) {
 	assertDatabaseRolesExist(t, ctx, clientMap, flags)
 }
 
+func TestCopyDatabaseRoles(t *testing.T) {
+	ctx := context.Background()
+	flags := testFlags(t, false)
+	ns := flags.MemberClusterNamespace
+
+	t.Run("copies the metrics forwarder resources from the source cluster", func(t *testing.T) {
+		src := NewKubeClientContainer(nil, newFakeClientset(ctx, "src", nil), nil)
+		dst := NewKubeClientContainer(nil, newFakeClientset(ctx, "dst", nil), nil)
+		require.NoError(t, createDatabaseRoles(ctx, src, flags))
+
+		require.NoError(t, copyDatabaseRoles(ctx, src, dst, ns))
+
+		_, err := dst.CoreV1().ServiceAccounts(ns).Get(ctx, MetricsForwarderName, metav1.GetOptions{})
+		require.NoError(t, err)
+		r, err := dst.RbacV1().Roles(ns).Get(ctx, MetricsForwarderName, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, metricsForwarderRoleRules(), r.Rules)
+		_, err = dst.RbacV1().RoleBindings(ns).Get(ctx, MetricsForwarderName, metav1.GetOptions{})
+		require.NoError(t, err)
+	})
+
+	t.Run("fails when the source cluster lacks the metrics forwarder service account", func(t *testing.T) {
+		src := NewKubeClientContainer(nil, newFakeClientset(ctx, "src", nil), nil)
+		dst := NewKubeClientContainer(nil, newFakeClientset(ctx, "dst", nil), nil)
+		require.NoError(t, createDatabaseRoles(ctx, src, flags))
+		require.NoError(t, src.CoreV1().ServiceAccounts(ns).Delete(ctx, MetricsForwarderName, metav1.DeleteOptions{}))
+
+		err := copyDatabaseRoles(ctx, src, dst, ns)
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), MetricsForwarderName)
+	})
+}
+
 func TestRoles_GetsCreated_WhenTheyDoesNotExit(t *testing.T) {
 	ctx := context.Background()
 	flags := testFlags(t, false)
@@ -238,6 +273,105 @@ func TestCentralCluster_GetsRegularRoleCreated_WhenNonClusterScoped_IsSpecified(
 
 	require.NoError(t, err)
 	assertCentralRolesExist(t, ctx, clientMap, flags)
+}
+
+func TestClusterRole_GetsCertManagerRules_WhenGrantedLater(t *testing.T) {
+	ctx := context.Background()
+	flags := testFlags(t, false)
+	flags.ClusterScoped = true
+	flags.CreateManagedCertificateRoles = false
+
+	clientMap := getClientResources(ctx, flags)
+	require.NoError(t, EnsureMultiClusterResources(ctx, flags, clientMap))
+
+	centralRole := getClusterRole(t, ctx, clientMap, flags, buildCentralEntityClusterRole(false).Name)
+	assert.False(t, containsCertManagerRules(centralRole), "no cert-manager rules are granted in the first run")
+
+	// The same cluster, this time with the cert-manager roles asked for.
+	// make sure that the roles now has cert-manager related rules
+	flags.CreateManagedCertificateRoles = true
+	require.NoError(t, EnsureMultiClusterResources(ctx, flags, clientMap))
+
+	centralRole = getClusterRole(t, ctx, clientMap, flags, buildCentralEntityClusterRole(true).Name)
+	assert.True(t, containsCertManagerRules(centralRole), "the second run has to add the cert-manager rules to the existing cluster role")
+}
+
+func TestCentralRoles_GrantVoyageRouterAccess(t *testing.T) {
+	for _, clusterScoped := range []bool{true, false} {
+		t.Run(fmt.Sprintf("clusterScoped=%t", clusterScoped), func(t *testing.T) {
+			ctx := context.Background()
+			flags := testFlags(t, false)
+			flags.ClusterScoped = clusterScoped
+
+			clientMap := getClientResources(ctx, flags)
+			require.NoError(t, EnsureMultiClusterResources(ctx, flags, clientMap))
+
+			var centralRules []rbacv1.PolicyRule
+			if clusterScoped {
+				centralRules = getClusterRole(t, ctx, clientMap, flags, buildCentralEntityClusterRole(false).Name).Rules
+			} else {
+				role, err := clientMap[flags.CentralCluster].RbacV1().Roles(flags.CentralClusterNamespace).Get(ctx, buildCentralEntityRole(flags.CentralClusterNamespace, false).Name, metav1.GetOptions{})
+				require.NoError(t, err)
+				centralRules = role.Rules
+			}
+
+			for _, resource := range []string{"voyagerouters", "voyagerouters/finalizers", "voyagerouters/status"} {
+				assert.True(t, grantsResource(centralRules, "ai.mongodb.com", resource), "the central role must grant %s", resource)
+			}
+
+			var memberRules []rbacv1.PolicyRule
+			if clusterScoped {
+				role, err := clientMap[flags.MemberClusters[0]].RbacV1().ClusterRoles().Get(ctx, buildMemberEntityClusterRole().Name, metav1.GetOptions{})
+				require.NoError(t, err)
+				memberRules = role.Rules
+			} else {
+				role, err := clientMap[flags.MemberClusters[0]].RbacV1().Roles(flags.MemberClusterNamespace).Get(ctx, buildMemberEntityRole(flags.MemberClusterNamespace).Name, metav1.GetOptions{})
+				require.NoError(t, err)
+				memberRules = role.Rules
+			}
+
+			for _, resource := range []string{"voyagerouters", "voyagerouters/finalizers", "voyagerouters/status"} {
+				assert.False(t, grantsResource(memberRules, "ai.mongodb.com", resource), "the member role must not grant %s", resource)
+			}
+		})
+	}
+}
+
+func TestClusterMongoDBRolesClusterRole_IsReadOnly(t *testing.T) {
+	ctx := context.Background()
+	flags := testFlags(t, false)
+	clientMap := getClientResources(ctx, flags)
+	require.NoError(t, EnsureMultiClusterResources(ctx, flags, clientMap))
+
+	role := getClusterRole(t, ctx, clientMap, flags, buildClusterRoleMongoDBRole(flags.CentralClusterNamespace).Name)
+	require.Len(t, role.Rules, 1)
+	assert.Equal(t, []string{"clustermongodbroles"}, role.Rules[0].Resources)
+	assert.ElementsMatch(t, []string{"get", "list", "watch"}, role.Rules[0].Verbs)
+}
+
+func grantsResource(rules []rbacv1.PolicyRule, apiGroup, resource string) bool {
+	for _, rule := range rules {
+		if slices.Contains(rule.APIGroups, apiGroup) && slices.Contains(rule.Resources, resource) {
+			return true
+		}
+	}
+	return false
+}
+
+func getClusterRole(t *testing.T, ctx context.Context, clientMap map[string]KubeClient, flags Flags, name string) rbacv1.ClusterRole {
+	t.Helper()
+	role, err := clientMap[flags.CentralCluster].RbacV1().ClusterRoles().Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	return *role
+}
+
+func containsCertManagerRules(role rbacv1.ClusterRole) bool {
+	for _, rule := range role.Rules {
+		if slices.Contains(rule.APIGroups, "cert-manager.io") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestPerformCleanup(t *testing.T) {
@@ -347,8 +481,8 @@ func TestReadExistingKubeConfigCAs(t *testing.T) {
 		require.NoError(t, err)
 
 		clientset := fake.NewSimpleClientset(&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: KubeConfigSecretName, Namespace: flags.CentralClusterNamespace},
-			Data:       map[string][]byte{KubeConfigSecretKey: kubeConfigBytes},
+			Name: KubeConfigSecretName, Namespace: flags.CentralClusterNamespace,
+			Data: map[string][]byte{KubeConfigSecretKey: kubeConfigBytes},
 		})
 
 		cas, err := readExistingKubeConfigCAs(ctx, clientset, flags)
@@ -645,10 +779,8 @@ func TestChangingOneServiceAccountToken_ChangesOnlyThatEntry_InKubeConfig(t *tes
 
 	// simulate a service account token changing, re-running the script should leave the other clusters unchanged.
 	newServiceAccountToken := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-token-secret", flags.ServiceAccount),
-			Namespace: flags.CentralClusterNamespace,
-		},
+		Name:      fmt.Sprintf("%s-token-secret", flags.ServiceAccount),
+		Namespace: flags.CentralClusterNamespace,
 		Data: map[string][]byte{
 			"token":  []byte("new-token-data"),
 			"ca.crt": []byte("new-ca-crt"),
@@ -854,7 +986,7 @@ func TestPrintingOutRolesServiceAccountsAndRoleBindings(t *testing.T) {
 	}
 }
 
-func marshalToYaml[T interface{}](t *testing.T, sb *strings.Builder, comment string, apiVersion string, kind string, items []T) *strings.Builder {
+func marshalToYaml[T any](t *testing.T, sb *strings.Builder, comment string, apiVersion string, kind string, items []T) *strings.Builder {
 	fmt.Fprintf(sb, "# %s\n", comment)
 	for _, cr := range items {
 		fmt.Fprintf(sb, "apiVersion: %s\n", apiVersion)
@@ -1007,6 +1139,19 @@ func assertDatabaseRolesExist(t *testing.T, ctx context.Context, clientMap map[s
 			Kind: "Role",
 			Name: AppdbRole,
 		}, rb.RoleRef)
+
+		sa, err = client.CoreV1().ServiceAccounts(flags.MemberClusterNamespace).Get(ctx, MetricsForwarderName, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, multiClusterLabels(), sa.Labels)
+
+		r, err = client.RbacV1().Roles(flags.MemberClusterNamespace).Get(ctx, MetricsForwarderName, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, metricsForwarderRoleRules(), r.Rules)
+
+		rb, err = client.RbacV1().RoleBindings(flags.MemberClusterNamespace).Get(ctx, MetricsForwarderName, metav1.GetOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, []rbacv1.Subject{{Kind: "ServiceAccount", Name: MetricsForwarderName}}, rb.Subjects)
+		assert.Equal(t, rbacv1.RoleRef{Kind: "Role", Name: MetricsForwarderName}, rb.RoleRef)
 	}
 }
 
@@ -1026,7 +1171,7 @@ func assertMemberClusterRolesDoNotExist(t *testing.T, ctx context.Context, clien
 func assertClusterRoles(t *testing.T, ctx context.Context, clientMap map[string]KubeClient, flags Flags, clusterScopeShouldExist bool, telemetryShouldExist bool, clusterType clusterType) {
 	var expectedClusterRole rbacv1.ClusterRole
 	if clusterType == clusterTypeCentral {
-		expectedClusterRole = buildCentralEntityClusterRole()
+		expectedClusterRole = buildCentralEntityClusterRole(flags.CreateManagedCertificateRoles)
 	} else {
 		expectedClusterRole = buildMemberEntityClusterRole()
 	}
@@ -1108,13 +1253,13 @@ func assertCentralRolesAreCorrect(t *testing.T, ctx context.Context, clientMap m
 	client := clientMap[flags.CentralCluster]
 
 	// should never have a cluster role
-	clusterRole := buildCentralEntityClusterRole()
+	clusterRole := buildCentralEntityClusterRole(flags.CreateManagedCertificateRoles)
 	cr, err := client.RbacV1().ClusterRoles().Get(ctx, clusterRole.Name, metav1.GetOptions{})
 
 	assert.True(t, errors.IsNotFound(err))
 	assert.Equal(t, &rbacv1.ClusterRole{}, cr)
 
-	expectedRole := buildCentralEntityRole(flags.CentralClusterNamespace)
+	expectedRole := buildCentralEntityRole(flags.CentralClusterNamespace, flags.CreateManagedCertificateRoles)
 	role, err := client.RbacV1().Roles(flags.CentralClusterNamespace).Get(ctx, expectedRole.Name, metav1.GetOptions{})
 
 	if shouldExist {
@@ -1156,7 +1301,7 @@ func newFakeClientset(ctx context.Context, clusterName string, resources []runti
 	informerFactory := informers.NewSharedInformerFactory(clientset, time.Second)
 	secretInformer := informerFactory.Core().V1().Secrets().Informer()
 	_, err := secretInformer.AddEventHandler(&cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
+		AddFunc: func(obj any) {
 			s := obj.(*corev1.Secret).DeepCopy()
 			// simulate populating the service account secret token data into the secret
 			// it's done automatically by k8s
@@ -1183,22 +1328,12 @@ func onSecretCreate(s *corev1.Secret, clusterName string, clientset *fake.Client
 		if s.Data == nil {
 			s.Data = map[string][]byte{}
 		}
-		s.Data["ca.crt"] = []byte(fmt.Sprintf("ca.crt: %s", clusterName))
-		s.Data["token"] = []byte(fmt.Sprintf("token: %s", clusterName))
+		s.Data["ca.crt"] = fmt.Appendf(nil, "ca.crt: %s", clusterName)
+		s.Data["token"] = fmt.Appendf(nil, "token: %s", clusterName)
 		if _, err := clientset.CoreV1().Secrets(s.Namespace).Update(ctx, s, metav1.UpdateOptions{}); err != nil {
 			panic(err)
 		}
 	}
-}
-
-// containsResourceType returns true if r is in resourceTypes, otherwise false.
-func containsResourceType(resourceTypes []resourceType, r resourceType) bool { // nolint:unused
-	for _, rt := range resourceTypes {
-		if rt == r {
-			return true
-		}
-	}
-	return false
 }
 
 // readSecretKey reads a key from a Secret in the given namespace with the given name.
@@ -1280,4 +1415,41 @@ func writeTestFile(t *testing.T, dir, name string, contents []byte) string {
 	path := filepath.Join(dir, name)
 	require.NoError(t, os.WriteFile(path, contents, 0o600))
 	return path
+}
+
+func TestManagedCertificateRulesAreCentralOnly(t *testing.T) {
+	hasCertManagerRule := func(rules []rbacv1.PolicyRule) bool {
+		for _, rule := range rules {
+			if slices.Contains(rule.APIGroups, "cert-manager.io") {
+				return true
+			}
+		}
+		return false
+	}
+
+	hasCertificatesStatusRule := func(rules []rbacv1.PolicyRule) bool {
+		for _, rule := range rules {
+			if slices.Contains(rule.Resources, "certificates/status") &&
+				slices.Contains(rule.Verbs, "update") &&
+				slices.Contains(rule.Verbs, "patch") {
+				return true
+			}
+		}
+		return false
+	}
+
+	assert.False(t, hasCertManagerRule(getManagedCertificateRules(false)), "rule must be absent when not requested")
+	assert.True(t, hasCertManagerRule(getManagedCertificateRules(true)), "rule must be present when requested")
+	assert.False(t, hasCertificatesStatusRule(getManagedCertificateRules(false)), "status rule must be absent when not requested")
+	assert.True(t, hasCertificatesStatusRule(getManagedCertificateRules(true)), "status rule must allow update and patch")
+
+	// The member roles must never carry it, whatever the flag says.
+	assert.False(t, hasCertManagerRule(buildMemberEntityRole("mongodb").Rules), "member role must not have the rule")
+	assert.False(t, hasCertManagerRule(buildMemberEntityClusterRole().Rules), "member cluster role must not have the rule")
+
+	// The central roles carry it only when the flag is set.
+	assert.False(t, hasCertManagerRule(buildCentralEntityRole("mongodb", false).Rules), "central role: absent when off")
+	assert.True(t, hasCertManagerRule(buildCentralEntityRole("mongodb", true).Rules), "central role: present when on")
+	assert.False(t, hasCertManagerRule(buildCentralEntityClusterRole(false).Rules), "central cluster role: absent when off")
+	assert.True(t, hasCertManagerRule(buildCentralEntityClusterRole(true).Rules), "central cluster role: present when on")
 }

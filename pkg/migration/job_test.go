@@ -8,9 +8,9 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
@@ -23,10 +23,8 @@ func TestBuildJobFromStatefulSet_IncludesCredentials(t *testing.T) {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{{
-						Name: util.ClusterFileName,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
-						},
+						Name:   util.ClusterFileName,
+						Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
 					}},
 					Containers: []corev1.Container{{
 						VolumeMounts: []corev1.VolumeMount{{
@@ -39,7 +37,7 @@ func TestBuildJobFromStatefulSet_IncludesCredentials(t *testing.T) {
 			},
 		},
 	}
-	rs := &mdbv1.MongoDB{ObjectMeta: metav1.ObjectMeta{Name: "my-rs", Namespace: "default"}}
+	rs := &mdbv1.MongoDB{Name: "my-rs", Namespace: "default"}
 	job := BuildJobFromStatefulSet(rs, sts, "img", "mongodb://host:27017/?replicaSet=my-rs", nil, util.AutomationConfigScramSha256Option, "", "")
 
 	assert.NotEmpty(t, job.Spec.Template.Spec.Volumes)
@@ -54,16 +52,12 @@ func TestBuildJobFromStatefulSet_ExcludesPVCVolumes(t *testing.T) {
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{
 						{
-							Name: util.ClusterFileName,
-							VolumeSource: corev1.VolumeSource{
-								Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
-							},
+							Name:   util.ClusterFileName,
+							Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
 						},
 						{
-							Name: "data",
-							VolumeSource: corev1.VolumeSource{
-								PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data-my-rs-0"},
-							},
+							Name:                  "data",
+							PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data-my-rs-0"},
 						},
 					},
 					Containers: []corev1.Container{{
@@ -76,7 +70,7 @@ func TestBuildJobFromStatefulSet_ExcludesPVCVolumes(t *testing.T) {
 			},
 		},
 	}
-	rs := &mdbv1.MongoDB{ObjectMeta: metav1.ObjectMeta{Name: "my-rs", Namespace: "default"}}
+	rs := &mdbv1.MongoDB{Name: "my-rs", Namespace: "default"}
 	job := BuildJobFromStatefulSet(rs, sts, "img", "mongodb://host:27017/?replicaSet=my-rs", nil, util.AutomationConfigScramSha256Option, "", "")
 
 	assert.Len(t, job.Spec.Template.Spec.Volumes, 1)
@@ -85,75 +79,14 @@ func TestBuildJobFromStatefulSet_ExcludesPVCVolumes(t *testing.T) {
 	assert.Equal(t, util.ClusterFileName, job.Spec.Template.Spec.Containers[0].VolumeMounts[0].Name)
 }
 
-// The hostname-override ConfigMap must not be inherited by the Job. The validator never reads
-// /opt/scripts/config, and on the non-static architecture database-scripts is mounted read-only,
-// so a Job (which has no init container to create the nested mountpoint) would fail to start with
-// exit code 128.
-func TestBuildJobFromStatefulSet_ExcludesHostnameOverrideConfigMap(t *testing.T) {
-	hostnameOverride := "my-rs-hostname-override"
-	sts := &appsv1.StatefulSet{
-		Spec: appsv1.StatefulSetSpec{
-			Template: corev1.PodTemplateSpec{
-				Spec: corev1.PodSpec{
-					Volumes: []corev1.Volume{
-						{
-							Name: util.ClusterFileName,
-							VolumeSource: corev1.VolumeSource{
-								Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
-							},
-						},
-						{
-							Name: "database-scripts",
-							VolumeSource: corev1.VolumeSource{
-								EmptyDir: &corev1.EmptyDirVolumeSource{},
-							},
-						},
-						{
-							Name: hostnameOverride,
-							VolumeSource: corev1.VolumeSource{
-								ConfigMap: &corev1.ConfigMapVolumeSource{
-									LocalObjectReference: corev1.LocalObjectReference{Name: hostnameOverride},
-								},
-							},
-						},
-					},
-					Containers: []corev1.Container{{
-						VolumeMounts: []corev1.VolumeMount{
-							{Name: util.ClusterFileName, MountPath: "/var/run/credentials", ReadOnly: true},
-							{Name: "database-scripts", MountPath: "/opt/scripts", ReadOnly: true},
-							{Name: hostnameOverride, MountPath: "/opt/scripts/config"},
-						},
-					}},
-				},
-			},
-		},
-	}
-	rs := &mdbv1.MongoDB{ObjectMeta: metav1.ObjectMeta{Name: "my-rs", Namespace: "default"}}
-	job := BuildJobFromStatefulSet(rs, sts, "img", "mongodb://host:27017/?replicaSet=my-rs", nil, util.AutomationConfigScramSha256Option, "", "")
-
-	podSpec := job.Spec.Template.Spec
-	var volumeNames, mountNames []string
-	for _, v := range podSpec.Volumes {
-		volumeNames = append(volumeNames, v.Name)
-	}
-	for _, m := range podSpec.Containers[0].VolumeMounts {
-		mountNames = append(mountNames, m.Name)
-	}
-
-	assert.Equal(t, []string{util.ClusterFileName, "database-scripts"}, volumeNames)
-	assert.Equal(t, []string{util.ClusterFileName, "database-scripts"}, mountNames)
-}
-
 func TestVolumesAndMountsFromStatefulSet_DeduplicatesSameMountAcrossContainers(t *testing.T) {
 	sts := &appsv1.StatefulSet{
 		Spec: appsv1.StatefulSetSpec{
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{{
-						Name: util.ClusterFileName,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
-						},
+						Name:   util.ClusterFileName,
+						Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
 					}},
 					Containers: []corev1.Container{
 						{VolumeMounts: []corev1.VolumeMount{{
@@ -183,16 +116,12 @@ func TestVolumesAndMountsFromStatefulSet_UnionsDistinctMountsFromContainers(t *t
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{
 						{
-							Name: util.ClusterFileName,
-							VolumeSource: corev1.VolumeSource{
-								Secret: &corev1.SecretVolumeSource{SecretName: "cluster"},
-							},
+							Name:   util.ClusterFileName,
+							Secret: &corev1.SecretVolumeSource{SecretName: "cluster"},
 						},
 						{
-							Name: util.AgentSecretName,
-							VolumeSource: corev1.VolumeSource{
-								Secret: &corev1.SecretVolumeSource{SecretName: "agent"},
-							},
+							Name:   util.AgentSecretName,
+							Secret: &corev1.SecretVolumeSource{SecretName: "agent"},
 						},
 					},
 					Containers: []corev1.Container{
@@ -217,10 +146,8 @@ func TestBuildJobFromStatefulSet_AuthMechanism_SCRAMSHA1(t *testing.T) {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{{
-						Name: util.ClusterFileName,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
-						},
+						Name:   util.ClusterFileName,
+						Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
 					}},
 					Containers: []corev1.Container{{
 						VolumeMounts: []corev1.VolumeMount{{
@@ -256,10 +183,8 @@ func TestBuildJobFromStatefulSet_AuthMechanism_SCRAMUmbrellaMongoDBCR(t *testing
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{{
-						Name: util.ClusterFileName,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
-						},
+						Name:   util.ClusterFileName,
+						Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
 					}},
 					Containers: []corev1.Container{{
 						VolumeMounts: []corev1.VolumeMount{{
@@ -297,10 +222,8 @@ func TestBuildJobFromStatefulSet_ClientCertRequired_True(t *testing.T) {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{{
-						Name: util.ClusterFileName,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
-						},
+						Name:   util.ClusterFileName,
+						Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
 					}},
 					Containers: []corev1.Container{{
 						VolumeMounts: []corev1.VolumeMount{{
@@ -338,10 +261,8 @@ func TestBuildJobFromStatefulSet_ClientCertRequired_False(t *testing.T) {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{{
-						Name: util.ClusterFileName,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
-						},
+						Name:   util.ClusterFileName,
+						Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
 					}},
 					Containers: []corev1.Container{{
 						VolumeMounts: []corev1.VolumeMount{{
@@ -380,10 +301,8 @@ func TestBuildJobFromStatefulSet_ShardedCluster(t *testing.T) {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{{
-						Name: util.ClusterFileName,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{SecretName: "my-sc-clusterfile"},
-						},
+						Name:   util.ClusterFileName,
+						Secret: &corev1.SecretVolumeSource{SecretName: "my-sc-clusterfile"},
 					}},
 					Containers: []corev1.Container{{
 						VolumeMounts: []corev1.VolumeMount{{
@@ -398,7 +317,7 @@ func TestBuildJobFromStatefulSet_ShardedCluster(t *testing.T) {
 	}
 
 	mdb := &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-sc", Namespace: "default"},
+		Name: "my-sc", Namespace: "default",
 	}
 	mdb.Spec.ResourceType = mdbv1.ShardedCluster
 
@@ -427,10 +346,8 @@ func TestBuildJobFromStatefulSet_CustomCAFilePath(t *testing.T) {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{{
-						Name: util.ClusterFileName,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
-						},
+						Name:   util.ClusterFileName,
+						Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
 					}},
 					Containers: []corev1.Container{{
 						VolumeMounts: []corev1.VolumeMount{{
@@ -467,10 +384,8 @@ func TestBuildJobFromStatefulSet_SubjectDN(t *testing.T) {
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{{
-						Name: util.ClusterFileName,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
-						},
+						Name:   util.ClusterFileName,
+						Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"},
 					}},
 					Containers: []corev1.Container{{
 						VolumeMounts: []corev1.VolumeMount{{
@@ -557,7 +472,7 @@ func TestBuildJobFromStatefulSet_MongodTLSCAPath_EmptyWhenTLSDisabled(t *testing
 // security contexts, and that they are omitted when the platform manages them.
 func TestBuildJobFromStatefulSet_SecurityContext(t *testing.T) {
 	sts := &appsv1.StatefulSet{}
-	rs := &mdbv1.MongoDB{ObjectMeta: metav1.ObjectMeta{Name: "my-rs", Namespace: "default"}}
+	rs := &mdbv1.MongoDB{Name: "my-rs", Namespace: "default"}
 
 	job := BuildJobFromStatefulSet(rs, sts, "img", "mongodb://host:27017/?replicaSet=my-rs", nil, util.AutomationConfigScramSha256Option, "", "")
 	podSpec := job.Spec.Template.Spec
@@ -571,4 +486,23 @@ func TestBuildJobFromStatefulSet_SecurityContext(t *testing.T) {
 	podSpec = job.Spec.Template.Spec
 	assert.Nil(t, podSpec.SecurityContext)
 	assert.Nil(t, podSpec.Containers[0].SecurityContext)
+}
+
+func TestBuildJobFromStatefulSet_ExcludesAgentStartupVolumes(t *testing.T) {
+	sts := &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+		Volumes: []corev1.Volume{
+			{Name: util.ClusterFileName, Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-clusterfile"}},
+			{Name: util.AgentSettingsVolume, ConfigMap: &corev1.ConfigMapVolumeSource{Name: "my-rs-agent-settings"}},
+			{Name: construct.AgentAPIKeyVolumeName, Secret: &corev1.SecretVolumeSource{SecretName: "my-rs-agent-api-key"}},
+		},
+		Containers: []corev1.Container{{VolumeMounts: []corev1.VolumeMount{
+			{Name: util.ClusterFileName, MountPath: "/var/run/credentials", ReadOnly: true},
+			{Name: util.AgentSettingsVolume, MountPath: util.AgentSettingsPath, ReadOnly: true},
+			{Name: construct.AgentAPIKeyVolumeName, MountPath: construct.AgentAPIKeySecretPath},
+		}}},
+	}}}}
+	rs := &mdbv1.MongoDB{Name: "my-rs", Namespace: "default"}
+	job := BuildJobFromStatefulSet(rs, sts, "img", "mongodb://host:27017/?replicaSet=my-rs", nil, util.AutomationConfigScramSha256Option, "", "")
+	require.Len(t, job.Spec.Template.Spec.Volumes, 1)
+	assert.Equal(t, util.ClusterFileName, job.Spec.Template.Spec.Volumes[0].Name)
 }

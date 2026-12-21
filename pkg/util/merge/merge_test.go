@@ -584,8 +584,8 @@ func TestMergeSecurityContext(t *testing.T) {
 
 func TestMergeVolumesSecret(t *testing.T) {
 	permission := int32(416)
-	vol0 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}}
-	vol1 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{DefaultMode: &permission}}}}
+	vol0 := []corev1.Volume{{Name: "volume", Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}
+	vol1 := []corev1.Volume{{Name: "volume", Secret: &corev1.SecretVolumeSource{DefaultMode: &permission}}}
 	mergedVolumes := Volumes(vol0, vol1)
 	assert.Len(t, mergedVolumes, 1)
 	volume := mergedVolumes[0]
@@ -596,8 +596,8 @@ func TestMergeVolumesSecret(t *testing.T) {
 func TestMergeNonNilValueNotFilledByOperator(t *testing.T) {
 	// Tests that providing a custom volume with a volume source
 	// That the operator does not manage overwrites the original
-	vol0 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}}
-	vol1 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{GCEPersistentDisk: &corev1.GCEPersistentDiskVolumeSource{}}}}
+	vol0 := []corev1.Volume{{Name: "volume", Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}
+	vol1 := []corev1.Volume{{Name: "volume", GCEPersistentDisk: &corev1.GCEPersistentDiskVolumeSource{}}}
 	mergedVolumes := Volumes(vol0, vol1)
 	assert.Len(t, mergedVolumes, 1)
 	volume := mergedVolumes[0]
@@ -610,8 +610,8 @@ func TestMergeNonNilValueFilledByOperatorButDifferent(t *testing.T) {
 	// Tests that providing a custom volume with a volume source
 	// That the operator does manage, but different from the one
 	// That already exists, overwrites the original
-	vol0 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}}
-	vol1 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	vol0 := []corev1.Volume{{Name: "volume", Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}
+	vol1 := []corev1.Volume{{Name: "volume", EmptyDir: &corev1.EmptyDirVolumeSource{}}}
 	mergedVolumes := Volumes(vol0, vol1)
 	assert.Len(t, mergedVolumes, 1)
 	volume := mergedVolumes[0]
@@ -621,8 +621,8 @@ func TestMergeNonNilValueFilledByOperatorButDifferent(t *testing.T) {
 }
 
 func TestMergeVolumeAddVolume(t *testing.T) {
-	vol0 := []corev1.Volume{{Name: "volume0", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{}}}}
-	vol1 := []corev1.Volume{{Name: "volume1", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	vol0 := []corev1.Volume{{Name: "volume0", Secret: &corev1.SecretVolumeSource{}}}
+	vol1 := []corev1.Volume{{Name: "volume1", EmptyDir: &corev1.EmptyDirVolumeSource{}}}
 	mergedVolumes := Volumes(vol0, vol1)
 	assert.Len(t, mergedVolumes, 2)
 	volume0 := mergedVolumes[0]
@@ -665,4 +665,35 @@ func TestMergeHostAliases(t *testing.T) {
 	assert.Equal(t, []string{"abc", "def", "ghi"}, merged[0].Hostnames)
 	assert.Equal(t, "1.2.3.5", merged[1].IP)
 	assert.Equal(t, []string{"abc"}, merged[1].Hostnames)
+}
+
+func TestMergePersistentVolumeClaim(t *testing.T) {
+	defaultPvc := corev1.PersistentVolumeClaim{
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+		},
+	}
+
+	t.Run("VolumeAttributesClassName is taken from the override", func(t *testing.T) {
+		overridePvc := corev1.PersistentVolumeClaim{
+			Spec: corev1.PersistentVolumeClaimSpec{
+				StorageClassName:          new("gp3"),
+				VolumeAttributesClassName: new("gold"),
+			},
+		}
+
+		merged := PersistentVolumeClaim(defaultPvc, overridePvc)
+
+		assert.Equal(t, new("gp3"), merged.Spec.StorageClassName)
+		assert.Equal(t, new("gold"), merged.Spec.VolumeAttributesClassName)
+	})
+
+	t.Run("VolumeAttributesClassName is kept when the override does not set it", func(t *testing.T) {
+		pvc := defaultPvc
+		pvc.Spec.VolumeAttributesClassName = new("silver")
+
+		merged := PersistentVolumeClaim(pvc, corev1.PersistentVolumeClaim{})
+
+		assert.Equal(t, new("silver"), merged.Spec.VolumeAttributesClassName)
+	})
 }

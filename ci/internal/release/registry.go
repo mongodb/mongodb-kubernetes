@@ -157,8 +157,7 @@ func (t *cRegistry) copySignature(src name.Reference, digest v1.Hash, dstRepo st
 	srcSigRef := src.Context().Tag(sigTag)
 	sigDesc, err := remote.Get(srcSigRef, remote.WithAuthFromKeychain(authn.DefaultKeychain))
 	if err != nil {
-		var terr *transport.Error
-		if errors.As(err, &terr) && terr.StatusCode == http.StatusNotFound {
+		if terr, ok := errors.AsType[*transport.Error](err); ok && terr.StatusCode == http.StatusNotFound {
 			return ErrSignatureNotFound
 		}
 		return fmt.Errorf("failed to get signature %s: %w", srcSigRef, err)
@@ -205,8 +204,7 @@ func (t *cRegistry) Digest(ref string) (string, error) {
 	}
 	desc, err := remote.Get(r, remote.WithAuthFromKeychain(authn.DefaultKeychain))
 	if err != nil {
-		var terr *transport.Error
-		if errors.As(err, &terr) && terr.StatusCode == http.StatusNotFound {
+		if terr, ok := errors.AsType[*transport.Error](err); ok && terr.StatusCode == http.StatusNotFound {
 			return "", ErrTagNotFound
 		}
 		return "", fmt.Errorf("get %s: %w", ref, err)

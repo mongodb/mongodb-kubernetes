@@ -12,7 +12,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // fakeServiceClient is a minimal in-test fake that satisfies GetUpdateCreator
@@ -45,14 +44,14 @@ func (f *fakeServiceClient) UpdateService(_ context.Context, svc corev1.Service)
 }
 
 func TestService_merge0(t *testing.T) {
-	dst := corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "my-service", Namespace: "my-namespace"}}
+	dst := corev1.Service{Name: "my-service", Namespace: "my-namespace"}
 	src := corev1.Service{}
 	dst = Merge(dst, src)
 	assert.Equal(t, "my-service", dst.Name)
 	assert.Equal(t, "my-namespace", dst.Namespace)
 
 	// Name and Namespace will not be copied over.
-	src = corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "new-service", Namespace: "new-namespace"}}
+	src = corev1.Service{Name: "new-service", Namespace: "new-namespace"}
 	dst = Merge(dst, src)
 	assert.Equal(t, "my-service", dst.Name)
 	assert.Equal(t, "my-namespace", dst.Namespace)
@@ -60,12 +59,12 @@ func TestService_merge0(t *testing.T) {
 
 func TestService_NodePortIsNotOverwritten(t *testing.T) {
 	dst := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-service", Namespace: "my-namespace"},
-		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{NodePort: 30030}}},
+		Name: "my-service", Namespace: "my-namespace",
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{NodePort: 30030}}},
 	}
 	src := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-service", Namespace: "my-namespace"},
-		Spec:       corev1.ServiceSpec{},
+		Name: "my-service", Namespace: "my-namespace",
+		Spec: corev1.ServiceSpec{},
 	}
 
 	dst = Merge(dst, src)
@@ -90,8 +89,8 @@ func TestCreateOrUpdateService_NodePortsArePreservedWhenThereIsMoreThanOnePortDe
 
 	fakeClient := newFakeServiceClient()
 	existingService := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-service", Namespace: "my-namespace"},
-		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{port1, port2}},
+		Name: "my-service", Namespace: "my-namespace",
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{port1, port2}},
 	}
 
 	err := CreateOrUpdateService(ctx, fakeClient, existingService)
@@ -103,8 +102,8 @@ func TestCreateOrUpdateService_NodePortsArePreservedWhenThereIsMoreThanOnePortDe
 	port2WithNodePortZero.NodePort = 0
 
 	newServiceWithoutNodePorts := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-service", Namespace: "my-namespace"},
-		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{port1WithNodePortZero, port2WithNodePortZero}},
+		Name: "my-service", Namespace: "my-namespace",
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{port1WithNodePortZero, port2WithNodePortZero}},
 	}
 
 	err = CreateOrUpdateService(ctx, fakeClient, newServiceWithoutNodePorts)
@@ -121,12 +120,12 @@ func TestCreateOrUpdateService_NodePortsArePreservedWhenThereIsMoreThanOnePortDe
 
 func TestService_NodePortIsNotOverwrittenIfNoNodePortIsSpecified(t *testing.T) {
 	dst := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-service", Namespace: "my-namespace"},
-		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{NodePort: 30030}}},
+		Name: "my-service", Namespace: "my-namespace",
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{NodePort: 30030}}},
 	}
 	src := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-service", Namespace: "my-namespace"},
-		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{}}},
+		Name: "my-service", Namespace: "my-namespace",
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{}}},
 	}
 
 	dst = Merge(dst, src)
@@ -135,14 +134,14 @@ func TestService_NodePortIsNotOverwrittenIfNoNodePortIsSpecified(t *testing.T) {
 
 func TestService_NodePortIsKeptWhenChangingServiceType(t *testing.T) {
 	dst := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-service", Namespace: "my-namespace"},
+		Name: "my-service", Namespace: "my-namespace",
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{{NodePort: 30030}},
 			Type:  corev1.ServiceTypeLoadBalancer,
 		},
 	}
 	src := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-service", Namespace: "my-namespace"},
+		Name: "my-service", Namespace: "my-namespace",
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{{NodePort: 30099}},
 			Type:  corev1.ServiceTypeNodePort,
@@ -152,7 +151,7 @@ func TestService_NodePortIsKeptWhenChangingServiceType(t *testing.T) {
 	assert.Equal(t, int32(30099), dst.Spec.Ports[0].NodePort)
 
 	src = corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-service", Namespace: "my-namespace"},
+		Name: "my-service", Namespace: "my-namespace",
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{{NodePort: 30011}},
 			Type:  corev1.ServiceTypeLoadBalancer,
@@ -173,15 +172,11 @@ func TestService_mergeAnnotations(t *testing.T) {
 	annotationsSrc["annotation2"] = "value2"
 
 	src := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations: annotationsSrc,
-		},
+		Annotations: annotationsSrc,
 	}
 	dst := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "my-service", Namespace: "my-namespace",
-			Annotations: annotationsDest,
-		},
+		Name: "my-service", Namespace: "my-namespace",
+		Annotations: annotationsDest,
 	}
 	dst = Merge(dst, src)
 	assert.Len(t, dst.Annotations, 3)
@@ -202,19 +197,15 @@ func TestService_mergeFieldsWhenDestFieldsAreNil(t *testing.T) {
 	selectorsSrc["sel1"] = "selValue1"
 
 	src := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations: annotationsSrc,
-			Labels:      labelsSrc,
-		},
-		Spec: corev1.ServiceSpec{Selector: selectorsSrc},
+		Annotations: annotationsSrc,
+		Labels:      labelsSrc,
+		Spec:        corev1.ServiceSpec{Selector: selectorsSrc},
 	}
 	dst := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "my-service",
-			Namespace:   "my-namespace",
-			Annotations: nil,
-			Labels:      nil,
-		},
+		Name:        "my-service",
+		Namespace:   "my-namespace",
+		Annotations: nil,
+		Labels:      nil,
 	}
 	dst = Merge(dst, src)
 	assert.Len(t, dst.Annotations, 2)

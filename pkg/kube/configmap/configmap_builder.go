@@ -1,6 +1,8 @@
 package configmap
 
 import (
+	"maps"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -11,6 +13,7 @@ type builder struct {
 	namespace       string
 	ownerReferences []metav1.OwnerReference
 	labels          map[string]string
+	annotations     map[string]string
 }
 
 func (b *builder) SetName(name string) *builder {
@@ -35,10 +38,15 @@ func (b *builder) SetOwnerReferences(ownerReferences []metav1.OwnerReference) *b
 
 func (b *builder) SetLabels(labels map[string]string) *builder {
 	newLabels := make(map[string]string)
-	for k, v := range labels {
-		newLabels[k] = v
-	}
+	maps.Copy(newLabels, labels)
 	b.labels = newLabels
+	return b
+}
+
+func (b *builder) SetAnnotations(annotations map[string]string) *builder {
+	newAnnotations := make(map[string]string)
+	maps.Copy(newAnnotations, annotations)
+	b.annotations = newAnnotations
 	return b
 }
 
@@ -51,13 +59,12 @@ func (b *builder) SetData(data map[string]string) *builder {
 
 func (b builder) Build() corev1.ConfigMap {
 	return corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            b.name,
-			Namespace:       b.namespace,
-			OwnerReferences: b.ownerReferences,
-			Labels:          b.labels,
-		},
-		Data: b.data,
+		Name:            b.name,
+		Namespace:       b.namespace,
+		OwnerReferences: b.ownerReferences,
+		Labels:          b.labels,
+		Annotations:     b.annotations,
+		Data:            b.data,
 	}
 }
 

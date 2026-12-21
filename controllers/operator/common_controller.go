@@ -4,27 +4,30 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/blang/semver"
-	"github.com/hashicorp/go-multierror"
 	"go.uber.org/zap"
 	"golang.org/x/xerrors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -45,19 +48,48 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	"github.com/mongodb/mongodb-kubernetes/pkg/dns"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
+	"github.com/mongodb/mongodb-kubernetes/pkg/kube/annotations"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/commoncontroller"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/configmap"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/secret"
+	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
+	"github.com/mongodb/mongodb-kubernetes/pkg/ommetrics"
 	"github.com/mongodb/mongodb-kubernetes/pkg/passwordhash"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
+	"github.com/mongodb/mongodb-kubernetes/pkg/tls"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/stringutil"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util/versionutil"
 	"github.com/mongodb/mongodb-kubernetes/pkg/vault"
 )
+
+// A stuck resource is reconciled every few seconds, so the agent errors are logged at most once per interval.
+const agentErrorsLogInterval = 30 * time.Second
+
+// logAgentErrors logs the errors of the agents of a not ready resource at most once per agentErrorsLogInterval.
+func (r *ReconcileCommonController) logAgentErrors(ctx context.Context, resource metav1.Object, conn om.Connection, log *zap.SugaredLogger) {
+	namespacedName := types.NamespacedName{Namespace: resource.GetNamespace(), Name: resource.GetName()}
+	if !r.agentErrorsThrottle(namespacedName) {
+		log.Debugf("Skipping logging of agent errors for resource %s because it was logged recently", namespacedName.String())
+		return
+	}
+
+	as, err := conn.ReadAutomationStatus(ctx)
+	if err != nil {
+		log.Warnf("failed to read agent errors: %v", err)
+		return
+	}
+
+	for _, e := range om.GetAgentErrors(as, func(processName string) bool {
+		return process.IsResourceProcess(processName, resource.GetName(), resource.GetNamespace())
+	}) {
+		log.Warnw("MongoDB agent reported an error", "process", e.Process, "errorCode", e.Code, "error", e.Message)
+	}
+}
 
 func automationConfigFirstMsg(resourceType string, valueToSet string) string {
 	return fmt.Sprintf("About to set `%s` to %s. automationConfig needs to be updated first", resourceType, valueToSet)
@@ -71,10 +103,36 @@ type ReconcileCommonController struct {
 
 	resourceWatcher *watch.ResourceWatcher
 
-	customAgentURL string
+	customAgentURL      string
+	omMetrics           OMMetricsMultiplexer
+	agentErrorsThrottle func(key any) bool
 }
 
-func NewReconcileCommonController(ctx context.Context, client client.Client) *ReconcileCommonController {
+// OMMetricsMultiplexer must be passed as a true nil, not a typed-nil pointer.
+type OMMetricsMultiplexer interface {
+	EnsureProject(ommetrics.Project, string, ommetrics.TLSOptions, ommetrics.MongoDBDeployment) error
+	ReleaseProject(ommetrics.Project) error
+}
+
+// ReleaseOtelExporter drops the Ops Manager project recorded in the resource's status.link from the
+// metrics export destinations. Reads only the status, so it works when OM is unreachable. Fire-and-forget.
+// Controllers should call this inside their OnDelete handler to proactively shut down the metrics exporter when a deployment is removed.
+// Without this the exporter will continue sending metrics until the ommetrics reaper collects on its own.
+// TODO(KUBE-683): releases the whole project, which is correct only while MCK supports one deployment per project.
+func (r *ReconcileCommonController) ReleaseOtelExporter(statusLink string, log *zap.SugaredLogger) {
+	if r.omMetrics == nil {
+		return
+	}
+	p, ok := ommetrics.ProjectFromLink(statusLink)
+	if !ok {
+		return
+	}
+	if err := r.omMetrics.ReleaseProject(p); err != nil {
+		log.Debugf("ommetrics: failed to release metrics destination for group %s: %v", p.GroupID, err)
+	}
+}
+
+func NewReconcileCommonController(ctx context.Context, client client.Client, omMetrics OMMetricsMultiplexer) *ReconcileCommonController {
 	newClient := kubernetesClient.NewClient(client)
 	var vaultClient *vault.VaultClient
 
@@ -100,14 +158,59 @@ func NewReconcileCommonController(ctx context.Context, client client.Client) *Re
 	}
 	customAgentURL := env.ReadOrDefault(util.EnvVarCustomAgentURL, "") // nolint:forbidigo
 
-	return &ReconcileCommonController{
-		client: newClient,
-		SecretClient: secrets.SecretClient{
-			VaultClient: vaultClient,
-			KubeClient:  newClient,
-		},
-		resourceWatcher: watch.NewResourceWatcher(),
-		customAgentURL:  customAgentURL,
+	rc := &ReconcileCommonController{
+		client:              newClient,
+		VaultClient:         vaultClient,
+		KubeClient:          newClient,
+		resourceWatcher:     watch.NewResourceWatcher(),
+		customAgentURL:      customAgentURL,
+		omMetrics:           omMetrics,
+		agentErrorsThrottle: util.NewThrottle(agentErrorsLogInterval),
+	}
+	return rc
+}
+
+// EnsureOtelExporterForDeployment makes conn's Ops Manager project a metrics export destination for the specified deployment.
+// If previousStatusLink names a different project, the resource has moved, so that project's exporter is released first.
+//
+// Call it only after the deployment has been moved into conn's project. OnDelete releases the project in
+// status.link, so a resource deleted before status.link is updated leaves conn's project registered until
+// PruneStale removes it.
+//
+// Fire-and-forget: telemetry must never fail a reconcile.
+func (r *ReconcileCommonController) EnsureOtelExporterForDeployment(conn om.Connection, agentAPIKey string, previousStatusLink string, deployment ommetrics.MongoDBDeployment, log *zap.SugaredLogger) {
+	if r.omMetrics == nil {
+		return
+	}
+	omCtx := conn.Context()
+
+	if previous, ok := ommetrics.ProjectFromLink(previousStatusLink); ok && !previous.SameDestination(ommetrics.Project{BaseURL: omCtx.BaseURL, GroupID: omCtx.GroupID}) {
+		r.ReleaseOtelExporter(previousStatusLink, log)
+	}
+
+	if omCtx.Version.IsUnknown() {
+		log.Debugf("ommetrics: Ops Manager version unknown yet; skipping metrics registration for group %s", omCtx.GroupID)
+		return
+	} else if omCtx.Version.IsCloudManager() {
+		// Cloud Manager has no OTLP ingestion endpoint.
+		return
+	}
+	sv, err := omCtx.Version.Semver()
+	if err != nil {
+		log.Debugf("ommetrics: failed to parse Ops Manager version %q for group %s: %v", omCtx.Version, omCtx.GroupID, err)
+		return
+	}
+	if !sv.GTE(versionutil.MinOTLPMetricsOpsManagerSemver) {
+		log.Debugf("ommetrics: Ops Manager %s does not support the metrics endpoint (minimum: %s) for group %s",
+			omCtx.Version, versionutil.MinOTLPMetricsOpsManagerSemver, omCtx.GroupID)
+		return
+	}
+
+	if err := r.omMetrics.EnsureProject(ommetrics.Project{BaseURL: omCtx.BaseURL, GroupID: omCtx.GroupID}, agentAPIKey, ommetrics.TLSOptions{
+		CACertificate:              omCtx.CACertificate,
+		AllowInvalidSSLCertificate: omCtx.AllowInvalidSSLCertificate,
+	}, deployment); err != nil {
+		log.Debugf("ommetrics: failed to register metrics destination for group %s: %v", omCtx.GroupID, err)
 	}
 }
 
@@ -175,7 +278,7 @@ func (r *ReconcileCommonController) ensureRoles(ctx context.Context, db mdbv1.Db
 		return workflow.Failed(err)
 	}
 
-	d, err := conn.ReadDeployment()
+	d, err := conn.ReadDeployment(ctx)
 	if err != nil {
 		return workflow.Failed(err)
 	}
@@ -207,13 +310,12 @@ func (r *ReconcileCommonController) ensureRoles(ctx context.Context, db mdbv1.Db
 	}
 
 	log.Infof("Roles have been changed. Updating deployment in Ops Manager.")
-	err = conn.ReadUpdateDeployment(
+	err = conn.ReadUpdateDeployment(ctx,
 		func(d om.Deployment) error {
 			d.SetRoles(roles)
 			return nil
 		},
-		log,
-	)
+		log)
 	if err != nil {
 		return workflow.Failed(err)
 	}
@@ -231,10 +333,10 @@ func normalizePrivilegeResource(resource mdbv1.Resource) mdbv1.Resource {
 	} else {
 		// for backwards compatibility we must convert "not specified" fields as empty strings
 		if resource.Db == nil {
-			resource.Db = ptr.To("")
+			resource.Db = new("")
 		}
 		if resource.Collection == nil {
-			resource.Collection = ptr.To("")
+			resource.Collection = new("")
 		}
 	}
 
@@ -356,6 +458,28 @@ func (r *ReconcileCommonController) SetupCommonWatchers(watcherResource WatcherR
 		r.resourceWatcher.RegisterWatchedTLSResources(objectToReconcile, ca, secretNames)
 	}
 
+	if security.IsManagedCertificateEnabled() {
+		mc := security.ManagedCertificate
+		registerCA := func(ref mdbv1.CARef) {
+			resourceType := watch.ConfigMap
+			if ref.Kind == string(watch.Secret) {
+				resourceType = watch.Secret
+			}
+			r.resourceWatcher.AddWatchedResourceIfNotAdded(ref.Name, objectToReconcile.Namespace, resourceType, objectToReconcile)
+		}
+		for _, cfg := range []*mdbv1.CertificateConfig{mc.Server, mc.Client} {
+			if cfg == nil {
+				continue
+			}
+			if cfg.CA != nil {
+				registerCA(*cfg.CA)
+			}
+			for _, ref := range cfg.AdditionalTrustedCAs {
+				registerCA(ref)
+			}
+		}
+	}
+
 	if security.GetInternalClusterAuthenticationMode() == util.X509 {
 		var secretNames []string
 		if getInternalAuthSecretNames != nil {
@@ -366,6 +490,22 @@ func (r *ReconcileCommonController) SetupCommonWatchers(watcherResource WatcherR
 		for _, secretName := range secretNames {
 			r.resourceWatcher.AddWatchedResourceIfNotAdded(secretName, objectToReconcile.Namespace, watch.Secret, objectToReconcile)
 		}
+	}
+}
+
+// watchUserClientCertificateSecrets watches the client certificate secrets that the operator issues
+// for the MongoDBUsers of res. The MongoDBUser owns them, so without the watch a user certificate
+// moving to the new CA would not reconcile res to retry a refused prune of the previous CA.
+// It must run after SetupCommonWatchers, which removes the watches of res.
+func (r *ReconcileCommonController) watchUserClientCertificateSecrets(ctx context.Context, res certs.CertificateOwner, log *zap.SugaredLogger) {
+	secretNames, err := certs.UserClientCertificateSecretNames(ctx, r.client, res)
+	if err != nil {
+		log.Warnf("Failed to watch the client certificate secrets of the MongoDBUsers: %s", err)
+		return
+	}
+	objectKey := kube.ObjectKey(res.GetNamespace(), res.GetName())
+	for _, secretName := range secretNames {
+		r.resourceWatcher.AddWatchedResourceIfNotAdded(secretName, res.GetNamespace(), watch.Secret, objectKey)
 	}
 }
 
@@ -387,17 +527,76 @@ func (r *ReconcileCommonController) prepareResourceForReconciliation(ctx context
 	return reconcile.Result{}, nil
 }
 
+func (r *ReconcileCommonController) ensureFinalizer(ctx context.Context, obj client.Object, finalizer string, log *zap.SugaredLogger) error {
+	if controllerutil.ContainsFinalizer(obj, finalizer) {
+		return nil
+	}
+	// We use Patch to only add the finalizer. A full Update drops zero-valued
+	// fields such as members=0. The optimistic lock makes a concurrent
+	// metadata write fail the patch instead of replacing its finalizer list.
+	base := obj.DeepCopyObject().(client.Object)
+	patched := obj.DeepCopyObject().(client.Object)
+	controllerutil.AddFinalizer(patched, finalizer)
+	if err := r.client.Patch(ctx, patched, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return xerrors.Errorf("failed to add finalizer %s: %w", finalizer, err)
+	}
+	obj.SetFinalizers(patched.GetFinalizers())
+	obj.SetResourceVersion(patched.GetResourceVersion())
+	log.Infof("Added finalizer %s to %s", finalizer, obj.GetName())
+	return nil
+}
+
+// finalize runs cleanup and releases the finalizer only after cleanup succeeds.
+// Reconcile calls it, so the workqueue serializes it with other changes for the
+// same resource.
+func (r *ReconcileCommonController) finalize(ctx context.Context, obj client.Object, finalizer string, deleter Deleter, log *zap.SugaredLogger) (reconcile.Result, error) {
+	if !controllerutil.ContainsFinalizer(obj, finalizer) {
+		return reconcile.Result{}, nil
+	}
+	if err := deleter.OnDelete(ctx, obj, log); err != nil {
+		return reconcile.Result{}, err
+	}
+	base := obj.DeepCopyObject().(client.Object)
+	if !controllerutil.RemoveFinalizer(obj, finalizer) {
+		return reconcile.Result{}, nil
+	}
+	if err := r.client.Patch(ctx, obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return reconcile.Result{}, xerrors.Errorf("failed to remove finalizer %s: %w", finalizer, err)
+	}
+	log.Infof("Removed finalizer %s from %s", finalizer, obj.GetName())
+	return reconcile.Result{}, nil
+}
+
+// removeFulfilledPruneAnnotation removes the prune-previous-ca annotation once the operator has
+// applied it. The CA bundles are published before this runs, so a reconcile interrupted between the
+// two steps just finds nothing left to prune and removes the annotation next time.
+func (r *ReconcileCommonController) removeFulfilledPruneAnnotation(ctx context.Context, resource client.Object, pruneApplied bool) workflow.Status {
+	if !pruneApplied {
+		return workflow.OK()
+	}
+	if err := annotations.RemoveAnnotation(ctx, resource, util.PrunePreviousCAAnnotation, r.client); err != nil {
+		return workflow.Failed(err)
+	}
+	return workflow.OK()
+}
+
 // checkIfHasExcessProcesses will check if the project has excess processes.
 // Also, it removes the tag ExternallyManaged from the project in this case as
 // the user may need to clean the resources from OM UI if they move the
 // resource to another project (as recommended by the migration instructions).
 // If there are any externalMembers set, we will ignore the excess processes which appear in this list, as those are expected to be there and should not block the reconciliation.
-func checkIfHasExcessProcesses(conn om.Connection, resourceName string, externalMembers []string, log *zap.SugaredLogger) workflow.Status {
-	deployment, err := conn.ReadDeployment()
+func checkIfHasExcessProcesses(ctx context.Context, conn om.Connection, resourceName string, externalMembers []string, log *zap.SugaredLogger) workflow.Status {
+	return checkIfHasExcessProcessesWithShardsInRemoval(ctx, conn, resourceName, externalMembers, nil, log)
+}
+
+// checkIfHasExcessProcessesWithShardsInRemoval is checkIfHasExcessProcesses for a sharded cluster that does not count
+// the processes of shardsInRemoval as excess.
+func checkIfHasExcessProcessesWithShardsInRemoval(ctx context.Context, conn om.Connection, resourceName string, externalMembers []string, shardsInRemoval []string, log *zap.SugaredLogger) workflow.Status {
+	deployment, err := conn.ReadDeployment(ctx)
 	if err != nil {
 		return workflow.Failed(err)
 	}
-	excessProcesses := deployment.GetNumberOfExcessProcesses(resourceName, externalMembers)
+	excessProcesses := deployment.GetNumberOfExcessProcessesWithShardsInRemoval(resourceName, externalMembers, shardsInRemoval)
 	if excessProcesses == 0 {
 		// cluster is empty or this resource is the only one living on it
 		return workflow.OK()
@@ -409,7 +608,7 @@ func checkIfHasExcessProcesses(conn om.Connection, resourceName string, external
 		ID:    conn.GroupID(),
 		Tags:  []string{},
 	}
-	_, err = conn.UpdateProject(groupWithTags)
+	_, err = conn.UpdateProject(ctx, groupWithTags)
 	if err != nil {
 		log.Warnw("could not remove externally managed tag from Ops Manager group", "error", err)
 	}
@@ -419,12 +618,12 @@ func checkIfHasExcessProcesses(conn om.Connection, resourceName string, external
 
 // checkExternalMembersDrift checks if the external members specified in the CR are present in Ops Manager and if their fields match the ones specified in the CR.
 // If there is a drift, it returns an error with the details of the drift.
-func checkExternalMembersDrift(conn om.Connection, externalMembers []mdbv1.ExternalMember) workflow.Status {
+func checkExternalMembersDrift(ctx context.Context, conn om.Connection, externalMembers []mdbv1.ExternalMember) workflow.Status {
 	if len(externalMembers) == 0 {
 		return workflow.OK()
 	}
 
-	deployment, err := conn.ReadDeployment()
+	deployment, err := conn.ReadDeployment(ctx)
 	if err != nil {
 		return workflow.Failed(err)
 	}
@@ -458,11 +657,11 @@ const MaxVotingMembers = 7
 //
 // The checks run on a snapshot read here while the merge reads the AC again later. An out of band
 // edit between the two reads is accepted risk, the merge layer deliberately has no duplicate guard.
-func validateACForMigration(conn om.Connection, mdb *mdbv1.MongoDB) workflow.Status {
+func validateACForMigration(ctx context.Context, conn om.Connection, mdb *mdbv1.MongoDB) workflow.Status {
 	if len(mdb.Spec.GetExternalMembers()) == 0 {
 		return workflow.OK()
 	}
-	deployment, err := conn.ReadDeployment()
+	deployment, err := conn.ReadDeployment(ctx)
 	if err != nil {
 		return workflow.Failed(err)
 	}
@@ -765,6 +964,14 @@ func formatTooManyVotingMembersError(rsName string, total int, acVoting []voting
 func (r *ReconcileCommonController) validateInternalClusterCertsAndCheckTLSType(ctx context.Context, configurator certs.X509CertConfigurator, opts certs.Options, log *zap.SugaredLogger) error {
 	secretName := opts.InternalClusterSecretName
 
+	// The clusterfile is a client certificate: a member presents it when it connects to the other
+	// members, and they recognise it by its subject, not by a hostname. The one the operator issues
+	// therefore has no hostnames, so it must not be checked for them. A clusterfile the customer brings
+	// is still checked the way it always was.
+	if configurator.GetDbCommonSpec().GetSecurity().IsManagedCertificateEnabled() {
+		opts = opts.WithoutHostnames()
+	}
+
 	err := certs.VerifyAndEnsureCertificatesForStatefulSet(ctx, configurator.GetSecretReadClient(), configurator.GetSecretWriteClient(), secretName, opts, log)
 	if err != nil {
 		return xerrors.Errorf("the secret object '%s' does not contain all the certificates needed: %w", secretName, err)
@@ -791,8 +998,8 @@ func (r *ReconcileCommonController) ensureBackupConfigurationAndUpdateStatus(ctx
 }
 
 // validateMongoDBResource performs validation on the MongoDBResource
-func validateMongoDBResource(mdb *mdbv1.MongoDB, conn om.Connection) workflow.Status {
-	ac, err := conn.ReadAutomationConfig()
+func validateMongoDBResource(ctx context.Context, mdb *mdbv1.MongoDB, conn om.Connection) workflow.Status {
+	ac, err := conn.ReadAutomationConfig(ctx)
 	if err != nil {
 		return workflow.Failed(err)
 	}
@@ -801,20 +1008,6 @@ func validateMongoDBResource(mdb *mdbv1.MongoDB, conn om.Connection) workflow.St
 		return status
 	}
 
-	return workflow.OK()
-}
-
-func ensureSupportedOpsManagerVersion(conn om.Connection) workflow.Status {
-	omVersionString := conn.OpsManagerVersion()
-	if !omVersionString.IsCloudManager() {
-		omVersion, err := omVersionString.Semver()
-		if err != nil {
-			return workflow.Failed(xerrors.Errorf("Failed when trying to parse Ops Manager version"))
-		}
-		if omVersion.LT(semver.MustParse(oldestSupportedOpsManagerVersion)) {
-			return workflow.Unsupported("This MongoDB ReplicaSet is managed by Ops Manager version %s, which is not supported by this version of the operator. Please upgrade it to a version >=%s", omVersion, oldestSupportedOpsManagerVersion)
-		}
-	}
 	return workflow.OK()
 }
 
@@ -876,20 +1069,20 @@ func (r *ReconcileCommonController) updateOmAuthentication(ctx context.Context, 
 		return workflow.OK(), false
 	}
 
-	ac, err := conn.ReadAutomationConfig()
+	ac, err := conn.ReadAutomationConfig(ctx)
 	if err != nil {
 		return workflow.Failed(err), false
 	}
 
 	// if we have changed the internal cluster auth, we need to update the ac first
 	authenticationMode := ar.GetSecurity().GetInternalClusterAuthenticationMode()
-	err = r.setupInternalClusterAuthIfItHasChanged(conn, processNames, authenticationMode, clusterFilePath, isRecovering)
+	err = r.setupInternalClusterAuthIfItHasChanged(ctx, conn, processNames, authenticationMode, clusterFilePath, isRecovering)
 	if err != nil {
 		return workflow.Failed(err), false
 	}
 
 	// we need to wait for all agents to be ready before configuring any authentication settings
-	if err := om.WaitForReadyState(conn, processNames, isRecovering, log); err != nil {
+	if err := om.WaitForReadyState(ctx, conn, processNames, isRecovering, log); err != nil {
 		return workflow.Failed(err), false
 	}
 
@@ -947,8 +1140,8 @@ func (r *ReconcileCommonController) updateOmAuthentication(ctx context.Context, 
 
 	agentCertSecretName := ar.GetSecurity().AgentClientCertificateSecretName(ar.GetName())
 	agentCertSecretSelector := corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: agentCertSecretName},
-		Key:                  corev1.TLSCertKey,
+		Name: agentCertSecretName,
+		Key:  corev1.TLSCertKey,
 	}
 
 	wantToEnableAuthentication := ar.GetSecurity().Authentication.Enabled
@@ -1047,8 +1240,8 @@ func (r *ReconcileCommonController) readAgentSubjectsFromSecret(ctx context.Cont
 func (r *ReconcileCommonController) clearProjectAuthenticationSettings(ctx context.Context, conn om.Connection, mdb *mdbv1.MongoDB, processNames []string, log *zap.SugaredLogger) error {
 	agentCertSecretName := mdb.Spec.GetSecurity().AgentClientCertificateSecretName(mdb.Name)
 	agentCertSecretSelector := corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: agentCertSecretName},
-		Key:                  corev1.TLSCertKey,
+		Name: agentCertSecretName,
+		Key:  corev1.TLSCertKey,
 	}
 	userOpts, err := r.readAgentSubjectsFromSecret(ctx, mdb.Namespace, agentCertSecretSelector, log)
 	err = client.IgnoreNotFound(err)
@@ -1078,7 +1271,11 @@ func (r *ReconcileCommonController) ensureX509SecretAndCheckTLSType(ctx context.
 			return workflow.Failed(xerrors.Errorf("Authentication mode for project is x509 but this MDB resource is not TLS enabled"))
 		}
 		agentSecretName := security.AgentClientCertificateSecretName(configurator.GetName())
-		err := certs.VerifyAndEnsureClientCertificatesForAgentsAndTLSType(ctx, configurator.GetSecretReadClient(), configurator.GetSecretWriteClient(), kube.ObjectKey(configurator.GetNamespace(), agentSecretName), log)
+		// Only a deployment with operator-managed certificates gets an owner and labels on its secrets:
+		// they decide what the cleanup on deletion removes, and a deployment that brings its own
+		// certificates keeps the behaviour it had.
+		ownerReferences, ownerLabels := managedCertOwnership(security, configurator.GetOwnerReferences(), configurator)
+		err := certs.VerifyAndEnsureClientCertificatesForAgentsAndTLSType(ctx, configurator.GetSecretReadClient(), configurator.GetSecretWriteClient(), kube.ObjectKey(configurator.GetNamespace(), agentSecretName), ownerReferences, ownerLabels, log)
 		if err != nil {
 			return workflow.Failed(err)
 		}
@@ -1100,22 +1297,34 @@ func (r *ReconcileCommonController) ensureX509SecretAndCheckTLSType(ctx context.
 	return workflow.OK()
 }
 
+// managedCertOwnership returns the owner and the labels to put on the secrets the operator writes
+// itself for a resource (the -pem secrets), or nothing when the resource does not use
+// operator-managed certificates. The secrets cert-manager writes get their labels from the
+// Certificate's secretTemplate and their owner from ensureIssuedSecretsAreOwned.
+func managedCertOwnership(sec *mdbv1.Security, ownerReferences []metav1.OwnerReference, owner interface{ GetUID() types.UID }) ([]metav1.OwnerReference, map[string]string) {
+	if sec == nil || !sec.IsManagedCertificateEnabled() {
+		return nil, nil
+	}
+	return ownerReferences, certs.ManagedCertificateOwnerLabels(owner)
+}
+
 // setupInternalClusterAuthIfItHasChanged enables internal cluster auth if possible in case the path has changed and did exist before.
-func (r *ReconcileCommonController) setupInternalClusterAuthIfItHasChanged(conn om.Connection, names []string, clusterAuth string, filePath string, isRecovering bool) error {
+func (r *ReconcileCommonController) setupInternalClusterAuthIfItHasChanged(ctx context.Context, conn om.Connection, names []string, clusterAuth string, filePath string, isRecovering bool) error {
 	if filePath == "" {
 		return nil
 	}
-	err := conn.ReadUpdateDeployment(func(deployment om.Deployment) error {
+	err := conn.ReadUpdateDeployment(ctx, func(deployment om.Deployment) error {
 		deployment.SetInternalClusterFilePathOnlyIfItThePathHasChanged(names, filePath, clusterAuth, isRecovering)
 		return nil
 	}, zap.S())
+
 	return err
 }
 
 // getAgentVersion resolves the agent version to use. When customAgentURL is set,
 // the version is extracted from the URL filename, overriding the Ops Manager API,
 // mapping file, and Cloud Manager paths.
-func (r *ReconcileCommonController) getAgentVersion(conn om.Connection, omVersion string, isAppDB bool, log *zap.SugaredLogger) (string, error) {
+func (r *ReconcileCommonController) getAgentVersion(ctx context.Context, conn om.Connection, omVersion string, isAppDB bool, log *zap.SugaredLogger) (string, error) {
 	// When a custom agent URL is set, derive the version from the URL filename.
 	// This overrides all other version resolution (Ops Manager API, mapping, Cloud Manager).
 	if r.customAgentURL != "" {
@@ -1127,7 +1336,7 @@ func (r *ReconcileCommonController) getAgentVersion(conn om.Connection, omVersio
 		return "", xerrors.Errorf("not able to init agentVersionManager: %w", err)
 	}
 
-	if agentVersion, err := m.GetAgentVersion(conn, omVersion, isAppDB); err != nil {
+	if agentVersion, err := m.GetAgentVersion(ctx, conn, omVersion, isAppDB); err != nil {
 		log.Errorf("Failed to get the agent version from the Agent Version manager: %s", err)
 		return "", err
 	} else {
@@ -1157,6 +1366,63 @@ func (r *ReconcileCommonController) deleteClusterResources(ctx context.Context, 
 	return errs
 }
 
+// deleteManagedCertificateObjects removes what operator-managed certificates created for a resource
+// from the cluster the operator runs in. The delete handlers call it last, after the Ops Manager
+// cleanup: it removes the secrets the pods mount, and the pods have to stay up while Ops Manager is
+// cleaned up. It catches a secret cert-manager wrote after its Certificate was deleted, which nothing
+// else removes.
+func (r *ReconcileCommonController) deleteManagedCertificateObjects(ctx context.Context, res certs.CertificateOwner, log *zap.SugaredLogger) error {
+	return deleteManagedCertificateObjectsInCluster(ctx, r.client, multicluster.LegacyCentralClusterName, res, log)
+}
+
+// deleteManagedCertificateObjectsInCluster removes the secrets and ConfigMaps operator-managed
+// certificates created for a resource in one cluster. It finds them by the labels the feature puts on
+// everything it creates, which point at the resource by its UID: the cleanup can still be running when
+// a new resource with the same name is created, and what was created for the new one must stay.
+func deleteManagedCertificateObjectsInCluster(ctx context.Context, c kubernetesClient.Client, clusterName string, res certs.CertificateOwner, log *zap.SugaredLogger) error {
+	if sec := res.GetSecurity(); sec == nil || !sec.IsManagedCertificateEnabled() {
+		return nil
+	}
+	if res.GetUID() == "" {
+		// Nothing can be found by the UID of a resource that has none.
+		return nil
+	}
+
+	// List and delete one by one rather than delete them all in one call: the operator's role in the
+	// cluster it runs in does not allow deleting a whole collection.
+	listOptions := []client.ListOption{
+		client.InNamespace(res.GetNamespace()),
+		client.MatchingLabels(certs.ManagedCertificateOwnerLabels(res)),
+	}
+	secrets := corev1.SecretList{}
+	configMaps := corev1.ConfigMapList{}
+	var objects []client.Object
+	if err := c.List(ctx, &secrets, listOptions...); err != nil {
+		return xerrors.Errorf("failed to list the managed certificate secrets of %s in cluster %s: %w", res.GetName(), clusterName, err)
+	}
+	for i := range secrets.Items {
+		objects = append(objects, &secrets.Items[i])
+	}
+	if err := c.List(ctx, &configMaps, listOptions...); err != nil {
+		return xerrors.Errorf("failed to list the managed certificate ConfigMaps of %s in cluster %s: %w", res.GetName(), clusterName, err)
+	}
+	for i := range configMaps.Items {
+		objects = append(objects, &configMaps.Items[i])
+	}
+
+	var errs error
+	for _, obj := range objects {
+		if err := c.Delete(ctx, obj); err != nil && !apiErrors.IsNotFound(err) {
+			errs = errors.Join(errs, xerrors.Errorf("failed to delete %s in cluster %s: %w", obj.GetName(), clusterName, err))
+		}
+	}
+	if errs != nil {
+		return errs
+	}
+	log.Infof("Removed the managed certificate objects of %s in cluster %s", res.GetName(), clusterName)
+	return nil
+}
+
 // deleteOwnedClusterResources removes the label-owned resources of the given resource owner in a given cluster.
 func deleteOwnedClusterResources(ctx context.Context, client kubernetesClient.Client, clusterName string, resourceOwner v1.ObjectOwner, log *zap.SugaredLogger) error {
 	objectKey := resourceOwner.ObjectKey()
@@ -1169,25 +1435,25 @@ func deleteOwnedClusterResources(ctx context.Context, client kubernetesClient.Cl
 
 	var errs error
 	if err := client.DeleteAllOf(ctx, &corev1.Service{}, &cleanupOptions); err != nil {
-		errs = multierror.Append(errs, err)
+		errs = errors.Join(errs, err)
 	} else {
 		log.Infof("Removed Services associated with %s in cluster %s", objectKey, clusterName)
 	}
 
 	if err := client.DeleteAllOf(ctx, &appsv1.StatefulSet{}, &cleanupOptions); err != nil {
-		errs = multierror.Append(errs, err)
+		errs = errors.Join(errs, err)
 	} else {
 		log.Infof("Removed StatefulSets associated with %s in cluster %s", objectKey, clusterName)
 	}
 
 	if err := client.DeleteAllOf(ctx, &corev1.ConfigMap{}, &cleanupOptions); err != nil {
-		errs = multierror.Append(errs, err)
+		errs = errors.Join(errs, err)
 	} else {
 		log.Infof("Removed ConfigMaps associated with %s in cluster %s", objectKey, clusterName)
 	}
 
 	if err := client.DeleteAllOf(ctx, &corev1.Secret{}, &cleanupOptions); err != nil {
-		errs = multierror.Append(errs, err)
+		errs = errors.Join(errs, err)
 	} else {
 		log.Infof("Removed Secrets associated with %s in cluster %s", objectKey, clusterName)
 	}
@@ -1245,8 +1511,7 @@ func UpdatePrometheus(ctx context.Context, d *om.Deployment, conn om.Connection,
 
 	secretName := prometheus.PasswordSecretRef.Name
 	if vault.IsVaultSecretBackend() {
-		operatorSecretPath := sClient.VaultClient.OperatorSecretPath()
-		passwordString := fmt.Sprintf("%s/%s/%s", operatorSecretPath, namespace, secretName)
+		passwordString := fmt.Sprintf("%s/%s/%s", sClient.VaultClient.OperatorSecretPathOrEmpty(), namespace, secretName)
 		keyedPassword, err := sClient.VaultClient.ReadSecretString(passwordString)
 		if err != nil {
 			log.Infof("Prometheus can't be enabled, %s", err)
@@ -1374,13 +1639,171 @@ func wasCAConfigMapMounted(ctx context.Context, configMapGetter configmap.Getter
 	return exists
 }
 
+// managedCABundleHashChanged reports whether the desired managed CA bundle hashes differ from the
+// annotations on the current pod template. A managed deployment always has a server hash; comparing
+// only when there is a desired hash keeps unmanaged TLS deployments out of this ordering.
+func managedCABundleHashChanged(sts appsv1.StatefulSet, serverHash, clientHash string) bool {
+	if serverHash == "" && clientHash == "" {
+		return false
+	}
+	annotations := sts.Spec.Template.Annotations
+	return annotations[construct.ManagedServerCABundleHashAnnotation] != serverHash ||
+		annotations[construct.ManagedClientCABundleHashAnnotation] != clientHash
+}
+
+// A legacy pod cannot see the new filenames until it mounts the managed Secrets. An AppDB
+// released for handover must likewise switch from headless agents before OM is configured.
+func managedCABundleChangeOnManagedStatefulSet(sts appsv1.StatefulSet, serverHash, clientHash string) bool {
+	if sts.Annotations[util.AppDBMigrationReadyAnnotation] == trueString || !managedCABundleHashChanged(sts, serverHash, clientHash) {
+		return false
+	}
+	for _, volume := range sts.Spec.Template.Spec.Volumes {
+		if volume.Name == util.SecretVolumeName && volume.Secret != nil {
+			return strings.HasSuffix(volume.Secret.SecretName, "-managed-cert"+certs.OperatorGeneratedCertSuffix)
+		}
+	}
+	for _, volume := range sts.Spec.Template.Spec.Volumes {
+		if volume.Name == tls.ConfigMapVolumeCAName && volume.ConfigMap != nil {
+			return strings.HasSuffix(volume.ConfigMap.Name, "-managed-server-ca-bundle")
+		}
+	}
+	return sts.Spec.Template.Annotations[construct.ManagedServerCABundleHashAnnotation] != ""
+}
+
+func isLegacyTLSAdoption(previous *mdbv1.MongoDbSpec, current *mdbv1.Security) bool {
+	return previous != nil && mdbv1.IsMigratingToManagedCertificate(previous.GetSecurity(), current)
+}
+
+// isUnfinishedMigrationRollback reports whether the customer removed managedCertificate (from resource spec) before the
+// migration from legacy TLS to managed certificates finished. That is the case when all of these are true:
+//   - the spec asks for legacy TLS again: TLS is enabled and managedCertificate is not set,
+//   - the deployment last reached Running with legacy TLS, so the migration never finished,
+//   - the StatefulSet still mounts the managed certificates, so the migration had already started.
+//
+// The automation config is then updated before the pods, because a restarted pod only has the
+// legacy files. The pods that haven't restarted yet find the legacy files in their managed -pem
+// secrets, where they were copied at the start of the migration.
+func isUnfinishedMigrationRollback(lastAchieved, current *mdbv1.Security, sts appsv1.StatefulSet) bool {
+	if !current.IsTLSEnabled() || current.IsManagedCertificateEnabled() {
+		return false
+	}
+	if !lastAchieved.IsTLSEnabled() || lastAchieved.IsManagedCertificateEnabled() {
+		return false
+	}
+	return mountsManagedCertificates(sts)
+}
+
+// mountsManagedCertificates reports whether the StatefulSet's pods mount the operator-managed
+// member certificate.
+func mountsManagedCertificates(sts appsv1.StatefulSet) bool {
+	for _, volume := range sts.Spec.Template.Spec.Volumes {
+		if volume.Name == util.SecretVolumeName && volume.Secret != nil {
+			return strings.HasSuffix(volume.Secret.SecretName, "-managed-cert"+certs.OperatorGeneratedCertSuffix)
+		}
+	}
+	return false
+}
+
+// Old agents may never converge on a changed CA. Publish its path, roll the pods, then wait for the replacement agents.
+func reconcileDatabaseRollout(publishFirst, managedCAChanged bool, publish func(bool) workflow.Status, roll func() workflow.Status) workflow.Status {
+	if managedCAChanged {
+		if status := publish(false); !status.IsOK() {
+			return status
+		}
+		publishFirst = false
+	}
+	return workflow.RunInGivenOrder(publishFirst, func() workflow.Status { return publish(true) }, roll)
+}
+
+// managedCABundleHashChangeRequiresAutomationConfigFirst reports whether the StatefulSet rendered
+// by configFunc needs its automation config published before its pod template is replaced because
+// the effective managed CA bundle changed. It returns false when the StatefulSet does not exist.
+func managedCABundleHashChangeRequiresAutomationConfigFirst(ctx context.Context, getter kubernetesClient.Client, mdb mdbv1.MongoDB, opts construct.DatabaseStatefulSetOptions) (bool, error) {
+	if opts.ManagedServerCABundleHash == "" && opts.ManagedClientCABundleHash == "" {
+		return false, nil
+	}
+	currentSts, err := getter.GetStatefulSet(ctx, kube.ObjectKey(mdb.Namespace, opts.GetStatefulSetName()))
+	if apiErrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return managedCABundleChangeOnManagedStatefulSet(currentSts, opts.ManagedServerCABundleHash, opts.ManagedClientCABundleHash), nil
+}
+
+// managedCABundlePodsRolled reports whether every pod of the StatefulSet already carries the desired
+// managed CA bundle hashes. A running member keeps the TLS client/trust state it built with the
+// bundle it loaded, so a pod that has not been replaced still has the previous bundle. This is the
+// gate that keeps a leaf re-issue from running ahead of a rollout, including on OnDelete
+// StatefulSets and on member clusters that are currently unreachable.
+func managedCABundlePodsRolled(ctx context.Context, getter kubernetesClient.Client, namespace, stsName, serverHash, clientHash string) (bool, error) {
+	if serverHash == "" && clientHash == "" {
+		return true, nil
+	}
+
+	sts, err := getter.GetStatefulSet(ctx, kube.ObjectKey(namespace, stsName))
+	if err != nil {
+		if apiErrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	if managedCABundleHashChanged(sts, serverHash, clientHash) {
+		// The StatefulSet itself has not been updated yet. This covers a declared member cluster
+		// the reconcile skipped, even when its API server is still reachable.
+		return false, nil
+	}
+
+	// RollingUpdate StatefulSets are normally covered by the StatefulSet status checks in the
+	// reconcile. Check the status here too: a declared member cluster the reconcile skipped must not
+	// release the leaf re-issue while its pods are still being replaced.
+	if sts.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
+		replicas := int32(0)
+		if sts.Spec.Replicas != nil {
+			replicas = *sts.Spec.Replicas
+		}
+		if sts.Status.ObservedGeneration != sts.Generation ||
+			sts.Status.UpdatedReplicas != replicas ||
+			sts.Status.ReadyReplicas != replicas {
+			return false, nil
+		}
+		return true, nil
+	}
+
+	replicas := 0
+	if sts.Spec.Replicas != nil {
+		replicas = int(*sts.Spec.Replicas)
+	}
+	for i := 0; i < replicas; i++ {
+		pod, err := getter.GetPod(ctx, kube.ObjectKey(namespace, fmt.Sprintf("%s-%d", stsName, i)))
+		if err != nil {
+			if apiErrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		if pod.DeletionTimestamp != nil || pod.Annotations[construct.ManagedServerCABundleHashAnnotation] != serverHash {
+			return false, nil
+		}
+		if pod.Annotations[construct.ManagedClientCABundleHashAnnotation] != clientHash || !slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		}) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // publishAutomationConfigFirst will check if the Published State of the StatefulSet backed MongoDB Deployments
 // needs to be updated first. In the case of unmounting certs, for instance, the certs should be not
 // required anymore before we unmount them, or the automation-agent and readiness probe will never
 // reach goal state.
-func publishAutomationConfigFirst(ctx context.Context, getter kubernetesClient.Client, mdb mdbv1.MongoDB, lastSpec *mdbv1.MongoDbSpec, configFunc func(mdb mdbv1.MongoDB) construct.DatabaseStatefulSetOptions, defaultArchitecture architectures.DefaultArchitecture, log *zap.SugaredLogger) bool {
-	opts := configFunc(mdb)
-
+func publishAutomationConfigFirst(ctx context.Context, getter kubernetesClient.Client, mdb mdbv1.MongoDB, lastSpec *mdbv1.MongoDbSpec, opts construct.DatabaseStatefulSetOptions, defaultArchitecture architectures.DefaultArchitecture, log *zap.SugaredLogger) bool {
+	if isLegacyTLSAdoption(lastSpec, mdb.GetSecurity()) {
+		return false
+	}
 	namespacedName := kube.ObjectKey(mdb.Namespace, opts.GetStatefulSetName())
 	currentSts, err := getter.GetStatefulSet(ctx, namespacedName)
 	if err != nil {
@@ -1410,7 +1833,10 @@ func publishAutomationConfigFirst(ctx context.Context, getter kubernetesClient.C
 		return true
 	}
 
-	if mdb.Spec.Security.TLSConfig.CA == "" && wasCAConfigMapMounted(ctx, getter, currentSts, mdb, log) {
+	// Skipped in managed-certificate mode: tls.CA is always empty there because the operator owns
+	// the CA, and during a migration the existing pods still mount the legacy CA. Publishing first
+	// would name the managed files before the pods mount them.
+	if !mdb.Spec.Security.IsManagedCertificateEnabled() && mdb.Spec.Security.TLSConfig.CA == "" && wasCAConfigMapMounted(ctx, getter, currentSts, mdb, log) {
 		log.Debug(automationConfigFirstMsg("security.tls.CA", "empty"))
 		return true
 
@@ -1437,7 +1863,21 @@ func publishAutomationConfigFirst(ctx context.Context, getter kubernetesClient.C
 		}
 	}
 
+	if managedCABundleChangeOnManagedStatefulSet(currentSts, opts.ManagedServerCABundleHash, opts.ManagedClientCABundleHash) {
+		log.Debug("Managed CA bundle changed. automationConfig needs to be updated before the StatefulSet")
+		return true
+	}
+
 	return false
+}
+
+// databaseContainerImageTypeAnnotationWarning also warns on non-static database pods, which don't run the official MongoDB image.
+func databaseContainerImageTypeAnnotationWarning(annotations map[string]string, defaultArchitecture architectures.DefaultArchitecture) string {
+	if value, ok := annotations[architectures.ContainerImageTypeAnnotation]; ok && !architectures.IsRunningStaticArchitecture(annotations, defaultArchitecture) {
+		return fmt.Sprintf("Annotation %s=%q is ignored because the resource is not running the static architecture", architectures.ContainerImageTypeAnnotation, value)
+	}
+
+	return architectures.ContainerImageTypeAnnotationWarning(annotations)
 }
 
 // completionMessage is just a general message printed in the logs after mongodb resource is created/updated
@@ -1467,6 +1907,45 @@ type PrometheusConfiguration struct {
 	prometheusCertHash string
 }
 
+// managedDatabaseCABundleHashes returns the hashes of the operator-managed CA bundles the database
+// agents mount: the server bundle always, the client bundle only when the deployment mounts it.
+// Both are empty when managed certificates are off.
+func managedDatabaseCABundleHashes(ctx context.Context, getter configmap.Getter, security *mdbv1.Security, resourceName, namespace string) (string, string, error) {
+	if !security.IsManagedCertificateEnabled() {
+		return "", "", nil
+	}
+
+	serverCAHash, clientCAHash, err := certs.ReadManagedCABundleHashes(ctx, getter, resourceName, namespace, security.RequiresX509ClientCerts())
+	if err != nil {
+		return "", "", xerrors.Errorf("failed to read the operator-managed CA bundle hashes: %w", err)
+	}
+	return serverCAHash, clientCAHash, nil
+}
+
+// databaseCAFilePaths returns the CA file paths for the automation config: the server CA
+// (net.tls.CAFile) and the client CA (net.tls.clusterCAFile, empty unless the managed
+// deployment has clientAuth certs).
+func databaseCAFilePaths(ctx context.Context, getter configmap.Getter, security *mdbv1.Security, resourceName, namespace string) (string, string, error) {
+	serverCAHash, clientCAHash, err := managedDatabaseCABundleHashes(ctx, getter, security, resourceName, namespace)
+	if err != nil {
+		return "", "", err
+	}
+
+	caFilePath, clusterCAFilePath := databaseCAPathsForHashes(security, serverCAHash, clientCAHash)
+	return caFilePath, clusterCAFilePath, nil
+}
+
+func databaseCAPathsForHashes(security *mdbv1.Security, serverCAHash, clientCAHash string) (string, string) {
+	if !security.IsManagedCertificateEnabled() {
+		return security.GetTLSCAFilePath(path.Join(util.TLSCaMountPath, tls.CAConfigMapKey)), ""
+	}
+	clusterCAFilePath := ""
+	if clientCAHash != "" {
+		clusterCAFilePath = path.Join(util.TLSClusterCaMountPath, clientCAHash)
+	}
+	return path.Join(util.TLSCaMountPath, serverCAHash), clusterCAFilePath
+}
+
 func getReplicaSetProcessIdsFromReplicaSets(replicaSetName string, deployment om.Deployment) map[string]int {
 	processIds := map[string]int{}
 
@@ -1482,7 +1961,7 @@ func getReplicaSetProcessIdsFromReplicaSets(replicaSetName string, deployment om
 	return processIds
 }
 
-func ReconcileReplicaSetAC(ctx context.Context, d om.Deployment, spec mdbv1.DbCommonSpec, lastMongodConfig map[string]interface{}, resourceName string, rs om.ReplicaSetWithProcesses, externalProcessNames []string, caFilePath string, internalClusterPath string, pc *PrometheusConfiguration, log *zap.SugaredLogger) error {
+func ReconcileReplicaSetAC(ctx context.Context, d om.Deployment, spec mdbv1.DbCommonSpec, lastMongodConfig map[string]any, resourceName string, rs om.ReplicaSetWithProcesses, externalProcessNames []string, caFilePath, clusterCAFilePath string, internalClusterPath string, pc *PrometheusConfiguration, log *zap.SugaredLogger) error {
 	// it is not possible to disable internal cluster authentication once enabled
 	if d.ExistingProcessesHaveInternalClusterAuthentication(rs.Processes) && spec.Security.GetInternalClusterAuthenticationMode() == "" {
 		return xerrors.Errorf("cannot disable x509 internal cluster authentication")
@@ -1495,7 +1974,7 @@ func ReconcileReplicaSetAC(ctx context.Context, d om.Deployment, spec mdbv1.DbCo
 
 	d.MergeReplicaSet(rs, spec.GetAdditionalMongodConfig().ToMap(), lastMongodConfig, externalProcessNames, log)
 	d.ConfigureMonitoringAndBackup(log, spec.GetSecurity().IsTLSEnabled(), caFilePath)
-	d.ConfigureTLS(spec.GetSecurity(), caFilePath)
+	d.ConfigureTLS(spec.GetSecurity(), caFilePath, clusterCAFilePath)
 	d.ConfigureInternalClusterAuthentication(rs.GetProcessNames(), spec.GetSecurity().GetInternalClusterAuthenticationMode(), internalClusterPath)
 
 	// if we don't set up a prometheus connection, then we don't want to set up prometheus for instance because we do not support it yet.
@@ -1511,8 +1990,8 @@ func ReconcileReplicaSetAC(ctx context.Context, d om.Deployment, spec mdbv1.DbCo
 	return nil
 }
 
-func ReconcileLogRotateSetting(conn om.Connection, agentConfig mdbv1.AgentConfig, log *zap.SugaredLogger) (workflow.Status, error) {
-	if err := conn.ReadUpdateAgentsLogRotation(agentConfig, log); err != nil {
+func ReconcileLogRotateSetting(ctx context.Context, conn om.Connection, agentConfig mdbv1.AgentConfig, log *zap.SugaredLogger) (workflow.Status, error) {
+	if err := conn.ReadUpdateAgentsLogRotation(ctx, agentConfig, log); err != nil {
 		return workflow.Failed(err), err
 	}
 	return workflow.OK(), nil
@@ -1534,15 +2013,16 @@ func (r *ReconcileCommonController) ensureAgentSubjectDN(
 		// The connectivity Job mounts the operator-generated agent PEM secret. The full reconcile
 		// creates it in ensureX509SecretAndCheckTLSType, which the dry-run path skips, so create
 		// it here. Without it the Job pod stays Pending and the connectivity check never completes.
-		if err := certs.VerifyAndEnsureClientCertificatesForAgentsAndTLSType(ctx, r.SecretClient, r.SecretClient, kube.ObjectKey(mdb.Namespace, agentCertSecretName), log); err != nil {
+		ownerReferences, ownerLabels := managedCertOwnership(sec, certs.OwnerReferenceFor(sec, mdb, !mdb.Spec.IsMultiCluster()), mdb)
+		if err := certs.VerifyAndEnsureClientCertificatesForAgentsAndTLSType(ctx, r.SecretClient, r.SecretClient, kube.ObjectKey(mdb.Namespace, agentCertSecretName), ownerReferences, ownerLabels, log); err != nil {
 			return "", workflow.Failed(xerrors.Errorf("connectivity dry-run: ensure agent certificate: %w", err)).
 				WithAdditionalOptions(status.NewMigrationStatusOptionWithCondition(status.MigrationCondition(
 					status.MigrationPhaseConnectivityCheckFailed, "AgentCertSecretFailed", err.Error(),
 				)))
 		}
 		sel := corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: agentCertSecretName},
-			Key:                  corev1.TLSCertKey,
+			Name: agentCertSecretName,
+			Key:  corev1.TLSCertKey,
 		}
 		userOpts, err := r.readAgentSubjectsFromSecret(ctx, mdb.Namespace, sel, log)
 		if err != nil {

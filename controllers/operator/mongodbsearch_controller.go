@@ -23,7 +23,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
@@ -230,6 +229,29 @@ func (r *MongoDBSearchReconciler) Reconcile(ctx context.Context, request reconci
 		}
 	}
 
+	// Reconcile when the SCRAM sync-source password changes.
+	if mdbSearch.IsSCRAMAuth() {
+		ref := mdbSearch.SourceUserPasswordSecretRef()
+		r.watch.AddWatchedResourceIfNotAdded(ref.Name, mdbSearch.Namespace, watch.Secret, mdbSearch.NamespacedName())
+	}
+
+	// Reconcile when a user-provided client certificate rotates.
+	if mdbSearch.IsX509Auth() {
+		r.watch.AddWatchedResourceIfNotAdded(mdbSearch.X509ClientCertSecret().Name, mdbSearch.Namespace, watch.Secret, mdbSearch.NamespacedName())
+	}
+	if mdbSearch.HasScramClientCert() {
+		r.watch.AddWatchedResourceIfNotAdded(mdbSearch.ScramClientCertSecret().Name, mdbSearch.Namespace, watch.Secret, mdbSearch.NamespacedName())
+	}
+
+	// Watch the user-provided OIDC client secret and IdP CA ConfigMap so rotating either
+	// triggers a reconcile: both are mounted directly, and only a reconcile recomputes their
+	// content hashes to roll the mongot pods (the callback reads idpCaFile once at startup).
+	if mdbSearch.IsOIDCAuth() {
+		oidcClientSecretRef := mdbSearch.Spec.Source.OIDC.ClientSecretRef
+		r.watch.AddWatchedResourceIfNotAdded(oidcClientSecretRef.Name, mdbSearch.Namespace, watch.Secret, mdbSearch.NamespacedName())
+		r.watch.AddWatchedResourceIfNotAdded(mdbSearch.Spec.Source.OIDC.IdPCAConfigMapRef.Name, mdbSearch.Namespace, watch.ConfigMap, mdbSearch.NamespacedName())
+	}
+
 	// The no-op mutation reads the state and, as a side effect, repairs legacy
 	// owner labels on the state ConfigMap.
 	state, err := searchcontroller.MutateSearchState(ctx, r.kubeClient, mdbSearch, func(*searchcontroller.SearchDeploymentState) bool {
@@ -344,7 +366,7 @@ func deleteMemberSearchResources(ctx context.Context, c kubernetesClient.Client,
 		{"SCRAM client auth Secret", search.ScramClientCertOperatorManagedSecret().Name},
 	} {
 		_, err := searchcontroller.DeleteOwnedResource(ctx, c, search, clusterName, s.kind, "",
-			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.name, Namespace: search.Namespace}}, log)
+			&corev1.Secret{Name: s.name, Namespace: search.Namespace}, log)
 		errs = errors.Join(errs, err)
 	}
 	return errs
@@ -354,10 +376,8 @@ func deleteMemberSearchResources(ctx context.Context, c kubernetesClient.Client,
 // it runs only when THIS operator's own cluster was removed from spec.clusters.
 func deleteLocalSearchResources(ctx context.Context, c kubernetesClient.Client, search *searchv1.MongoDBSearch, clusterName string, log *zap.SugaredLogger) error {
 	stateCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      searchcontroller.SearchStateCMName(search),
-			Namespace: search.Namespace,
-		},
+		Name:      searchcontroller.SearchStateCMName(search),
+		Namespace: search.Namespace,
 	}
 	_, stateErr := searchcontroller.DeleteOwnedResource(ctx, c, search, clusterName, "state ConfigMap", "", stateCM, log)
 	return errors.Join(deleteMemberSearchResources(ctx, c, search, clusterName, log), stateErr)
@@ -479,9 +499,22 @@ func memberMongoDBSearchResourceWatches(r *MongoDBSearchReconciler) []mongoDBSea
 			predicates: searchOwnerPredicates,
 		},
 		{
+			// Referenced user-provided ConfigMaps (e.g. the OIDC IdP CA) carry no
+			// search-owner labels; route them by name through the dependency watcher.
+			obj:     &corev1.ConfigMap{},
+			handler: &watch.ResourcesHandler{ResourceType: watch.ConfigMap, ResourceWatcher: r.watch},
+		},
+		{
 			obj:        &corev1.Secret{},
 			handler:    searchOwnerHandler,
 			predicates: searchOwnerPredicates,
+		},
+		{
+			// Referenced user-provided Secrets (e.g. the OIDC client secret) carry no
+			// search-owner labels, so they route by name through the dependency watcher
+			// and member-cluster rotations reconcile like central ones.
+			obj:     &corev1.Secret{},
+			handler: &watch.ResourcesHandler{ResourceType: watch.Secret, ResourceWatcher: r.watch},
 		},
 	}
 }

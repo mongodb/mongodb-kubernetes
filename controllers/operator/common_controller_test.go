@@ -13,9 +13,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/xerrors"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -29,7 +30,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/deployment"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/process"
-	"github.com/mongodb/mongodb-kubernetes/controllers/operator/agents"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/connection"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/project"
@@ -55,15 +56,15 @@ func init() {
 func TestEnsureTagAdded(t *testing.T) {
 	ctx := context.Background()
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 
 	// normal tag
-	err := connection.EnsureTagAdded(mockOm, mockOm.FindGroup(om.TestGroupName), "myTag", zap.S())
+	err := connection.EnsureTagAdded(ctx, mockOm, mockOm.FindGroup(om.TestGroupName), "myTag", zap.S())
 	assert.NoError(t, err)
 
 	// long tag
-	err = connection.EnsureTagAdded(mockOm, mockOm.FindGroup(om.TestGroupName), "LOOKATTHISTRINGTHATISTOOLONGFORTHEFIELD", zap.S())
+	err = connection.EnsureTagAdded(ctx, mockOm, mockOm.FindGroup(om.TestGroupName), "LOOKATTHISTRINGTHATISTOOLONGFORTHEFIELD", zap.S())
 	assert.NoError(t, err)
 
 	expected := []string{"EXTERNALLY_MANAGED_BY_KUBERNETES", "MY-NAMESPACE", "MYTAG", "LOOKATTHISTRINGTHATISTOOLONGFORT"}
@@ -73,14 +74,14 @@ func TestEnsureTagAdded(t *testing.T) {
 func TestEnsureTagAddedDuplicates(t *testing.T) {
 	ctx := context.Background()
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-	opsManagerController := NewReconcileCommonController(ctx, kubeClient)
+	opsManagerController := NewReconcileCommonController(ctx, kubeClient, nil)
 
 	mockOm, _ := prepareConnection(ctx, opsManagerController, omConnectionFactory.GetConnectionFunc, t)
-	err := connection.EnsureTagAdded(mockOm, mockOm.FindGroup(om.TestGroupName), "MYTAG", zap.S())
+	err := connection.EnsureTagAdded(ctx, mockOm, mockOm.FindGroup(om.TestGroupName), "MYTAG", zap.S())
 	assert.NoError(t, err)
-	err = connection.EnsureTagAdded(mockOm, mockOm.FindGroup(om.TestGroupName), "MYTAG", zap.S())
+	err = connection.EnsureTagAdded(ctx, mockOm, mockOm.FindGroup(om.TestGroupName), "MYTAG", zap.S())
 	assert.NoError(t, err)
-	err = connection.EnsureTagAdded(mockOm, mockOm.FindGroup(om.TestGroupName), "MYOTHERTAG", zap.S())
+	err = connection.EnsureTagAdded(ctx, mockOm, mockOm.FindGroup(om.TestGroupName), "MYOTHERTAG", zap.S())
 	assert.NoError(t, err)
 	expected := []string{"EXTERNALLY_MANAGED_BY_KUBERNETES", "MY-NAMESPACE", "MYTAG", "MYOTHERTAG"}
 	assert.Equal(t, expected, mockOm.FindGroup(om.TestGroupName).Tags)
@@ -90,7 +91,7 @@ func TestPrepareOpsManagerConnection_TagNamespace(t *testing.T) {
 	callPrepare := func(tagNamespace bool) *om.MockedOmConnection {
 		ctx := context.Background()
 		kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-		controller := NewReconcileCommonController(ctx, kubeClient)
+		controller := NewReconcileCommonController(ctx, kubeClient, nil)
 		projectConfig, err := project.ReadProjectConfig(ctx, controller.client, kube.ObjectKey(mock.TestNamespace, mock.TestProjectConfigMapName), "mdb-name")
 		require.NoError(t, err)
 		credsConfig, err := project.ReadCredentials(ctx, controller.SecretClient, kube.ObjectKey(mock.TestNamespace, mock.TestCredentialsSecretName), &zap.SugaredLogger{})
@@ -129,7 +130,7 @@ func TestPrepareOmConnection_FindExistingGroup(t *testing.T) {
 		c.(*om.MockedOmConnection).OrganizationsWithGroups = map[*om.Organization][]*om.Project{{ID: om.TestOrgID, Name: "foo"}: {{Name: om.TestGroupName, ID: "existing-group-id", OrgID: om.TestOrgID}}}
 	})
 
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 	assert.Equal(t, "existing-group-id", mockOm.GroupID())
 	// No new group was created
@@ -157,7 +158,7 @@ func TestPrepareOmConnection_DuplicatedGroups(t *testing.T) {
 
 	// The only difference from TestPrepareOmConnection_FindExistingGroup above is that the config map contains only project name
 	// but no org ID (see newMockedKubeApi())
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 	assert.Equal(t, om.TestGroupID, mockOm.GroupID())
@@ -178,7 +179,7 @@ func TestPrepareOmConnection_CreateGroup(t *testing.T) {
 		c.(*om.MockedOmConnection).OrganizationsWithGroups = map[*om.Organization][]*om.Project{}
 	})
 
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 
 	mockOm, vars := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 
@@ -212,7 +213,7 @@ func TestPrepareOmConnection_CreateGroupFixTags(t *testing.T) {
 		}
 	})
 
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 	assert.Contains(t, mockOm.FindGroup(om.TestGroupName).Tags, strings.ToUpper(mock.TestNamespace))
@@ -238,10 +239,10 @@ func readAgentApiKeyForProject(ctx context.Context, client kubernetesClient.Clie
 func TestPrepareOmConnection_PrepareAgentKeys(t *testing.T) {
 	ctx := context.Background()
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 
 	prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
-	key, e := readAgentApiKeyForProject(ctx, controller.client, mock.TestNamespace, agents.ApiKeySecretName(om.TestGroupID))
+	key, e := readAgentApiKeyForProject(ctx, controller.client, mock.TestNamespace, mdbv1.AgentAPIKeySecretName(om.TestGroupID))
 
 	assert.NoError(t, e)
 	// Unfortunately the key read is not equal to om.TestAgentKey - it's just some set of bytes.
@@ -257,7 +258,7 @@ func TestUpdateStatus_Patched(t *testing.T) {
 	ctx := context.Background()
 	rs := DefaultReplicaSetBuilder().Build()
 	kubeClient, _ := mock.NewDefaultFakeClient(rs)
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	reconciledObject := rs.DeepCopy()
 	// The current reconciled object "has diverged" from the one in API server
 	reconciledObject.Spec.Version = "10.0.0"
@@ -318,14 +319,14 @@ func TestFailWhenRoleAndRoleRefsAreConfigured(t *testing.T) {
 	rs := mdbv1.NewDefaultReplicaSetBuilder().SetRoles([]mdbv1.MongoDBRole{customRole}).SetRoleRefs([]mdbv1.MongoDBRoleRef{roleRef}).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 
 	result := controller.ensureRoles(ctx, rs.Spec.DbCommonSpec, true, mockOm, kube.ObjectKeyFromApiObject(rs), nil, zap.S())
 	assert.False(t, result.IsOK())
 	assert.Equal(t, status.PhaseFailed, result.Phase())
 
-	ac, err := mockOm.ReadAutomationConfig()
+	ac, err := mockOm.ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 	roles, ok := ac.Deployment["roles"].([]mdbv1.MongoDBRole)
 	assert.False(t, ok)
@@ -344,14 +345,14 @@ func TestRoleRefsAreAdded(t *testing.T) {
 	rs := mdbv1.NewDefaultReplicaSetBuilder().SetRoleRefs(roleRefs).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 
 	_ = kubeClient.Create(ctx, roleResource)
 
 	controller.ensureRoles(ctx, rs.Spec.DbCommonSpec, true, mockOm, kube.ObjectKeyFromApiObject(rs), nil, zap.S())
 
-	ac, err := mockOm.ReadAutomationConfig()
+	ac, err := mockOm.ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 	roles, ok := ac.Deployment["roles"].([]mdbv1.MongoDBRole)
 	assert.True(t, ok)
@@ -371,7 +372,7 @@ func TestErrorWhenRoleRefIsWrong(t *testing.T) {
 	rs := mdbv1.NewDefaultReplicaSetBuilder().SetRoleRefs(roleRefs).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 
 	_ = kubeClient.Create(ctx, roleResource)
@@ -380,7 +381,7 @@ func TestErrorWhenRoleRefIsWrong(t *testing.T) {
 	assert.False(t, result.IsOK())
 	assert.Equal(t, status.PhaseFailed, result.Phase())
 
-	ac, err := mockOm.ReadAutomationConfig()
+	ac, err := mockOm.ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 	roles, ok := ac.Deployment["roles"].([]mdbv1.MongoDBRole)
 	assert.False(t, ok)
@@ -399,18 +400,66 @@ func TestErrorWhenRoleDoesNotExist(t *testing.T) {
 	rs := mdbv1.NewDefaultReplicaSetBuilder().SetRoleRefs(roleRefs).Build()
 
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 
 	result := controller.ensureRoles(ctx, rs.Spec.DbCommonSpec, true, mockOm, kube.ObjectKeyFromApiObject(rs), nil, zap.S())
 	assert.False(t, result.IsOK())
 	assert.Equal(t, status.PhaseFailed, result.Phase())
 
-	ac, err := mockOm.ReadAutomationConfig()
+	ac, err := mockOm.ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 	roles, ok := ac.Deployment["roles"].([]mdbv1.MongoDBRole)
 	assert.False(t, ok)
 	assert.Empty(t, roles)
+}
+
+func TestEnsureRolesErrors(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name           string
+		referencedRole *role.ClusterMongoDBRole
+		expectedError  string
+	}{
+		{
+			name:           "referenced role with an empty name",
+			referencedRole: clusterMongoDBRoleWith(mdbv1.MongoDBRole{Db: "admin"}),
+			expectedError:  "Error validating role 'default-role' - Cannot create a role with an empty name",
+		},
+		{
+			name: "referenced role with an invalid action",
+			referencedRole: clusterMongoDBRoleWith(mdbv1.MongoDBRole{
+				Role:       "invalid-action",
+				Db:         "admin",
+				Privileges: []mdbv1.Privilege{{Actions: []string{"insertFoo"}, Resource: mdbv1.Resource{Db: new("admin"), Collection: new("foo")}}},
+			}),
+			expectedError: "Error validating role 'default-role' - Privilege is invalid - Actions are not valid - insertFoo is not a valid db action",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
+			controller := NewReconcileCommonController(ctx, kubeClient, nil)
+			mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
+
+			require.NoError(t, kubeClient.Create(ctx, tt.referencedRole))
+			rs := mdbv1.NewDefaultReplicaSetBuilder().
+				SetRoleRefs([]mdbv1.MongoDBRoleRef{{Name: tt.referencedRole.Name, Kind: util.ClusterMongoDBRoleKind}}).
+				Build()
+
+			result := controller.ensureRoles(ctx, rs.Spec.DbCommonSpec, true, mockOm, kube.ObjectKeyFromApiObject(rs), nil, zap.S())
+			require.Equal(t, status.PhaseFailed, result.Phase())
+			require.Equal(t, tt.expectedError, statusMsg(result))
+		})
+	}
+}
+
+func clusterMongoDBRoleWith(spec mdbv1.MongoDBRole) *role.ClusterMongoDBRole {
+	roleResource := role.DefaultClusterMongoDBRoleBuilder().Build()
+	roleResource.Spec.MongoDBRole = spec
+	return roleResource
 }
 
 func TestDontSendNilPrivileges(t *testing.T) {
@@ -427,10 +476,10 @@ func TestDontSendNilPrivileges(t *testing.T) {
 	assert.Nil(t, customRole.Privileges)
 	rs := DefaultReplicaSetBuilder().SetRoles([]mdbv1.MongoDBRole{customRole}).Build()
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 	controller.ensureRoles(ctx, rs.Spec.DbCommonSpec, true, mockOm, kube.ObjectKeyFromApiObject(rs), nil, zap.S())
-	ac, err := mockOm.ReadAutomationConfig()
+	ac, err := mockOm.ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 	roles, ok := ac.Deployment["roles"].([]mdbv1.MongoDBRole)
 	assert.True(t, ok)
@@ -450,36 +499,36 @@ func TestCheckEmptyStringsInPrivilegesEquivalentToNotPassingFields(t *testing.T)
 		Privileges: []mdbv1.Privilege{
 			{
 				Resource: mdbv1.Resource{
-					Db:         ptr.To("config"),
-					Collection: ptr.To(""), // Explicit empty string
+					Db:         new("config"),
+					Collection: new(""), // Explicit empty string
 				},
 				Actions: []string{"find", "update", "insert", "remove"},
 			},
 			{
 				Resource: mdbv1.Resource{
-					Db:         ptr.To("users"),
-					Collection: ptr.To("usersCollection"),
+					Db:         new("users"),
+					Collection: new("usersCollection"),
 				},
 				Actions: []string{"update", "insert", "remove"},
 			},
 			{
 				Resource: mdbv1.Resource{
-					Db:         ptr.To(""), // Explicit empty string
-					Collection: ptr.To(""), // Explicit empty string
+					Db:         new(""), // Explicit empty string
+					Collection: new(""), // Explicit empty string
 				},
 				Actions: []string{"find"},
 			},
 			{
 				Resource: mdbv1.Resource{
-					Cluster: ptr.To(true),
+					Cluster: new(true),
 				},
 				Actions: []string{"find"},
 			},
 			{
 				Resource: mdbv1.Resource{
-					Cluster:    ptr.To(true),
-					Db:         ptr.To(""),
-					Collection: ptr.To(""),
+					Cluster:    new(true),
+					Db:         new(""),
+					Collection: new(""),
 				},
 				Actions: []string{"find"},
 			},
@@ -497,15 +546,15 @@ func TestCheckEmptyStringsInPrivilegesEquivalentToNotPassingFields(t *testing.T)
 		Privileges: []mdbv1.Privilege{
 			{
 				Resource: mdbv1.Resource{
-					Db: ptr.To("config"),
+					Db: new("config"),
 					// field not set, should pass ""
 				},
 				Actions: []string{"find", "update", "insert", "remove"},
 			},
 			{
 				Resource: mdbv1.Resource{
-					Db:         ptr.To("users"),
-					Collection: ptr.To("usersCollection"),
+					Db:         new("users"),
+					Collection: new("usersCollection"),
 				},
 				Actions: []string{"update", "insert", "remove"},
 			},
@@ -517,7 +566,7 @@ func TestCheckEmptyStringsInPrivilegesEquivalentToNotPassingFields(t *testing.T)
 			},
 			{
 				Resource: mdbv1.Resource{
-					Cluster: ptr.To(true),
+					Cluster: new(true),
 				},
 				Actions: []string{"find"},
 			},
@@ -526,12 +575,12 @@ func TestCheckEmptyStringsInPrivilegesEquivalentToNotPassingFields(t *testing.T)
 
 	rs := DefaultReplicaSetBuilder().SetRoles([]mdbv1.MongoDBRole{roleWithEmptyStrings, roleWithoutEmptyStrings}).Build()
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 
 	controller.ensureRoles(ctx, rs.Spec.DbCommonSpec, true, mockOm, kube.ObjectKeyFromApiObject(rs), nil, zap.S())
 
-	ac, err := mockOm.ReadAutomationConfig()
+	ac, err := mockOm.ReadAutomationConfig(ctx)
 	assert.NoError(t, err)
 	roles, ok := ac.Deployment["roles"].([]mdbv1.MongoDBRole)
 	assert.True(t, ok)
@@ -540,17 +589,17 @@ func TestCheckEmptyStringsInPrivilegesEquivalentToNotPassingFields(t *testing.T)
 	// we iterate over two created privileges because both should end with the same result
 	for i := range 2 {
 		assert.Nil(t, roles[i].Privileges[0].Resource.Cluster)
-		assert.Equal(t, ptr.To("config"), roles[i].Privileges[0].Resource.Db)
+		assert.Equal(t, new("config"), roles[i].Privileges[0].Resource.Db)
 		// even if the db or collection field is not passed it must result in empty string
-		assert.Equal(t, ptr.To(""), roles[i].Privileges[0].Resource.Collection)
+		assert.Equal(t, new(""), roles[i].Privileges[0].Resource.Collection)
 
 		assert.Nil(t, roles[i].Privileges[1].Resource.Cluster)
-		assert.Equal(t, ptr.To("users"), roles[i].Privileges[1].Resource.Db)
-		assert.Equal(t, ptr.To("usersCollection"), roles[i].Privileges[1].Resource.Collection)
+		assert.Equal(t, new("users"), roles[i].Privileges[1].Resource.Db)
+		assert.Equal(t, new("usersCollection"), roles[i].Privileges[1].Resource.Collection)
 
 		assert.Nil(t, roles[i].Privileges[2].Resource.Cluster)
-		assert.Equal(t, ptr.To(""), roles[i].Privileges[2].Resource.Db)
-		assert.Equal(t, ptr.To(""), roles[i].Privileges[2].Resource.Collection)
+		assert.Equal(t, new(""), roles[i].Privileges[2].Resource.Db)
+		assert.Equal(t, new(""), roles[i].Privileges[2].Resource.Collection)
 
 		require.NotNil(t, roles[i].Privileges[3].Resource.Cluster)
 		assert.True(t, *roles[i].Privileges[3].Resource.Cluster)
@@ -662,7 +711,7 @@ func TestExternalRoleIsNotRemoved(t *testing.T) {
 
 	rs := DefaultReplicaSetBuilder().SetRoles([]mdbv1.MongoDBRole{role}).Build()
 	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient()
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 	mockOm, _ := prepareConnection(ctx, controller, omConnectionFactory.GetConnectionFunc, t)
 
 	// Create deployment with one embedded role
@@ -718,7 +767,7 @@ func TestSetupCommonWatchers_NilTLSConfig_WithCertificatesSecretsPrefix(t *testi
 	}
 
 	kubeClient, _ := mock.NewDefaultFakeClient(rs)
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 
 	assert.NotPanics(t, func() {
 		controller.SetupCommonWatchers(rs, nil, nil, rs.Name)
@@ -731,7 +780,7 @@ func TestSecretWatcherWithAllResources(t *testing.T) {
 	rs := DefaultReplicaSetBuilder().EnableTLS().EnableX509().SetTLSCA(caName).Build()
 	rs.Spec.Security.Authentication.InternalCluster = "X509"
 	kubeClient, _ := mock.NewDefaultFakeClient(rs)
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 
 	controller.SetupCommonWatchers(rs, nil, nil, rs.Name)
 
@@ -758,7 +807,7 @@ func TestSecretWatcherWithSelfProvidedTLSSecretNames(t *testing.T) {
 
 	rs := DefaultReplicaSetBuilder().EnableTLS().EnableX509().SetTLSCA(caName).Build()
 	kubeClient, _ := mock.NewDefaultFakeClient(rs)
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 
 	controller.SetupCommonWatchers(rs, func() []string {
 		return []string{"a-secret"}
@@ -774,31 +823,134 @@ func TestSecretWatcherWithSelfProvidedTLSSecretNames(t *testing.T) {
 	assert.Equal(t, expected, controller.resourceWatcher.GetWatchedResources())
 }
 
+func TestSetupCommonWatchers_ManagedCertificateCARefs(t *testing.T) {
+	ctx := context.Background()
+	ref := func(name, kind string) mdbv1.CARef {
+		return mdbv1.CARef{Name: name, Kind: kind, Key: "ca.crt"}
+	}
+	refPtr := func(r mdbv1.CARef) *mdbv1.CARef { return &r }
+
+	tests := []struct {
+		name        string
+		managedCert *mdbv1.ManagedCertificate
+		expectedCA  []watch.Object
+	}{
+		{
+			name:        "no managedCertificate",
+			managedCert: nil,
+		},
+		{
+			name:        "no CA sources",
+			managedCert: &mdbv1.ManagedCertificate{Server: &mdbv1.CertificateConfig{}, Client: &mdbv1.CertificateConfig{}},
+		},
+		{
+			name: "server ca and additionalTrustedCAs",
+			managedCert: &mdbv1.ManagedCertificate{Server: &mdbv1.CertificateConfig{
+				CA:                   refPtr(ref("server-ca", "ConfigMap")),
+				AdditionalTrustedCAs: []mdbv1.CARef{ref("server-extra-cm", "ConfigMap"), ref("server-extra-secret", "Secret")},
+			}},
+			expectedCA: []watch.Object{
+				{ResourceType: watch.ConfigMap, Resource: kube.ObjectKey(mock.TestNamespace, "server-ca")},
+				{ResourceType: watch.ConfigMap, Resource: kube.ObjectKey(mock.TestNamespace, "server-extra-cm")},
+				{ResourceType: watch.Secret, Resource: kube.ObjectKey(mock.TestNamespace, "server-extra-secret")},
+			},
+		},
+		{
+			name: "client ca and additionalTrustedCAs",
+			managedCert: &mdbv1.ManagedCertificate{Client: &mdbv1.CertificateConfig{
+				CA:                   refPtr(ref("client-ca", "Secret")),
+				AdditionalTrustedCAs: []mdbv1.CARef{ref("client-extra-cm", "ConfigMap")},
+			}},
+			expectedCA: []watch.Object{
+				{ResourceType: watch.Secret, Resource: kube.ObjectKey(mock.TestNamespace, "client-ca")},
+				{ResourceType: watch.ConfigMap, Resource: kube.ObjectKey(mock.TestNamespace, "client-extra-cm")},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := DefaultReplicaSetBuilder().Build()
+			rs.Spec.Security = &mdbv1.Security{ManagedCertificate: tc.managedCert}
+			kubeClient, _ := mock.NewDefaultFakeClient(rs)
+			controller := NewReconcileCommonController(ctx, kubeClient, nil)
+
+			controller.SetupCommonWatchers(rs, nil, nil, rs.Name)
+
+			dependent := kube.ObjectKey(mock.TestNamespace, rs.Name)
+			expected := map[watch.Object][]types.NamespacedName{
+				{ResourceType: watch.ConfigMap, Resource: kube.ObjectKey(mock.TestNamespace, mock.TestProjectConfigMapName)}: {dependent},
+				{ResourceType: watch.Secret, Resource: kube.ObjectKey(mock.TestNamespace, rs.Spec.Credentials)}:              {dependent},
+			}
+			if tc.managedCert != nil {
+				memberCert := rs.GetSecurity().MemberCertificateSecretName(rs.Name)
+				expected[watch.Object{ResourceType: watch.Secret, Resource: kube.ObjectKey(mock.TestNamespace, memberCert)}] = []types.NamespacedName{dependent}
+			}
+			for _, watched := range tc.expectedCA {
+				expected[watched] = []types.NamespacedName{dependent}
+			}
+
+			assert.Equal(t, expected, controller.resourceWatcher.GetWatchedResources())
+		})
+	}
+}
+
+func TestSecretWatcherWithManagedCertificateCARefs(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().Build()
+	rs.Spec.Security = &mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{
+		Server: &mdbv1.CertificateConfig{
+			IssuerRef:            &mdbv1.IssuerRef{Name: "my-issuer"},
+			CA:                   &mdbv1.CARef{Name: "server-ca", Kind: "ConfigMap", Key: "ca.crt"},
+			AdditionalTrustedCAs: []mdbv1.CARef{{Name: "server-extra", Kind: "Secret", Key: "tls.crt"}},
+		},
+		Client: &mdbv1.CertificateConfig{
+			AdditionalTrustedCAs: []mdbv1.CARef{{Name: "client-extra", Kind: "ConfigMap", Key: "ca.crt"}},
+		},
+	}}
+	kubeClient, _ := mock.NewDefaultFakeClient(rs)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
+
+	controller.SetupCommonWatchers(rs, nil, nil, rs.Name)
+
+	watched := controller.resourceWatcher.GetWatchedResources()
+	dependent := []types.NamespacedName{kube.ObjectKey(mock.TestNamespace, rs.Name)}
+	assert.Equal(t, dependent, watched[watch.Object{ResourceType: watch.ConfigMap, Resource: kube.ObjectKey(mock.TestNamespace, "server-ca")}])
+	assert.Equal(t, dependent, watched[watch.Object{ResourceType: watch.Secret, Resource: kube.ObjectKey(mock.TestNamespace, "server-extra")}])
+	assert.Equal(t, dependent, watched[watch.Object{ResourceType: watch.ConfigMap, Resource: kube.ObjectKey(mock.TestNamespace, "client-extra")}])
+	// a CA of a Secret kind is not watched as a ConfigMap, and the other way around
+	assert.NotContains(t, watched, watch.Object{ResourceType: watch.Secret, Resource: kube.ObjectKey(mock.TestNamespace, "server-ca")})
+	assert.NotContains(t, watched, watch.Object{ResourceType: watch.ConfigMap, Resource: kube.ObjectKey(mock.TestNamespace, "server-extra")})
+
+	// the sources are no longer watched once they are removed from the spec
+	rs.Spec.Security.ManagedCertificate = &mdbv1.ManagedCertificate{}
+	controller.SetupCommonWatchers(rs, nil, nil, rs.Name)
+	watched = controller.resourceWatcher.GetWatchedResources()
+	assert.NotContains(t, watched, watch.Object{ResourceType: watch.ConfigMap, Resource: kube.ObjectKey(mock.TestNamespace, "server-ca")})
+	assert.NotContains(t, watched, watch.Object{ResourceType: watch.Secret, Resource: kube.ObjectKey(mock.TestNamespace, "server-extra")})
+}
+
 func TestAgentCertHashAndPath(t *testing.T) {
 	ctx := context.Background()
 	kubeClient, _ := mock.NewDefaultFakeClient(
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "tls-secret",
-				Namespace: mock.TestNamespace,
-			},
+			Name:      "tls-secret",
+			Namespace: mock.TestNamespace,
 			StringData: map[string]string{
 				corev1.TLSCertKey: "fake-contents",
 			},
 			Type: corev1.SecretTypeTLS,
 		},
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "opaque-secret",
-				Namespace: mock.TestNamespace,
-			},
+			Name:      "opaque-secret",
+			Namespace: mock.TestNamespace,
 			StringData: map[string]string{
 				corev1.TLSCertKey: "fake-contents",
 			},
 			Type: corev1.SecretTypeOpaque,
 		},
 	)
-	controller := NewReconcileCommonController(ctx, kubeClient)
+	controller := NewReconcileCommonController(ctx, kubeClient, nil)
 
 	tests := []struct {
 		name         string
@@ -873,11 +1025,9 @@ func requestFromObject(object metav1.Object) reconcile.Request {
 
 func testConnectionSpec() mdbv1.ConnectionSpec {
 	return mdbv1.ConnectionSpec{
-		SharedConnectionSpec: mdbv1.SharedConnectionSpec{
-			OpsManagerConfig: &mdbv1.PrivateCloudConfig{
-				ConfigMapRef: mdbv1.ConfigMapRef{
-					Name: mock.TestProjectConfigMapName,
-				},
+		OpsManagerConfig: &mdbv1.PrivateCloudConfig{
+			ConfigMapRef: mdbv1.ConfigMapRef{
+				Name: mock.TestProjectConfigMapName,
 			},
 		},
 		Credentials: mock.TestCredentialsSecretName,
@@ -1042,8 +1192,7 @@ func testConcurrentReconciles(ctx context.Context, t *testing.T, client client.C
 
 	var wg sync.WaitGroup
 	for _, object := range objects {
-		wg.Add(1)
-		go func() {
+		wg.Go(func() {
 			result, err := reconciler.Reconcile(ctx, requestFromObject(object))
 			assert.NoError(t, err)
 
@@ -1058,9 +1207,7 @@ func testConcurrentReconciles(ctx context.Context, t *testing.T, client client.C
 			result, err = reconciler.Reconcile(ctx, requestFromObject(object))
 			assert.NoError(t, err)
 			assert.Equal(t, reconcile.Result{RequeueAfter: util.TWENTY_FOUR_HOURS}, result)
-
-			wg.Done()
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -1076,7 +1223,7 @@ func testFCVsCases(t *testing.T, verifyFCV func(version string, expectedFCV stri
 		{"5.0.0", "4.0", nil},
 		{"5.0.0", "4.0", nil},
 		{"6.0.0", "6.0", nil},
-		{"7.0.0", "7.0", ptr.To("AlwaysMatchVersion")},
+		{"7.0.0", "7.0", new("AlwaysMatchVersion")},
 		{"8.0.0", "8.0", nil},
 		{"7.0.0", "7.0", nil},
 	}
@@ -1141,8 +1288,8 @@ func buildRsByProcessesHelper(rsName string, processes []om.Process) om.ReplicaS
 
 func createRSProcessesHelper(rsName string, count int) []om.Process {
 	ps := make([]om.Process, count)
-	for i := 0; i < count; i++ {
-		spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.0"}}
+	for i := range count {
+		spec := &mdbv1.MongoDbSpec{Version: "6.0.0"}
 		ps[i] = om.NewMongodProcess(
 			fmt.Sprintf("%s-%d", rsName, i),
 			fmt.Sprintf("%s-%d.some.host", rsName, i),
@@ -1158,26 +1305,29 @@ type failingOMConn struct {
 	om.Connection
 }
 
-func (f failingOMConn) ReadDeployment() (om.Deployment, error) {
+func (f failingOMConn) ReadDeployment(ctx context.Context) (om.Deployment, error) {
 	return om.NewDeployment(), fmt.Errorf("forced error")
 }
 
 func TestCheckExternalMembersDrift_EmptyList(t *testing.T) {
+	ctx := t.Context()
 	conn := om.NewMockedOmConnection(om.NewDeployment())
-	status := checkExternalMembersDrift(conn, nil)
+	status := checkExternalMembersDrift(ctx, conn, nil)
 	assert.True(t, status.IsOK())
 }
 
 func TestCheckExternalMembersDrift_MissingProcessInAC(t *testing.T) {
+	ctx := t.Context()
 	conn := om.NewMockedOmConnection(om.NewDeployment())
 	externalMembers := []mdbv1.ExternalMember{
 		{ProcessName: "not-in-ac", Hostname: "not-in-ac:27017", Type: "mongod"},
 	}
-	status := checkExternalMembersDrift(conn, externalMembers)
+	status := checkExternalMembersDrift(ctx, conn, externalMembers)
 	assert.False(t, status.IsOK())
 }
 
 func TestCheckExternalMembersDrift_MatchingProcess(t *testing.T) {
+	ctx := t.Context()
 	d := om.NewDeployment()
 	rs := buildRsByProcessesHelper("my-rs", createRSProcessesHelper("my-rs", 1))
 	d.MergeReplicaSet(rs, nil, nil, nil, zap.S())
@@ -1186,11 +1336,12 @@ func TestCheckExternalMembersDrift_MatchingProcess(t *testing.T) {
 	externalMembers := []mdbv1.ExternalMember{
 		{ProcessName: "my-rs-0", Hostname: "my-rs-0.some.host:27017", Type: "mongod", ReplicaSetName: "my-rs"},
 	}
-	status := checkExternalMembersDrift(conn, externalMembers)
+	status := checkExternalMembersDrift(ctx, conn, externalMembers)
 	assert.True(t, status.IsOK())
 }
 
 func TestCheckExternalMembersDrift_HostnameMismatch(t *testing.T) {
+	ctx := t.Context()
 	d := om.NewDeployment()
 	rs := buildRsByProcessesHelper("my-rs", createRSProcessesHelper("my-rs", 1))
 	d.MergeReplicaSet(rs, nil, nil, nil, zap.S())
@@ -1199,32 +1350,35 @@ func TestCheckExternalMembersDrift_HostnameMismatch(t *testing.T) {
 	externalMembers := []mdbv1.ExternalMember{
 		{ProcessName: "my-rs-0", Hostname: "wrong-host:27017", Type: "mongod", ReplicaSetName: "my-rs"},
 	}
-	status := checkExternalMembersDrift(conn, externalMembers)
+	status := checkExternalMembersDrift(ctx, conn, externalMembers)
 	assert.False(t, status.IsOK())
 }
 
 func TestValidateACForMigration_EmptyList(t *testing.T) {
+	ctx := t.Context()
 	conn := om.NewMockedOmConnection(om.NewDeployment())
 	mdb := mongoDBForMigrationTest("my-rs", "my-ns", 0, nil)
-	status := validateACForMigration(conn, mdb)
+	status := validateACForMigration(ctx, conn, mdb)
 	assert.True(t, status.IsOK())
 }
 
 func TestValidateACForMigration_TLSModeSet(t *testing.T) {
+	ctx := t.Context()
 	d := om.NewDeployment()
 	rs := buildRsByProcessesHelper("my-rs", createRSProcessesHelper("my-rs", 1))
 	d.MergeReplicaSet(rs, nil, nil, nil, zap.S())
-	d.GetProcesses()[0].EnsureNetConfig()["tls"] = map[string]interface{}{"mode": "requireTLS"}
+	d.GetProcesses()[0].EnsureNetConfig()["tls"] = map[string]any{"mode": "requireTLS"}
 
 	conn := om.NewMockedOmConnection(d)
 	mdb := mongoDBForMigrationTest("my-rs", "my-ns", 1, []mdbv1.ExternalMember{
 		{ProcessName: "my-rs-0", Hostname: "my-rs-0.some.host:27017", Type: "mongod"},
 	})
-	status := validateACForMigration(conn, mdb)
+	status := validateACForMigration(ctx, conn, mdb)
 	assert.True(t, status.IsOK())
 }
 
 func TestValidateACForMigration_TLSModeNotSet(t *testing.T) {
+	ctx := t.Context()
 	d := om.NewDeployment()
 	rs := buildRsByProcessesHelper("my-rs", createRSProcessesHelper("my-rs", 1))
 	d.MergeReplicaSet(rs, nil, nil, nil, zap.S())
@@ -1236,16 +1390,17 @@ func TestValidateACForMigration_TLSModeNotSet(t *testing.T) {
 	mdb := mongoDBForMigrationTest("my-rs", "my-ns", 1, []mdbv1.ExternalMember{
 		{ProcessName: "my-rs-0", Hostname: "my-rs-0.some.host:27017", Type: "mongod"},
 	})
-	status := validateACForMigration(conn, mdb)
+	status := validateACForMigration(ctx, conn, mdb)
 	assert.False(t, status.IsOK())
 }
 
 func TestValidateACForMigration_ReadDeploymentError(t *testing.T) {
+	ctx := t.Context()
 	conn := failingOMConn{om.NewMockedOmConnection(om.NewDeployment())}
 	mdb := mongoDBForMigrationTest("some-rs", "my-ns", 1, []mdbv1.ExternalMember{
 		{ProcessName: "some-proc", Hostname: "some-proc:27017", Type: "mongod"},
 	})
-	status := validateACForMigration(conn, mdb)
+	status := validateACForMigration(ctx, conn, mdb)
 	assert.False(t, status.IsOK())
 }
 
@@ -1259,21 +1414,23 @@ func statusMsg(st workflow.Status) string {
 }
 
 func TestValidateACForMigration_BoundarySeven_OK(t *testing.T) {
+	ctx := t.Context()
 	// 3 K8s voting + 4 voting external = 7, at boundary, should pass
 	mdb := mongoDBForMigrationTest("my-rs", "my-ns", 3, fourExternalMembers())
 	conn := newMigrationACConn(t, mdb, fourVotingExternals(), 3)
 
-	st := validateACForMigration(conn, mdb)
+	st := validateACForMigration(ctx, conn, mdb)
 	assert.True(t, st.IsOK(), "expected OK, got: %+v", st)
 }
 
 func TestValidateACForMigration_ScaleUpExceedsLimit(t *testing.T) {
+	ctx := t.Context()
 	// AC has 3 K8s voting + 4 voting external = 7 (at the limit). User scales spec.Members
 	// from 3 to 4 → position 3 defaults to votes=1, pushing the total to 8. Newly voting = [3].
 	mdb := mongoDBForMigrationTest("my-rs", "my-ns", 4, fourExternalMembers())
 	conn := newMigrationACConn(t, mdb, fourVotingExternals(), 3)
 
-	st := validateACForMigration(conn, mdb)
+	st := validateACForMigration(ctx, conn, mdb)
 	require.False(t, st.IsOK())
 
 	// Lock the whole error message: format, ordering, leading whitespace, all of it.
@@ -1294,12 +1451,13 @@ If you wish to make more of the kubernetes members voting, make sure to remove o
 }
 
 func TestValidateACForMigration_TwoNewVotingPositionsExceedLimit(t *testing.T) {
+	ctx := t.Context()
 	// AC has 3 K8s voting + 4 voting external = 7. User scales to 5 K8s → newly voting [3, 4].
 	// Post-reconcile = 9, excess = 2.
 	mdb := mongoDBForMigrationTest("my-rs", "my-ns", 5, fourExternalMembers())
 	conn := newMigrationACConn(t, mdb, fourVotingExternals(), 3)
 
-	st := validateACForMigration(conn, mdb)
+	st := validateACForMigration(ctx, conn, mdb)
 	require.False(t, st.IsOK())
 
 	expectedMsg := `"my-rs": this reconcile would result in 9 voting members (max: 7).
@@ -1320,6 +1478,7 @@ If you wish to make more of the kubernetes members voting, make sure to remove o
 }
 
 func TestValidateACForMigration_MemberConfigFlipExceedsLimit(t *testing.T) {
+	ctx := t.Context()
 	// AC has 5 K8s voting (positions 0..4) + 2 voting external = 7. AC also has K8s position 5
 	// existing but non-voting. User sets spec.MemberConfig[5].votes=1. Post-reconcile = 6 K8s +
 	// 2 ext = 8. Newly voting = [5]; excess = 1.
@@ -1342,7 +1501,7 @@ func TestValidateACForMigration_MemberConfigFlipExceedsLimit(t *testing.T) {
 	}
 	conn := newMigrationACConnWithK8sVotes(t, mdb, externals, 6, []int{1, 1, 1, 1, 1, 0})
 
-	st := validateACForMigration(conn, mdb)
+	st := validateACForMigration(ctx, conn, mdb)
 	require.False(t, st.IsOK())
 
 	// Non-voting externals (ext-2, ext-3) and non-voting K8s (position 5) are absent from the
@@ -1364,6 +1523,7 @@ If you wish to make more of the kubernetes members voting, make sure to remove o
 }
 
 func TestValidateACForMigration_NonVotingExternals_DoNotCount(t *testing.T) {
+	ctx := t.Context()
 	// 5 K8s voting + 3 non-voting externals = 5 voting → OK
 	mdb := mongoDBForMigrationTest("my-rs", "my-ns", 5, []mdbv1.ExternalMember{
 		{ProcessName: "ext-0", Hostname: "ext-0:27017", Type: "mongod"},
@@ -1374,11 +1534,12 @@ func TestValidateACForMigration_NonVotingExternals_DoNotCount(t *testing.T) {
 		externalRSMember("ext-0", 0), externalRSMember("ext-1", 0), externalRSMember("ext-2", 0),
 	}, 5)
 
-	st := validateACForMigration(conn, mdb)
+	st := validateACForMigration(ctx, conn, mdb)
 	assert.True(t, st.IsOK(), "expected OK, got: %+v", st)
 }
 
 func TestValidateACForMigration_NonVotingK8sMembersViaConfig_NotCounted(t *testing.T) {
+	ctx := t.Context()
 	// 3 voting K8s (positions 0-2 via MemberConfig) + 2 non-voting K8s (positions 3-4)
 	// + 4 voting external = 7 → OK
 	mdb := mongoDBForMigrationTest("my-rs", "my-ns", 5, fourExternalMembers())
@@ -1395,7 +1556,7 @@ func TestValidateACForMigration_NonVotingK8sMembersViaConfig_NotCounted(t *testi
 	}
 	conn := newMigrationACConn(t, mdb, fourVotingExternals(), 5)
 
-	st := validateACForMigration(conn, mdb)
+	st := validateACForMigration(ctx, conn, mdb)
 	assert.True(t, st.IsOK(), "expected OK, got: %+v", st)
 }
 
@@ -1404,7 +1565,7 @@ func TestValidateACForMigration_NonVotingK8sMembersViaConfig_NotCounted(t *testi
 // ResourceType}, so we leave everything else at zero values.
 func mongoDBForMigrationTest(name, namespace string, members int, externalMembers []mdbv1.ExternalMember) *mdbv1.MongoDB {
 	return &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec:    mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet},
 			Members:         members,
@@ -1438,7 +1599,7 @@ func newMigrationACConnWithK8sVotes(t *testing.T, mdb *mdbv1.MongoDB, externalMe
 	// Build K8s processes with the prefixed names the validator computes.
 	rs := buildRsByProcessesHelper(rsName, createK8sProcessesForMigrationTest(rsName, mdb.Namespace, k8sCount))
 	d.MergeReplicaSet(rs, nil, nil, nil, zap.S())
-	d.GetProcesses()[0].EnsureNetConfig()["tls"] = map[string]interface{}{"mode": "requireTLS"}
+	d.GetProcesses()[0].EnsureNetConfig()["tls"] = map[string]any{"mode": "requireTLS"}
 
 	// Apply per-K8s voting state (default 1; tests may set 0 for non-voting).
 	acRS := d.GetReplicaSetByName(rsName)
@@ -1463,8 +1624,8 @@ func newMigrationACConnWithK8sVotes(t *testing.T, mdb *mdbv1.MongoDB, externalMe
 // the AC.
 func createK8sProcessesForMigrationTest(rsName, namespace string, count int) []om.Process {
 	ps := make([]om.Process, count)
-	for i := 0; i < count; i++ {
-		spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.0"}}
+	for i := range count {
+		spec := &mdbv1.MongoDbSpec{Version: "6.0.0"}
 		processName := process.PodNameToProcessName(dns.GetPodName(rsName, i), namespace)
 		ps[i] = om.NewMongodProcess(
 			processName,
@@ -1523,6 +1684,7 @@ func fourVotingExternals() []om.ReplicaSetMember {
 }
 
 func TestCheckExternalMembersDrift_ShardedMongosProcess(t *testing.T) {
+	ctx := t.Context()
 	d := om.NewDeployment()
 	configRs := om.NewReplicaSetWithProcesses(
 		om.NewReplicaSet("myCluster-config", "6.0.0"),
@@ -1534,7 +1696,7 @@ func TestCheckExternalMembersDrift_ShardedMongosProcess(t *testing.T) {
 		"myCluster-mongos-0", "myCluster-mongos-0.some.host",
 		"fake-image", false,
 		&mdbv1.AdditionalMongodConfig{},
-		&mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.0"}},
+		&mdbv1.MongoDbSpec{Version: "6.0.0"},
 		"", nil, "", architectures.NonStatic,
 	)
 	_, err := d.MergeShardedCluster(om.DeploymentShardedClusterMergeOptions{
@@ -1549,11 +1711,12 @@ func TestCheckExternalMembersDrift_ShardedMongosProcess(t *testing.T) {
 	externalMembers := []mdbv1.ExternalMember{
 		{ProcessName: "myCluster-mongos-0", Hostname: "myCluster-mongos-0.some.host:27017", Type: "mongos"},
 	}
-	status := checkExternalMembersDrift(conn, externalMembers)
+	status := checkExternalMembersDrift(ctx, conn, externalMembers)
 	assert.True(t, status.IsOK())
 }
 
 func TestCheckExternalMembersDrift_ShardedMongodWithReplicaSetName(t *testing.T) {
+	ctx := t.Context()
 	d := om.NewDeployment()
 	configRs := om.NewReplicaSetWithProcesses(
 		om.NewReplicaSet("myCluster-config", "6.0.0"),
@@ -1573,11 +1736,12 @@ func TestCheckExternalMembersDrift_ShardedMongodWithReplicaSetName(t *testing.T)
 	externalMembers := []mdbv1.ExternalMember{
 		{ProcessName: "myCluster-config-0", Hostname: "myCluster-config-0.some.host:27017", Type: "mongod", ReplicaSetName: "myCluster-config"},
 	}
-	status := checkExternalMembersDrift(conn, externalMembers)
+	status := checkExternalMembersDrift(ctx, conn, externalMembers)
 	assert.True(t, status.IsOK())
 }
 
 func TestCheckExternalMembersDrift_ShardedMongodWrongReplicaSetName(t *testing.T) {
+	ctx := t.Context()
 	d := om.NewDeployment()
 	configRs := om.NewReplicaSetWithProcesses(
 		om.NewReplicaSet("myCluster-config", "6.0.0"),
@@ -1597,11 +1761,12 @@ func TestCheckExternalMembersDrift_ShardedMongodWrongReplicaSetName(t *testing.T
 	externalMembers := []mdbv1.ExternalMember{
 		{ProcessName: "myCluster-config-0", Hostname: "myCluster-config-0.some.host:27017", Type: "mongod", ReplicaSetName: "wrong-rs"},
 	}
-	status := checkExternalMembersDrift(conn, externalMembers)
+	status := checkExternalMembersDrift(ctx, conn, externalMembers)
 	assert.False(t, status.IsOK())
 }
 
 func TestValidateACForMigration_ShardedCluster_TLSModeSet(t *testing.T) {
+	ctx := t.Context()
 	d := om.NewDeployment()
 	configRs := om.NewReplicaSetWithProcesses(
 		om.NewReplicaSet("myCluster-config", "6.0.0"),
@@ -1613,7 +1778,7 @@ func TestValidateACForMigration_ShardedCluster_TLSModeSet(t *testing.T) {
 		"myCluster-mongos-0", "myCluster-mongos-0.some.host",
 		"fake-image", false,
 		&mdbv1.AdditionalMongodConfig{},
-		&mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "6.0.0"}},
+		&mdbv1.MongoDbSpec{Version: "6.0.0"},
 		"", nil, "", architectures.NonStatic,
 	)
 	_, err := d.MergeShardedCluster(om.DeploymentShardedClusterMergeOptions{
@@ -1626,12 +1791,12 @@ func TestValidateACForMigration_ShardedCluster_TLSModeSet(t *testing.T) {
 
 	// Both process types have net.tls.mode set.
 	for _, p := range d.GetProcesses() {
-		p.EnsureNetConfig()["tls"] = map[string]interface{}{"mode": "disabled"}
+		p.EnsureNetConfig()["tls"] = map[string]any{"mode": "disabled"}
 	}
 
 	conn := om.NewMockedOmConnection(d)
 	mdb := &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: "myCluster"},
+		Name: "myCluster",
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ShardedCluster},
 			ExternalMembers: []mdbv1.ExternalMember{
@@ -1640,7 +1805,7 @@ func TestValidateACForMigration_ShardedCluster_TLSModeSet(t *testing.T) {
 			},
 		},
 	}
-	status := validateACForMigration(conn, mdb)
+	status := validateACForMigration(ctx, conn, mdb)
 	assert.True(t, status.IsOK())
 }
 
@@ -1712,7 +1877,7 @@ func TestValidateVotingLimitSharded_MongosNotCounted(t *testing.T) {
 // config server mongods.
 func newShardedMDBForVotingTest(name string, configServerCount, mongodsPerShard int) *mdbv1.MongoDB {
 	return &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Name: name,
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{ResourceType: mdbv1.ShardedCluster},
 			MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{
@@ -1767,28 +1932,31 @@ func buildShardedDeploymentForVotingTest(t *testing.T, sc *mdbv1.MongoDB, shardV
 	require.NoError(t, err)
 
 	for _, p := range d.GetProcesses() {
-		p.EnsureNetConfig()["tls"] = map[string]interface{}{"mode": "requireTLS"}
+		p.EnsureNetConfig()["tls"] = map[string]any{"mode": "requireTLS"}
 	}
 	return d
 }
 
 func TestCheckIfHasExcessProcesses_ReadDeploymentError(t *testing.T) {
+	ctx := t.Context()
 	conn := failingOMConn{om.NewMockedOmConnection(om.NewDeployment())}
-	status := checkIfHasExcessProcesses(conn, "my-rs", nil, zap.S())
+	status := checkIfHasExcessProcesses(ctx, conn, "my-rs", nil, zap.S())
 	assert.False(t, status.IsOK())
 }
 
 func TestCheckIfHasExcessProcesses_SingleResource(t *testing.T) {
+	ctx := t.Context()
 	d := om.NewDeployment()
 	rs := buildRsByProcessesHelper("my-rs", createRSProcessesHelper("my-rs", 2))
 	d.MergeReplicaSet(rs, nil, nil, nil, zap.S())
 
 	conn := om.NewMockedOmConnection(d)
-	status := checkIfHasExcessProcesses(conn, "my-rs", nil, zap.S())
+	status := checkIfHasExcessProcesses(ctx, conn, "my-rs", nil, zap.S())
 	assert.True(t, status.IsOK())
 }
 
 func TestCheckIfHasExcessProcesses_MultipleResources(t *testing.T) {
+	ctx := t.Context()
 	d := om.NewDeployment()
 	rs1 := buildRsByProcessesHelper("my-rs", createRSProcessesHelper("my-rs", 1))
 	rs2 := buildRsByProcessesHelper("other-rs", createRSProcessesHelper("other-rs", 1))
@@ -1796,7 +1964,7 @@ func TestCheckIfHasExcessProcesses_MultipleResources(t *testing.T) {
 	d.MergeReplicaSet(rs2, nil, nil, nil, zap.S())
 
 	conn := om.NewMockedOmConnection(d)
-	status := checkIfHasExcessProcesses(conn, "my-rs", nil, zap.S())
+	status := checkIfHasExcessProcesses(ctx, conn, "my-rs", nil, zap.S())
 	assert.False(t, status.IsOK())
 }
 
@@ -1934,7 +2102,7 @@ func TestValidateRSACIdentity(t *testing.T) {
 	d.MergeReplicaSet(rs, nil, nil, nil, zap.S())
 
 	mdb := &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-rs"},
+		Name: "my-rs",
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec:           mdbv1.DbCommonSpec{ResourceType: mdbv1.ReplicaSet},
 			ReplicaSetNameOverride: "vm-rs",
@@ -1954,9 +2122,10 @@ func TestValidateRSACIdentity(t *testing.T) {
 
 // TestValidateVotingLimitRS exercises the voting limit check directly with the looked up replica set.
 func TestValidateVotingLimitRS(t *testing.T) {
+	ctx := t.Context()
 	mdb := mongoDBForMigrationTest("my-rs", "my-ns", 3, fourExternalMembers())
 	conn := newMigrationACConn(t, mdb, fourVotingExternals(), 3)
-	deployment, err := conn.ReadDeployment()
+	deployment, err := conn.ReadDeployment(ctx)
 	require.NoError(t, err)
 	rs := deployment.GetReplicaSetByName(mdb.GetReplicaSetName())
 	require.NotNil(t, rs)
@@ -1969,4 +2138,184 @@ func TestValidateVotingLimitRS(t *testing.T) {
 	st := validateVotingLimitRS(mdb, rs)
 	require.False(t, st.IsOK())
 	assert.Contains(t, statusMsg(st), "8 voting members")
+}
+
+// TestStatusWarningsAreStored covers the plumbing behind the warnings a controller sets on its
+// resource: they land in the status the operator stores, and an update that sets none clears what an
+// earlier one set. The controllers set them once per reconcile, which is what makes a warning
+// disappear when the settings behind it change.
+func TestStatusWarningsAreStored(t *testing.T) {
+	ctx := context.Background()
+	key := types.NamespacedName{Name: "mdb", Namespace: "ns"}
+
+	// operator-managed certificates on, the client block configured, and SCRAM everywhere: the client
+	// settings have no effect, so the operator has something to warn about.
+	rs := mdbv1.NewReplicaSetBuilder().SetName(key.Name).SetNamespace(key.Namespace).Build()
+	rs.Spec.Security.ManagedCertificate = &mdbv1.ManagedCertificate{Client: &mdbv1.CertificateConfig{}}
+	rs.Spec.Security.Authentication = &mdbv1.Authentication{Enabled: true, InternalCluster: util.SCRAM}
+
+	kubeClient, _ := mock.NewDefaultFakeClient(rs)
+	commonController := NewReconcileCommonController(ctx, kubeClient, nil)
+
+	rs.SetWarnings(certs.UnusedClientConfigured(rs))
+	_, err := commonController.updateStatus(ctx, rs, workflow.OK(), zap.S())
+	require.NoError(t, err)
+
+	t.Run("the warning is stored on the resource, not only set in memory", func(t *testing.T) {
+		stored := &mdbv1.MongoDB{}
+		require.NoError(t, kubeClient.Get(ctx, key, stored))
+		require.Len(t, stored.Status.Warnings, 1)
+		assert.Contains(t, string(stored.Status.Warnings[0]), "spec.managedCertificate.client is set even though the deployment doesn't use x509 for internal")
+	})
+
+	t.Run("an update that sets no warnings clears them", func(t *testing.T) {
+		rs.Spec.Security.Authentication = &mdbv1.Authentication{Enabled: true, InternalCluster: util.X509}
+		rs.SetWarnings(certs.UnusedClientConfigured(rs))
+		_, err := commonController.updateStatus(ctx, rs, workflow.OK(), zap.S())
+		require.NoError(t, err)
+
+		stored := &mdbv1.MongoDB{}
+		require.NoError(t, kubeClient.Get(ctx, key, stored))
+		assert.Empty(t, stored.Status.Warnings)
+	})
+}
+
+func TestLogAgentErrors(t *testing.T) {
+	tests := []struct {
+		name                string
+		processes           []om.ProcessStatus
+		readError           error
+		expectedErrors      []map[string]any
+		expectedReadFailure bool
+	}{
+		{
+			name: "error of a prefixed pod of the resource is logged",
+			processes: []om.ProcessStatus{
+				{Name: "k8s/ns/rs-0", LastGoalVersionAchieved: 0, ErrorCode: 106, ErrorString: "could not connect to member"},
+			},
+			expectedErrors: []map[string]any{
+				{"process": "k8s/ns/rs-0", "errorCode": int64(106), "error": "could not connect to member"},
+			},
+		},
+		{
+			name: "error of a legacy pod of the resource is logged",
+			processes: []om.ProcessStatus{
+				{Name: "rs-0", LastGoalVersionAchieved: 0, ErrorCode: 106, ErrorString: "could not connect to member"},
+			},
+			expectedErrors: []map[string]any{
+				{"process": "rs-0", "errorCode": int64(106), "error": "could not connect to member"},
+			},
+		},
+		{
+			name: "error of a process of another resource is ignored",
+			processes: []om.ProcessStatus{
+				{Name: "k8s/ns/other-0", LastGoalVersionAchieved: 0, ErrorCode: 106, ErrorString: "boom"},
+			},
+		},
+		{
+			name: "error of a process at goal is ignored",
+			processes: []om.ProcessStatus{
+				{Name: "k8s/ns/rs-0", LastGoalVersionAchieved: 1, ErrorCode: 106, ErrorString: "boom"},
+			},
+		},
+		{
+			name: "blank error is ignored",
+			processes: []om.ProcessStatus{
+				{Name: "k8s/ns/rs-0", LastGoalVersionAchieved: 0, ErrorCode: 106, ErrorString: " \n\t "},
+			},
+		},
+		{
+			name:      "no processes",
+			processes: nil,
+		},
+		{
+			name:                "read error is logged as a warning",
+			readError:           xerrors.New("boom"),
+			expectedReadFailure: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := om.NewMockedOmConnection(om.NewDeployment())
+			conn.ReadAutomationStatusFunc = func() (*om.AutomationStatus, error) {
+				if tt.readError != nil {
+					return nil, tt.readError
+				}
+				return &om.AutomationStatus{GoalVersion: 1, Processes: tt.processes}, nil
+			}
+			core, logs := observer.New(zap.WarnLevel)
+			controller := &ReconcileCommonController{agentErrorsThrottle: util.NewThrottle(time.Hour)}
+
+			controller.logAgentErrors(context.Background(), &metav1.ObjectMeta{Namespace: "ns", Name: "rs"}, conn, zap.New(core).Sugar())
+
+			errorEntries := logs.FilterMessage("MongoDB agent reported an error").All()
+			require.Len(t, errorEntries, len(tt.expectedErrors))
+			for i, expectedFields := range tt.expectedErrors {
+				assert.Equal(t, zapcore.WarnLevel, errorEntries[i].Level)
+				assert.Equal(t, expectedFields, errorEntries[i].ContextMap())
+			}
+
+			readFailureEntries := logs.FilterMessage("failed to read agent errors: boom").All()
+			if tt.expectedReadFailure {
+				require.Len(t, readFailureEntries, 1)
+				return
+			}
+			require.Empty(t, readFailureEntries)
+		})
+	}
+}
+
+func TestLogAgentErrors_ThrottlesPerResource(t *testing.T) {
+	nsRS := types.NamespacedName{Namespace: "ns", Name: "rs"}
+	nsOther := types.NamespacedName{Namespace: "ns", Name: "other"}
+	otherRS := types.NamespacedName{Namespace: "other", Name: "rs"}
+
+	tests := []struct {
+		name             string
+		calls            []types.NamespacedName
+		expectedReads    int
+		expectedLogCount int
+	}{
+		{
+			name:             "repeated calls for the same resource read the status and log once",
+			calls:            []types.NamespacedName{nsRS, nsRS},
+			expectedReads:    1,
+			expectedLogCount: 1,
+		},
+		{
+			name:             "another resource has its own budget",
+			calls:            []types.NamespacedName{nsRS, nsOther},
+			expectedReads:    2,
+			expectedLogCount: 2,
+		},
+		{
+			name:             "the same name in another namespace is another resource",
+			calls:            []types.NamespacedName{nsRS, otherRS},
+			expectedReads:    2,
+			expectedLogCount: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reads := 0
+			conn := om.NewMockedOmConnection(om.NewDeployment())
+			conn.ReadAutomationStatusFunc = func() (*om.AutomationStatus, error) {
+				reads++
+				return &om.AutomationStatus{GoalVersion: 1, Processes: []om.ProcessStatus{
+					{Name: "k8s/ns/rs-0", ErrorCode: 106, ErrorString: "boom"},
+					{Name: "k8s/ns/other-0", ErrorCode: 106, ErrorString: "boom"},
+					{Name: "k8s/other/rs-0", ErrorCode: 106, ErrorString: "boom"},
+				}}, nil
+			}
+			core, logs := observer.New(zap.WarnLevel)
+			controller := &ReconcileCommonController{agentErrorsThrottle: util.NewThrottle(time.Hour)}
+
+			for _, call := range tt.calls {
+				controller.logAgentErrors(context.Background(), &metav1.ObjectMeta{Namespace: call.Namespace, Name: call.Name}, conn, zap.New(core).Sugar())
+			}
+
+			assert.Equal(t, tt.expectedReads, reads)
+			assert.Len(t, logs.FilterMessage("MongoDB agent reported an error").All(), tt.expectedLogCount)
+		})
+	}
 }

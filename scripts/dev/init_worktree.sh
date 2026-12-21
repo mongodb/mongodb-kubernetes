@@ -43,7 +43,9 @@ maybe_copy() {
 }
 
 maybe_copy "scripts/dev/contexts/private-context" "${main_repo_root}/scripts/dev/contexts/private-context"
-maybe_copy ".generated"                            "${main_repo_root}/.generated"
+# Only the name of the context comes from the source: `make switch` below writes the env files for this worktree. The rest
+# of .generated (kubeconfigs, registry credentials, host and prefix files, cache, locks) belongs to the checkout it is in.
+maybe_copy ".generated/.current_context"           "${main_repo_root}/.generated/.current_context"
 maybe_copy "bin"                                   "${main_repo_root}/bin"
 
 current_context_file="${worktree_root}/.generated/.current_context"

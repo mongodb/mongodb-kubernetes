@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from typing import Dict, List, Optional, Tuple
 
 from tests import test_logger
@@ -16,6 +17,28 @@ logger = test_logger.get_test_logger(__name__)
 
 # LOCAL_CRDS_DIR is the dir where local helm chart's CRDs are copied in tests image
 LOCAL_CRDS_DIR = "helm_chart/crds"
+HELM_REPO_ADD_MAX_ATTEMPTS = 2
+HELM_REPO_ADD_RETRY_DELAY_SECONDS = 5
+TRANSIENT_HELM_REPO_ERRORS = (
+    "context deadline exceeded",
+    "client.timeout exceeded",
+    "tls handshake timeout",
+    "i/o timeout",
+    "connection reset by peer",
+    "unexpected eof",
+)
+
+HELM_INSTALL_ATTEMPTS = 3
+HELM_INSTALL_RETRY_DELAY_SECONDS = 10
+# Network errors seen when fetching a chart from a public repo, worth retrying
+TRANSIENT_HELM_ERRORS = (
+    "context deadline exceeded",
+    "Client.Timeout",
+    "i/o timeout",
+    "connection reset",
+    "unexpected EOF",
+    "failed to fetch",
+)
 
 
 def helm_template(
@@ -23,6 +46,7 @@ def helm_template(
     helm_chart_path: Optional[str] = "helm_chart",
     templates: Optional[str] = None,
     helm_options: Optional[List[str]] = None,
+    version: Optional[str] = None,
 ) -> str:
     """generates yaml file using Helm and returns its name. Provide 'templates' if you need to run
     a specific template from the helm chart"""
@@ -32,15 +56,33 @@ def helm_template(
         command_args.append("--show-only")
         command_args.append(templates)
 
+    # Without --version, helm resolves repo/OCI charts to the latest released version, not the one under test
+    if version:
+        command_args.append(f"--version={version}")
+
     helm_chart_path = helm_chart_path or "helm_chart"
     args = ("helm", "template", *command_args, helm_chart_path)
     logger.info(" ".join(args))
 
     _, yaml_file_name = tempfile.mkstemp(suffix=".yaml")
-    with open(yaml_file_name, "w") as output:
-        process_run_and_check(" ".join(args), stdout=output, check=True, shell=True)
-
-    return yaml_file_name
+    attempt = 1
+    while True:
+        try:
+            with open(yaml_file_name, "w") as output:
+                process_run_and_check(" ".join(args), stdout=output, stderr=subprocess.PIPE, check=True, shell=True)
+            return yaml_file_name
+        except subprocess.CalledProcessError as exc:
+            stderr = (exc.stderr or b"").decode("utf-8")
+            # A chart served from a remote repo is downloaded during rendering, so
+            # the same transient network errors helm install retries apply here.
+            if attempt >= HELM_INSTALL_ATTEMPTS or not any(e in stderr for e in TRANSIENT_HELM_ERRORS):
+                raise
+            logger.warning(
+                f"Helm template of '{helm_chart_path}' hit a transient error, retrying "
+                f"({attempt}/{HELM_INSTALL_ATTEMPTS})"
+            )
+            time.sleep(HELM_INSTALL_RETRY_DELAY_SECONDS * attempt)
+            attempt += 1
 
 
 def helm_install(
@@ -107,16 +149,23 @@ def helm_install_from_chart(
 
     helm_repo_add(custom_repo[0], custom_repo[1])
 
-    try:
-        # In shared clusters (Kops: e2e) multiple simultaneous cert-manager
-        # installations will fail. We tolerate errors in those cases.
-        process_run_and_check(args, capture_output=True)
-    except subprocess.CalledProcessError as exc:
-        stderr = exc.stderr.decode("utf-8")
-        if "release: already exists" in stderr or "Error: UPGRADE FAILED: another operation" in stderr:
-            logger.info(f"Helm chart '{chart}' already installed in cluster.")
-        else:
-            raise
+    for attempt in range(1, HELM_INSTALL_ATTEMPTS + 1):
+        try:
+            # In shared clusters (Kops: e2e) multiple simultaneous cert-manager
+            # installations will fail. We tolerate errors in those cases.
+            process_run_and_check(args, capture_output=True)
+            return
+        except subprocess.CalledProcessError as exc:
+            stderr = exc.stderr.decode("utf-8")
+            if "release: already exists" in stderr or "Error: UPGRADE FAILED: another operation" in stderr:
+                logger.info(f"Helm chart '{chart}' already installed in cluster.")
+                return
+            if attempt == HELM_INSTALL_ATTEMPTS or not any(e in stderr for e in TRANSIENT_HELM_ERRORS):
+                raise
+            logger.warning(
+                f"Helm install of '{chart}' hit a transient error, retrying ({attempt}/{HELM_INSTALL_ATTEMPTS})"
+            )
+            time.sleep(HELM_INSTALL_RETRY_DELAY_SECONDS * attempt)
 
 
 def helm_repo_add(repo_name: str, url: str):
@@ -125,7 +174,29 @@ def helm_repo_add(repo_name: str, url: str):
     """
     helm_repo = f"helm repo add {repo_name} {url}".split()
     logger.info(helm_repo)
-    process_run_and_check(helm_repo, capture_output=True)
+    for attempt in range(1, HELM_REPO_ADD_MAX_ATTEMPTS + 1):
+        try:
+            process_run_and_check(helm_repo, capture_output=True)
+            if attempt > 1:
+                logger.info(f"Helm repository {repo_name} added on retry {attempt}/{HELM_REPO_ADD_MAX_ATTEMPTS}.")
+            return
+        except subprocess.CalledProcessError as exc:
+            error_output = "\n".join(
+                output.decode("utf-8", errors="replace") if isinstance(output, bytes) else output
+                for output in (exc.stdout, exc.stderr)
+                if output
+            )
+            lowered_output = error_output.lower()
+            is_transient = any(error in lowered_output for error in TRANSIENT_HELM_REPO_ERRORS)
+            if not is_transient or attempt == HELM_REPO_ADD_MAX_ATTEMPTS:
+                raise
+
+            logger.warning(
+                f"Transient failure adding Helm repository {repo_name} "
+                f"(attempt {attempt}/{HELM_REPO_ADD_MAX_ATTEMPTS}); "
+                f"retrying in {HELM_REPO_ADD_RETRY_DELAY_SECONDS}s: {error_output.strip()}"
+            )
+            time.sleep(HELM_REPO_ADD_RETRY_DELAY_SECONDS)
 
 
 def process_run_and_check(args, **kwargs):

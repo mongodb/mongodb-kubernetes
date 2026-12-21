@@ -5,7 +5,8 @@ set -eux
 export CTX_CLUSTER1=${CTX_CLUSTER1:-e2e.cluster1.mongokubernetes.com}
 export CTX_CLUSTER2=${CTX_CLUSTER2:-e2e.cluster2.mongokubernetes.com}
 export CTX_CLUSTER3=${CTX_CLUSTER3:-e2e.cluster3.mongokubernetes.com}
-export VERSION=${VERSION:-1.12.8}
+export VERSION=${VERSION:-1.30.8}
+export ISTIO_HUB=${ISTIO_HUB:-docker.io/istio}
 
 IS_KIND="false"
 if [[ ${CTX_CLUSTER1} = kind* ]]; then
@@ -17,9 +18,9 @@ source multi_cluster/tools/download_istio.sh
 #
 cd "istio-${VERSION}"
 ## perform cleanup prior to install
-bin/istioctl x uninstall --context="${CTX_CLUSTER1}" --purge --skip-confirmation &
-bin/istioctl x uninstall --context="${CTX_CLUSTER2}" --purge --skip-confirmation &
-bin/istioctl x uninstall --context="${CTX_CLUSTER3}" --purge --skip-confirmation &
+bin/istioctl uninstall --context="${CTX_CLUSTER1}" --purge --skip-confirmation &
+bin/istioctl uninstall --context="${CTX_CLUSTER2}" --purge --skip-confirmation &
+bin/istioctl uninstall --context="${CTX_CLUSTER3}" --purge --skip-confirmation &
 wait
 
 rm -rf certs
@@ -69,6 +70,7 @@ cat <<EOF >cluster1.yaml
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
+  hub: ${ISTIO_HUB}
   tag: ${VERSION}
   components:
     cni:
@@ -81,6 +83,9 @@ spec:
         ISTIO_META_DNS_AUTO_ALLOCATE: "true"
         ISTIO_META_DNS_CAPTURE: "true"
   values:
+    pilot:
+      env:
+        ENABLE_NATIVE_SIDECARS: "false"
     global:
       meshID: mesh1
       multiCluster:
@@ -94,6 +99,7 @@ cat <<EOF >cluster2.yaml
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
+  hub: ${ISTIO_HUB}
   tag: ${VERSION}
   components:
     cni:
@@ -106,6 +112,9 @@ spec:
         ISTIO_META_DNS_AUTO_ALLOCATE: "true"
         ISTIO_META_DNS_CAPTURE: "true"
   values:
+    pilot:
+      env:
+        ENABLE_NATIVE_SIDECARS: "false"
     global:
       meshID: mesh1
       multiCluster:
@@ -119,6 +128,7 @@ cat <<EOF >cluster3.yaml
 apiVersion: install.istio.io/v1alpha1
 kind: IstioOperator
 spec:
+  hub: ${ISTIO_HUB}
   tag: ${VERSION}
   components:
     cni:
@@ -131,6 +141,9 @@ spec:
         ISTIO_META_DNS_AUTO_ALLOCATE: "true"
         ISTIO_META_DNS_CAPTURE: "true"
   values:
+    pilot:
+      env:
+        ENABLE_NATIVE_SIDECARS: "false"
     global:
       meshID: mesh1
       multiCluster:
@@ -146,49 +159,49 @@ CLUSTER_1_ADDITIONAL_OPTS=""
 CLUSTER_2_ADDITIONAL_OPTS=""
 CLUSTER_3_ADDITIONAL_OPTS=""
 if [[ ${IS_KIND} == "true" ]]; then
-  CLUSTER_1_ADDITIONAL_OPTS="--server https://$(kubectl --context="${CTX_CLUSTER1}" get node e2e-cluster-1-control-plane -o=jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}'):6443"
-  CLUSTER_2_ADDITIONAL_OPTS="--server https://$(kubectl --context="${CTX_CLUSTER2}" get node e2e-cluster-2-control-plane -o=jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}'):6443"
-  CLUSTER_3_ADDITIONAL_OPTS="--server https://$(kubectl --context="${CTX_CLUSTER3}" get node e2e-cluster-3-control-plane -o=jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}'):6443"
+  CLUSTER_1_ADDITIONAL_OPTS="--server https://$(kubectl --context="${CTX_CLUSTER1}" get node "${WORKTREE_PREFIX:-}e2e-cluster-1-control-plane" -o=jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}'):6443"
+  CLUSTER_2_ADDITIONAL_OPTS="--server https://$(kubectl --context="${CTX_CLUSTER2}" get node "${WORKTREE_PREFIX:-}e2e-cluster-2-control-plane" -o=jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}'):6443"
+  CLUSTER_3_ADDITIONAL_OPTS="--server https://$(kubectl --context="${CTX_CLUSTER3}" get node "${WORKTREE_PREFIX:-}e2e-cluster-3-control-plane" -o=jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}'):6443"
 fi
 
 # enable endpoint discovery
 # shellcheck disable=SC2086 # CLUSTER_X_ADDITIONAL_OPTS must not be quoted - empty string breaks istioctl
-bin/istioctl x create-remote-secret \
+bin/istioctl create-remote-secret \
   --context="${CTX_CLUSTER1}" \
   -n istio-system \
   --name=cluster1 ${CLUSTER_1_ADDITIONAL_OPTS} |
   kubectl apply -f - --context="${CTX_CLUSTER2}"
 
 # shellcheck disable=SC2086
-bin/istioctl x create-remote-secret \
+bin/istioctl create-remote-secret \
   --context="${CTX_CLUSTER1}" \
   -n istio-system \
   --name=cluster1 ${CLUSTER_1_ADDITIONAL_OPTS} |
   kubectl apply -f - --context="${CTX_CLUSTER3}"
 
 # shellcheck disable=SC2086
-bin/istioctl x create-remote-secret \
+bin/istioctl create-remote-secret \
   --context="${CTX_CLUSTER2}" \
   -n istio-system \
   --name=cluster2 ${CLUSTER_2_ADDITIONAL_OPTS} |
   kubectl apply -f - --context="${CTX_CLUSTER1}"
 
 # shellcheck disable=SC2086
-bin/istioctl x create-remote-secret \
+bin/istioctl create-remote-secret \
   --context="${CTX_CLUSTER2}" \
   -n istio-system \
   --name=cluster2 ${CLUSTER_2_ADDITIONAL_OPTS} |
   kubectl apply -f - --context="${CTX_CLUSTER3}"
 
 # shellcheck disable=SC2086
-bin/istioctl x create-remote-secret \
+bin/istioctl create-remote-secret \
   --context="${CTX_CLUSTER3}" \
   -n istio-system \
   --name=cluster3 ${CLUSTER_3_ADDITIONAL_OPTS} |
   kubectl apply -f - --context="${CTX_CLUSTER1}"
 
 # shellcheck disable=SC2086
-bin/istioctl x create-remote-secret \
+bin/istioctl create-remote-secret \
   --context="${CTX_CLUSTER3}" \
   -n istio-system \
   --name=cluster3 ${CLUSTER_3_ADDITIONAL_OPTS} |

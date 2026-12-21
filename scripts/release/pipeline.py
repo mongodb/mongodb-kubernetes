@@ -1,7 +1,8 @@
 import argparse
 import os
+import re
 from functools import partial
-from typing import Callable, Dict
+from typing import Callable, Dict, Optional
 
 from opentelemetry import context, trace
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
@@ -10,6 +11,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
 from lib.base_logger import logger
+from scripts.release import atomic_pipeline
 from scripts.release.argparse_utils import (
     get_image_builder_from_arg,
     get_platforms_from_arg,
@@ -38,6 +40,7 @@ from scripts.release.build.build_info import (
     MEKO_TESTS_IBM_POWER_IMAGE,
     MEKO_TESTS_IBM_Z_IMAGE,
     MEKO_TESTS_IMAGE,
+    MONGODB_PROXY_IMAGE,
     OPERATOR_IMAGE,
     OPERATOR_RACE_IMAGE,
     OPS_MANAGER_IMAGE,
@@ -79,6 +82,8 @@ def get_builder_function_for_image_name() -> Dict[str, Callable]:
         INIT_OPS_MANAGER_IMAGE: build_init_om_image,
         # Ops Manager image
         OPS_MANAGER_IMAGE: build_om_image,
+        # mongodb-proxy, mounted into the database container as an OCI image volume
+        MONGODB_PROXY_IMAGE: atomic_pipeline.build_image,
     }
 
     return image_builders
@@ -91,6 +96,20 @@ def build_image(image_name: str, build_configuration: ImageBuildConfiguration):
             f"Image '{image_name}' is not supported. Supported images: {', '.join(get_builder_function_for_image_name().keys())}"
         )
     get_builder_function_for_image_name()[image_name](build_configuration)
+
+
+_BACKPORT_BRANCH_RE = re.compile(r"^release-v(\d+)(-test)?$")
+
+
+def branch_latest_tag_for(branch_name: str) -> Optional[str]:
+    """
+    The "latest" tag equivalent for a backport branch, e.g. "release-v1" -> "latest-release-v1", "release-v1-test" -> "latest-release-v1-test".
+    Master has no branch_latest_tag: it uses the plain "latest" tag instead.
+    Returns None for master and any untracked/non-backport branch.
+    """
+    if _BACKPORT_BRANCH_RE.match(branch_name or ""):
+        return f"latest-{branch_name}"
+    return None
 
 
 def image_build_config_from_args(args) -> ImageBuildConfiguration:
@@ -109,11 +128,10 @@ def image_build_config_from_args(args) -> ImageBuildConfiguration:
     version = args.version
     dockerfile_path = image_build_info.dockerfile_path
     builder = get_image_builder_from_arg(image_build_info.builder)
-    latest_tag = (
-        image_build_info.latest_tag
-        and os.environ.get("requester", "") == "commit"
-        and os.environ.get("branch_name") == "master"
-    )
+    branch_name = os.environ.get("branch_name")
+    is_mainline_commit = image_build_info.latest_tag and os.environ.get("requester", "") == "commit"
+    latest_tag = is_mainline_commit and branch_name == "master"
+    branch_latest_tag = branch_latest_tag_for(branch_name) if is_mainline_commit else None
     olm_tag = image_build_info.olm_tag
     if args.registry:
         registries = [args.registry]
@@ -160,6 +178,7 @@ def image_build_config_from_args(args) -> ImageBuildConfiguration:
         scenario=build_scenario,
         version=version,
         latest_tag=latest_tag,
+        branch_latest_tag=branch_latest_tag,
         olm_tag=olm_tag,
         registries=registries,
         dockerfile_path=dockerfile_path,
@@ -172,6 +191,7 @@ def image_build_config_from_args(args) -> ImageBuildConfiguration:
         architecture_suffix=architecture_suffix,
         agent_tools_version=agent_tools_version,
         custom_agent_url=args.custom_agent_url,
+        om_download_url=args.om_download_url,
     )
 
 
@@ -189,9 +209,7 @@ def _setup_tracing():
 
     # Import lazily to avoid loading grpcio C extension when tracing is not used.
     # grpcio registers at exit handlers that segfault on s390x + Python 3.13.
-    from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (  # noqa: PLC0415
-        OTLPSpanExporter as OTLPSpanGrpcExporter,
-    )
+    from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter  # noqa: PLC0415
 
     logger.info(f"parent_id is {parent_id}")
     logger.info(f"trace_id is {trace_id}")
@@ -207,7 +225,7 @@ def _setup_tracing():
     context.attach(ctx)
     sp = SynchronousMultiSpanProcessor()
     span_processor = BatchSpanProcessor(
-        OTLPSpanGrpcExporter(
+        OTLPSpanExporter(
             endpoint=endpoint,
         )
     )
@@ -315,6 +333,14 @@ Options: {", ".join(SUPPORTED_SCENARIOS)}. For '{BuildScenario.DEVELOPMENT}' the
         type=str,
         default="",
         help="Custom agent URL for testing. Overrides the prod agent download URL.",
+    )
+    parser.add_argument(
+        "--om-download-url",
+        metavar="",
+        action="store",
+        type=str,
+        default="",
+        help="Custom Ops Manager tarball URL for testing. Overrides the prod OM download URL.",
     )
 
     args = parser.parse_args()

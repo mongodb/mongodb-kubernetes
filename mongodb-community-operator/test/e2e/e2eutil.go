@@ -11,7 +11,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sClient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
@@ -52,11 +51,9 @@ func NewTestMongoDB(ctx *TestContext, name string, namespace string) (mdbv1.Mong
 		mongodbNamespace = OperatorNamespace
 	}
 	mdb := mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: mongodbNamespace,
-			Labels:    TestLabels(),
-		},
+		Name:      name,
+		Namespace: mongodbNamespace,
+		Labels:    TestLabels(),
 		Spec: mdbv1.MongoDBCommunitySpec{
 			Members:  3,
 			Type:     "ReplicaSet",
@@ -204,9 +201,7 @@ func ensureObject(ctx *TestContext, obj k8sClient.Object) error {
 // EnsureNamespace checks that the given namespace exists and creates it if not.
 func EnsureNamespace(ctx *TestContext, namespace string) error {
 	return ensureObject(ctx, &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   namespace,
-			Labels: TestLabels(),
-		},
+		Name:   namespace,
+		Labels: TestLabels(),
 	})
 }

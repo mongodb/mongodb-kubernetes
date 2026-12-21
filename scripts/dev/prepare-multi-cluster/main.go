@@ -83,13 +83,14 @@ func main() {
 	}
 
 	// Phase 2: Ensure namespaces + label istio-injection (parallel per member cluster)
+	// Label in every mode, matching prepare_namespace; no-mesh tests override it to "disabled".
 	fmt.Println("Phase 2: Ensuring namespaces")
 	ensureNamespace(ctx, clients[cfg.centralCluster], cfg.centralCluster, cfg.namespace, cfg.taskID, collectErrorFor(cfg.centralCluster))
 	runParallel(cfg.memberClusters, func(cluster string) {
 		collectError := collectErrorFor(cluster)
 		ensureNamespace(ctx, clients[cluster], cluster, cfg.namespace, cfg.taskID, collectError)
+		labelNamespaceIstio(ctx, clients[cluster], cluster, cfg.namespace, collectError)
 		if cfg.applyMTLS {
-			labelNamespaceIstio(ctx, clients[cluster], cluster, cfg.namespace, collectError)
 			applyPeerAuthentication(ctx, dynamicClients[cluster], cluster, cfg.namespace, collectError)
 		}
 	})
@@ -112,29 +113,23 @@ func main() {
 	}
 
 	// Kubeconfig secret in test-pod cluster
-	phase3wg.Add(1)
-	go func() {
-		defer phase3wg.Done()
+	phase3wg.Go(func() {
 		kubeconfigPath := cfg.kubeconfigPath
 		if cfg.clusterType == clusterTypeKind && kindKubeconfig != "" {
 			kubeconfigPath = kindKubeconfig
 		}
 		createKubeconfigSecret(ctx, clients[cfg.testPodCluster], cfg.testPodCluster, cfg.namespace, kubeconfigPath, collectErrorFor(cfg.testPodCluster))
-	}()
+	})
 
 	// Project ConfigMap in central cluster
-	phase3wg.Add(1)
-	go func() {
-		defer phase3wg.Done()
+	phase3wg.Go(func() {
 		createProjectConfigMap(ctx, clients[cfg.centralCluster], cfg.centralCluster, cfg.namespace, cfg, collectErrorFor(cfg.centralCluster))
-	}()
+	})
 
 	// Credentials Secret in central cluster
-	phase3wg.Add(1)
-	go func() {
-		defer phase3wg.Done()
+	phase3wg.Go(func() {
 		createCredentialsSecret(ctx, clients[cfg.centralCluster], cfg.centralCluster, cfg.namespace, cfg, collectErrorFor(cfg.centralCluster))
-	}()
+	})
 
 	phase3wg.Wait()
 
@@ -384,14 +379,12 @@ func ensureNamespace(ctx context.Context, client *kubernetes.Clientset, cluster,
 	evgTaskURL := "https://evergreen.mongodb.com/task/" + taskID
 
 	ns := &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: namespace,
-			Labels: map[string]string{
-				"evg": "task",
-			},
-			Annotations: map[string]string{
-				"evg/task": evgTaskURL,
-			},
+		Name: namespace,
+		Labels: map[string]string{
+			"evg": "task",
+		},
+		Annotations: map[string]string{
+			"evg/task": evgTaskURL,
 		},
 	}
 
@@ -458,15 +451,15 @@ func applyPeerAuthentication(ctx context.Context, dynClient dynamic.Interface, c
 	}
 
 	desired := &unstructured.Unstructured{
-		Object: map[string]interface{}{
+		Object: map[string]any{
 			"apiVersion": "security.istio.io/v1beta1",
 			"kind":       "PeerAuthentication",
-			"metadata": map[string]interface{}{
+			"metadata": map[string]any{
 				"name":      "default",
 				"namespace": namespace,
 			},
-			"spec": map[string]interface{}{
-				"mtls": map[string]interface{}{
+			"spec": map[string]any{
+				"mtls": map[string]any{
 					"mode": "STRICT",
 				},
 			},
@@ -495,10 +488,8 @@ func applyPeerAuthentication(ctx context.Context, dynClient dynamic.Interface, c
 // Phase 3: Create ServiceAccount
 func ensureServiceAccount(ctx context.Context, client *kubernetes.Clientset, cluster, namespace string, collectError func(error, string)) {
 	sa := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      serviceAccountName,
-			Namespace: namespace,
-		},
+		Name:      serviceAccountName,
+		Namespace: namespace,
 		ImagePullSecrets: []corev1.LocalObjectReference{
 			{Name: imageRegistriesSecret},
 		},
@@ -528,9 +519,7 @@ func ensureClusterRoleBinding(ctx context.Context, client *kubernetes.Clientset,
 	crbName := fmt.Sprintf("operator-multi-cluster-tests-role-binding-%s", namespace)
 
 	crb := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: crbName,
-		},
+		Name: crbName,
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: "rbac.authorization.k8s.io",
 			Kind:     "ClusterRole",
@@ -578,11 +567,9 @@ func createKubeconfigSecret(ctx context.Context, client *kubernetes.Clientset, c
 	}
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: namespace,
-		},
-		Type: corev1.SecretTypeOpaque,
+		Name:      secretName,
+		Namespace: namespace,
+		Type:      corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
 			"kubeconfig": kubeconfigData,
 		},
@@ -597,10 +584,8 @@ func createKubeconfigSecret(ctx context.Context, client *kubernetes.Clientset, c
 // Phase 3: Create project ConfigMap
 func createProjectConfigMap(ctx context.Context, client *kubernetes.Clientset, cluster, namespace string, cfg config, collectError func(error, string)) {
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      projectConfigMapName,
-			Namespace: namespace,
-		},
+		Name:      projectConfigMapName,
+		Namespace: namespace,
 		Data: map[string]string{
 			"projectName": namespace,
 			"baseUrl":     cfg.omBaseURL,
@@ -629,11 +614,9 @@ func createProjectConfigMap(ctx context.Context, client *kubernetes.Clientset, c
 // Phase 3: Create credentials Secret
 func createCredentialsSecret(ctx context.Context, client *kubernetes.Clientset, cluster, namespace string, cfg config, collectError func(error, string)) {
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      credentialsSecretName,
-			Namespace: namespace,
-		},
-		Type: corev1.SecretTypeOpaque,
+		Name:      credentialsSecretName,
+		Namespace: namespace,
+		Type:      corev1.SecretTypeOpaque,
 		StringData: map[string]string{
 			"user":         cfg.omUser,
 			"publicApiKey": cfg.omAPIKey,
@@ -670,12 +653,10 @@ func getOrCreateTokenSecret(ctx context.Context, client *kubernetes.Clientset, c
 		// Create a token secret
 		secretName = serviceAccountName + tokenSecretSuffix
 		tokenSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      secretName,
-				Namespace: namespace,
-				Annotations: map[string]string{
-					"kubernetes.io/service-account.name": serviceAccountName,
-				},
+			Name:      secretName,
+			Namespace: namespace,
+			Annotations: map[string]string{
+				"kubernetes.io/service-account.name": serviceAccountName,
 			},
 			Type: corev1.SecretTypeServiceAccountToken,
 		}
@@ -751,12 +732,10 @@ func createMultiClusterConfigSecret(ctx context.Context, client *kubernetes.Clie
 	}
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: cfg.namespace,
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: data,
+		Name:      secretName,
+		Namespace: cfg.namespace,
+		Type:      corev1.SecretTypeOpaque,
+		Data:      data,
 	}
 
 	_, err := client.CoreV1().Secrets(cfg.namespace).Create(ctx, secret, metav1.CreateOptions{})

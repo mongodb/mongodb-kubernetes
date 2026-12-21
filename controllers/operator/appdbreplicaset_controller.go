@@ -2,19 +2,19 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/hashicorp/go-multierror"
 	"github.com/stretchr/objx"
 	"go.uber.org/zap"
 	"golang.org/x/xerrors"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -25,6 +25,7 @@ import (
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
+	mdbmultiv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
 	omv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/om"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
@@ -104,7 +105,7 @@ type AppDBDeploymentState struct {
 
 func NewAppDBDeploymentState() *AppDBDeploymentState {
 	return &AppDBDeploymentState{
-		CommonDeploymentState: CommonDeploymentState{ClusterMapping: map[string]int{}},
+		ClusterMapping:        map[string]int{},
 		LastAppliedMemberSpec: map[string]int{},
 	}
 }
@@ -119,9 +120,12 @@ type ReconcileAppDbReplicaSet struct {
 	initDatabaseVersion string
 
 	defaultArchitecture architectures.DefaultArchitecture
+	defaultImageType    architectures.ImageType
+	mongodbProxyImage   string
+	imagePullPolicy     corev1.PullPolicy
 }
 
-func NewAppDBReplicaSetReconciler(ctx context.Context, imageUrls images.ImageUrls, initDatabaseVersion string, opsManager *omv1.MongoDBOpsManager, commonController *ReconcileCommonController, omConnectionFactory om.ConnectionFactory, globalMemberClustersMap map[string]client.Client, defaultArchitecture architectures.DefaultArchitecture, log *zap.SugaredLogger) (*ReconcileAppDbReplicaSet, error) {
+func NewAppDBReplicaSetReconciler(ctx context.Context, imageUrls images.ImageUrls, initDatabaseVersion string, opsManager *omv1.MongoDBOpsManager, commonController *ReconcileCommonController, omConnectionFactory om.ConnectionFactory, globalMemberClustersMap map[string]client.Client, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, mongodbProxyImage string, imagePullPolicy corev1.PullPolicy, log *zap.SugaredLogger) (*ReconcileAppDbReplicaSet, error) {
 	helper, err := NewAppDBReconcilerHelper(ctx, opsManager, commonController, globalMemberClustersMap, log)
 	if err != nil {
 		return nil, err
@@ -134,6 +138,9 @@ func NewAppDBReplicaSetReconciler(ctx context.Context, imageUrls images.ImageUrl
 		imageUrls:                 imageUrls,
 		initDatabaseVersion:       initDatabaseVersion,
 		defaultArchitecture:       defaultArchitecture,
+		defaultImageType:          defaultImageType,
+		mongodbProxyImage:         mongodbProxyImage,
+		imagePullPolicy:           imagePullPolicy,
 	}, nil
 }
 
@@ -622,53 +629,144 @@ func (r *ReconcileAppDbReplicaSet) shouldReconcileAppDB(ctx context.Context, ops
 	return true, nil
 }
 
-// ensureAppDBStatefulSetOwnership arbitrates ownership of the AppDB StatefulSet at the start of reconcile:
-//   - absent: nothing to own - the reconcile continues and creates AppDB Statefulset from scratch
-//   - owned by this OM: proceed
-//   - foreign-owned (a MongoDB CR): request reverse migration via util.AppDBReverseMigrationReadyAnnotation and wait
-//   - ownerless: reclaim - set this OM's OwnerReference, clear both migration annotations and reclaim AppDB secrets
-func (r *ReconcileAppDbReplicaSet) ensureAppDBStatefulSetOwnership(ctx context.Context, opsManager *omv1.MongoDBOpsManager) workflow.Status {
-	stsKey := kube.ObjectKey(opsManager.Namespace, opsManager.Spec.AppDB.Name())
-	sts := appsv1.StatefulSet{}
-	if err := r.client.Get(ctx, stsKey, &sts); err != nil {
-		// If appDB statefulset does not exist proceed with reconciliation
-		if apiErrors.IsNotFound(err) {
-			return workflow.OK()
-		}
-
-		return workflow.Failed(xerrors.Errorf("failed to fetch StatefulSet during ownership check: %w", err))
-	}
-
-	// If appDB statefulset is owned by this OM proceed with reconciliation
-	for _, ref := range sts.OwnerReferences {
-		if ref.UID == opsManager.UID {
-			return workflow.OK()
-		}
-	}
-
-	// If appDB statefulset is owned by another resource (external MongoDB CR),
-	// request reverse migration and block until the other controller releases it.
-	if len(sts.OwnerReferences) > 0 {
-		if err := r.requestAppDBReverseMigration(ctx, sts); err != nil {
-			return workflow.Failed(err)
-		}
-
-		return workflow.Pending("waiting for MongoDB controller to release AppDB StatefulSet %s", sts.GetName())
-	}
-
-	if err := r.reclaimAppDBStatefulset(ctx, opsManager, sts); err != nil {
+// ensureAppDBStatefulSetOwnership arbitrates ownership of every member-cluster AppDB StatefulSet at the start of reconcile:
+//   - absent: nothing to arbitrate in that cluster
+//   - this OM's owner label: proceed
+//   - a MongoDB/MongoDBMultiCluster owner label: if the owning CR still exists, request reverse migration via
+//     util.AppDBReverseMigrationReadyAnnotation and wait for the release; if it is gone, the StatefulSet is
+//     orphaned and reclaimed immediately
+//   - a foreign Ops Manager owner label: impossible by name derivation (the StatefulSet name embeds this
+//     Ops Manager's name), so it is stale metadata overwritten at reclaim
+//   - ownerless: reclaim - merge this OM's owner labels, write its ownerReference, reclaim the AppDB secrets
+func (r *ReconcileAppDbReplicaSet) ensureAppDBStatefulSetOwnership(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger) workflow.Status {
+	existingStatefulsets, err := r.getExistingAppDBStatefulsets(ctx, opsManager)
+	if err != nil {
 		return workflow.Failed(err)
 	}
 
-	if err := r.reclaimAppDBSecrets(ctx, opsManager); err != nil {
+	// If this is fresh start, there is no existing StatefulSet in any of the member clusters, we can skip the ownership check and proceed with reconciliation.
+	if len(existingStatefulsets) == 0 {
+		return workflow.OK()
+	}
+
+	pendingStatefulsets, err := r.tryReclaimAppDBStatefulsets(ctx, opsManager, log, existingStatefulsets)
+	if err != nil {
+		return workflow.Failed(err)
+	}
+
+	for _, memberCluster := range r.helper.GetHealthyMemberClusters() {
+		if sts, ok := pendingStatefulsets[memberCluster.Name]; ok {
+			return workflow.Pending("waiting for MongoDB controller to release AppDB StatefulSet %s in member cluster %s", sts.GetName(), memberCluster.Name)
+		}
+	}
+
+	if err := r.reclaimAppDBSecrets(ctx, opsManager, log); err != nil {
 		return workflow.Failed(err)
 	}
 
 	return workflow.OK()
 }
 
-func (r *ReconcileAppDbReplicaSet) requestAppDBReverseMigration(ctx context.Context, sts appsv1.StatefulSet) error {
-	if sts.Annotations[util.AppDBReverseMigrationReadyAnnotation] == trueString {
+func (r *ReconcileAppDbReplicaSet) getExistingAppDBStatefulsets(ctx context.Context, opsManager *omv1.MongoDBOpsManager) (map[string]*appsv1.StatefulSet, error) {
+	existingStatefulsets := make(map[string]*appsv1.StatefulSet)
+	for _, memberCluster := range r.helper.GetHealthyMemberClusters() {
+		if memberCluster.Client == nil {
+			return nil, xerrors.Errorf("member cluster %s client is not available", memberCluster.Name)
+		}
+
+		stsName := opsManager.Spec.AppDB.NameForCluster(memberCluster.Index)
+		sts := appsv1.StatefulSet{}
+		if err := memberCluster.Client.Get(ctx, kube.ObjectKey(opsManager.Namespace, stsName), &sts); err != nil {
+			if apiErrors.IsNotFound(err) {
+				continue
+			}
+
+			return nil, xerrors.Errorf("failed to fetch StatefulSet %s in member cluster %s during ownership check: %w", stsName, memberCluster.Name, err)
+		}
+
+		existingStatefulsets[memberCluster.Name] = &sts
+	}
+
+	return existingStatefulsets, nil
+}
+
+func (r *ReconcileAppDbReplicaSet) tryReclaimAppDBStatefulsets(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger, existingStatefulsets map[string]*appsv1.StatefulSet) (map[string]*appsv1.StatefulSet, error) {
+	pendingStatefulsets := make(map[string]*appsv1.StatefulSet)
+	for _, memberCluster := range r.helper.GetHealthyMemberClusters() {
+		sts, exists := existingStatefulsets[memberCluster.Name]
+		if !exists {
+			log.Debugf("No existing StatefulSet found in member cluster %s, skipping ownership check", memberCluster.Name)
+			continue
+		}
+
+		ownershipLabels := util.GetOwnershipLabels(sts.Labels)
+		// backfills label for legacy StatefulSets that used the OwnerReference for handover
+		if len(ownershipLabels) == 0 && statefulset.IsOwnedBy(sts, opsManager) {
+			ownershipLabels[util.MongoDBOpsManagerResourceOwnerLabel] = opsManager.GetName()
+		}
+
+		// if the StatefulSet is already owned by this Ops Manager, we can skip it and proceed with reconciliation.
+		if ownershipLabels[util.MongoDBOpsManagerResourceOwnerLabel] == opsManager.GetName() {
+			log.Debugf("StatefulSet %s in member cluster %s is already owned by this Ops Manager, skipping ownership check", sts.GetName(), memberCluster.Name)
+			continue
+		}
+
+		ownerExists, err := r.appDBStatefulSetOwnerExists(ctx, opsManager, ownershipLabels)
+		if err != nil {
+			return nil, xerrors.Errorf("failed to check StatefulSet %s ownership in member cluster %s: %w", sts.GetName(), memberCluster.Name, err)
+		}
+
+		if ownerExists {
+			// if the other owner still exists, we have to request a reverse migration and wait for it to be released.
+			if err := r.requestAppDBReverseMigration(ctx, memberCluster.Client, sts); err != nil {
+				return nil, xerrors.Errorf("failed to request reverse migration for StatefulSet %s in member cluster %s: %w", sts.GetName(), memberCluster.Name, err)
+			}
+
+			log.Infof("StatefulSet %s in member cluster %s is owned by another AppDB controller, waiting for it to be released", sts.GetName(), memberCluster.Name)
+			pendingStatefulsets[memberCluster.Name] = sts
+		} else {
+			// if the other owner does not exist, we can reclaim the StatefulSet and proceed with reconciliation.
+			if err := r.reclaimAppDBStatefulset(ctx, memberCluster.Client, opsManager, sts); err != nil {
+				return nil, xerrors.Errorf("failed to reclaim StatefulSet %s in member cluster %s: %w", sts.GetName(), memberCluster.Name, err)
+			}
+			log.Infof("StatefulSet %s in member cluster %s has been reclaimed by this Ops Manager", sts.GetName(), memberCluster.Name)
+		}
+	}
+
+	return pendingStatefulsets, nil
+}
+
+func (r *ReconcileAppDbReplicaSet) appDBStatefulSetOwnerExists(ctx context.Context, opsManager *omv1.MongoDBOpsManager, ownershipLabels map[string]string) (bool, error) {
+	// The object key is the same for both MongoDB and MongoDBMultiCluster, as the name is the same as the OpsManager's AppDBName.
+	externalAppDBObjectKey := kube.ObjectKey(opsManager.Namespace, opsManager.AppDBName())
+
+	if _, ok := ownershipLabels[util.MongoDBResourceOwnerLabel]; ok {
+		if err := r.client.Get(ctx, externalAppDBObjectKey, &mdbv1.MongoDB{}); err != nil {
+			if apiErrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+
+		return true, nil
+	}
+
+	if _, ok := ownershipLabels[util.MongoDBMultiClusterResourceOwnerLabel]; ok {
+		if err := r.client.Get(ctx, externalAppDBObjectKey, &mdbmultiv1.MongoDBMultiCluster{}); err != nil {
+			if apiErrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+
+		return true, nil
+	}
+
+	return false, nil
+}
+
+func (r *ReconcileAppDbReplicaSet) requestAppDBReverseMigration(ctx context.Context, memberClient client.Client, sts *appsv1.StatefulSet) error {
+	if sts.Annotations[util.AppDBReverseMigrationReadyAnnotation] == trueString && sts.Annotations[util.AppDBMigrationReadyAnnotation] != trueString {
 		return nil
 	}
 
@@ -676,19 +774,22 @@ func (r *ReconcileAppDbReplicaSet) requestAppDBReverseMigration(ctx context.Cont
 		sts.Annotations = map[string]string{}
 	}
 	sts.Annotations[util.AppDBReverseMigrationReadyAnnotation] = trueString
-	if err := r.client.Update(ctx, &sts); err != nil {
+	delete(sts.Annotations, util.AppDBMigrationReadyAnnotation)
+	if err := memberClient.Update(ctx, sts); err != nil {
 		return xerrors.Errorf("failed to request StatefulSet release: %w", err)
 	}
 
 	return nil
 }
 
-// reclaimAppDBStatefulset transfers the ownership of the AppDB StatefulSet to this OM and clears migration annotations
-func (r *ReconcileAppDbReplicaSet) reclaimAppDBStatefulset(ctx context.Context, opsManager *omv1.MongoDBOpsManager, sts appsv1.StatefulSet) error {
-	sts.OwnerReferences = kube.BaseOwnerReference(opsManager)
-	// stale forward migration annotation cleanup
+func (r *ReconcileAppDbReplicaSet) reclaimAppDBStatefulset(ctx context.Context, memberClient client.Client, opsManager *omv1.MongoDBOpsManager, sts *appsv1.StatefulSet) error {
+	sts.Labels = merge.StringToStringMap(sts.Labels, opsManager.GetOwnerLabels())
+	sts.OwnerReferences = opsManager.AppDBOwnerReferenceForMemberCluster()
 	delete(sts.Annotations, util.AppDBMigrationReadyAnnotation)
-	if err := r.client.Update(ctx, &sts); err != nil {
+	delete(sts.Annotations, util.AppDBReverseMigrationReadyAnnotation)
+	delete(sts.Labels, util.MongoDBResourceOwnerLabel)
+	delete(sts.Labels, util.MongoDBMultiClusterResourceOwnerLabel)
+	if err := memberClient.Update(ctx, sts); err != nil {
 		return xerrors.Errorf("failed to reclaim StatefulSet %s: %w", sts.GetName(), err)
 	}
 
@@ -698,14 +799,14 @@ func (r *ReconcileAppDbReplicaSet) reclaimAppDBStatefulset(ctx context.Context, 
 // reclaimAppDBSecrets transfers the shared handover secrets (password, keyfile) to this OM's
 // ownership at adoption, so the eventual post-handover deletion of the MongoDB CR doesn't
 // garbage-collect secrets the running internal AppDB depends on
-func (r *ReconcileAppDbReplicaSet) reclaimAppDBSecrets(ctx context.Context, opsManager *omv1.MongoDBOpsManager) error {
+func (r *ReconcileAppDbReplicaSet) reclaimAppDBSecrets(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger) error {
 	secretNamesToReclaim := []string{
 		omv1.OpsManagerUserPasswordSecretName(opsManager.Spec.AppDB.Name()),
 		opsManager.Spec.AppDB.GetAgentKeyfileSecretNamespacedName().Name,
 	}
 
 	for _, secretName := range secretNamesToReclaim {
-		if err := r.reclaimAppDBSecret(ctx, opsManager, secretName); err != nil {
+		if err := r.reclaimAppDBSecret(ctx, opsManager, log, secretName); err != nil {
 			return xerrors.Errorf("failed to reclaim secret %s: %w", secretName, err)
 		}
 	}
@@ -713,7 +814,7 @@ func (r *ReconcileAppDbReplicaSet) reclaimAppDBSecrets(ctx context.Context, opsM
 	return nil
 }
 
-func (r *ReconcileAppDbReplicaSet) reclaimAppDBSecret(ctx context.Context, opsManager *omv1.MongoDBOpsManager, name string) error {
+func (r *ReconcileAppDbReplicaSet) reclaimAppDBSecret(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger, name string) error {
 	secretToReclaim := corev1.Secret{}
 	if err := r.client.Get(ctx, kube.ObjectKey(opsManager.Namespace, name), &secretToReclaim); err != nil {
 		if apiErrors.IsNotFound(err) {
@@ -723,10 +824,16 @@ func (r *ReconcileAppDbReplicaSet) reclaimAppDBSecret(ctx context.Context, opsMa
 		return xerrors.Errorf("failed to fetch secret %s while reclaiming its ownership: %w", name, err)
 	}
 
-	secretToReclaim.OwnerReferences = kube.BaseOwnerReference(opsManager)
+	ownerReference := kube.BaseOwnerReference(opsManager)
+	if len(secretToReclaim.OwnerReferences) == 1 && secretToReclaim.OwnerReferences[0].UID == ownerReference[0].UID {
+		return nil
+	}
+
+	secretToReclaim.OwnerReferences = ownerReference
 	if err := r.client.Update(ctx, &secretToReclaim); err != nil {
 		return xerrors.Errorf("failed to update secret %s: %w", name, err)
 	}
+	log.Infof("Secret %s ownership reclaimed by Ops Manager %s", name, opsManager.GetName())
 
 	return nil
 }
@@ -755,9 +862,14 @@ func (r *ReconcileAppDbReplicaSet) ReconcileAppDB(ctx context.Context, opsManage
 	log.Infow("ReplicaSet.Spec", "spec", rs)
 	log.Infow("ReplicaSet.Status", "status", opsManager.Status.AppDbStatus)
 
+	if warning := architectures.ContainerImageTypeAnnotationWarning(opsManager.GetAnnotations()); warning != "" {
+		log.Warn(warning)
+		opsManager.AddAppDBWarningIfNotExists(status.Warning(warning))
+	}
+
 	// Ops Manager must own the AppDB StatefulSet before touching anything: a StatefulSet
 	// still owned by a MongoDB CR (reverse migration) is asked to be released and waited for.
-	appDBStatefulsetOwnershipStatus := r.ensureAppDBStatefulSetOwnership(ctx, opsManager)
+	appDBStatefulsetOwnershipStatus := r.ensureAppDBStatefulSetOwnership(ctx, opsManager, log)
 	if !appDBStatefulsetOwnershipStatus.IsOK() {
 		return r.updateStatus(ctx, opsManager, appDBStatefulsetOwnershipStatus, log, appDbStatusOption)
 	}
@@ -819,25 +931,30 @@ func (r *ReconcileAppDbReplicaSet) ReconcileAppDB(ctx context.Context, opsManage
 			}
 		}
 
-		// errors returned from "tryConfigureMonitoringInOpsManager" could be either transient or persistent. Transient errors could be when the ops-manager pods
-		// are not ready and trying to connect to the ops-manager service timeout, a persistent error is when the "ops-manager-admin-key" is corrupted, in this case
-		// any API call to ops-manager will fail(including the configuration of AppDB monitoring), this error should be reflected to the user in the "OPSMANAGER" status.
+		// A 401 is reflected in the "OPSMANAGER" status, but must not stop the AppDB reconciliation: after an AppDB password
+		// change Ops Manager returns 401 until it is rolled with the new password, and that rollout only happens if
+		// the AppDB first receives the new password.
 		if strings.Contains(err.Error(), "401 (Unauthorized)") {
-			return r.updateStatus(ctx, opsManager, workflow.Failed(xerrors.Errorf("The admin-key secret might be corrupted: %w", err)), log, omStatusOption)
+			failed := workflow.Failed(xerrors.Errorf("The admin-key secret might be corrupted: %w", err))
+			if _, statusErr := r.updateStatus(ctx, opsManager, failed, log, omStatusOption); statusErr != nil {
+				log.Warnf("ignoring error updating Ops Manager status: %v", statusErr)
+			}
 		}
 	}
 
 	appdbOpts := construct.AppDBStatefulSetOptions{
-		InitAppDBImage: images.ContainerImage(r.imageUrls, util.InitDatabaseImageUrlEnv, r.initDatabaseVersion),
-		MongodbImage:   images.GetOfficialImage(r.imageUrls, opsManager.Spec.AppDB.Version, opsManager.GetAnnotations(), r.defaultArchitecture),
-		CustomAgentURL: r.customAgentURL,
+		InitAppDBImage:    images.ContainerImage(r.imageUrls, util.InitDatabaseImageUrlEnv, r.initDatabaseVersion),
+		MongodbImage:      images.GetOfficialImage(r.imageUrls, opsManager.Spec.AppDB.Version, opsManager.GetAnnotations(), r.defaultArchitecture, r.defaultImageType),
+		CustomAgentURL:    r.customAgentURL,
+		MongodbProxyImage: r.mongodbProxyImage,
+		ImagePullPolicy:   r.imagePullPolicy,
 	}
 	if architectures.IsRunningStaticArchitecture(opsManager.Annotations, r.defaultArchitecture) {
 		if !rs.PodSpec.IsAgentImageOverridden() {
 			// Because OM is not available when starting AppDB, we read the version from the mapping
 			// We plan to change this in the future, but for the sake of simplicity we leave it that way for the moment
 			// It avoids unnecessary reconciles, race conditions...
-			agentVersion, err := r.getAgentVersion(nil, opsManager.Spec.Version, true, log)
+			agentVersion, err := r.getAgentVersion(ctx, nil, opsManager.Spec.Version, true, log)
 			if err != nil {
 				log.Errorf("Impossible to get agent version, please override the agent image by providing a pod template")
 				return r.updateStatus(ctx, opsManager, workflow.Failed(xerrors.Errorf("Failed to get agent version: %w. Please use spec.statefulSet to supply proper Agent version", err)), log)
@@ -882,21 +999,38 @@ func (r *ReconcileAppDbReplicaSet) ReconcileAppDB(ctx context.Context, opsManage
 	}
 	appdbOpts.PrometheusTLSCertHash = prometheusCertHash
 
+	opsManagerCABundleHash, err := r.managedOpsManagerCABundleHash(ctx, opsManager, &podVars)
+	if err != nil {
+		return r.updateStatus(ctx, opsManager, workflow.Failed(err), log, appDbStatusOption)
+	}
+	appdbOpts.OpsManagerCABundleHash = opsManagerCABundleHash
+
+	appDBCABundleHash, err := r.managedAppDBCABundleHash(ctx, opsManager)
+	if err != nil {
+		return r.updateStatus(ctx, opsManager, workflow.Failed(err), log, appDbStatusOption)
+	}
+	if !opsManager.Spec.AppDB.IsMultiCluster() {
+		appdbOpts.ManagedServerCABundleHash = appDBCABundleHash
+	}
+
 	allStatefulSetsExistAndValid, err := r.allStatefulSetsExistsInValidState(ctx, opsManager, log)
 	if err != nil {
 		return r.updateStatus(ctx, opsManager, workflow.Failed(xerrors.Errorf("failed to check the state of all stateful sets: %w", err)), log, appDbStatusOption)
 	}
 
-	publishAutomationConfigFirst := r.publishAutomationConfigFirst(opsManager, allStatefulSetsExistAndValid, log)
+	publishAutomationConfigFirst, managedCABundleChange, err := r.publishAutomationConfigFirst(ctx, opsManager, allStatefulSetsExistAndValid, appdbOpts, log)
+	if err != nil {
+		return r.updateStatus(ctx, opsManager, workflow.Failed(err), log, appDbStatusOption)
+	}
 
-	workflowStatus = workflow.RunInGivenOrder(publishAutomationConfigFirst,
-		func() workflow.Status {
-			return r.deployAutomationConfigAndWaitForAgentsReachGoalState(ctx, log, opsManager, &podVars, allStatefulSetsExistAndValid, appdbOpts)
-		},
-		func() workflow.Status {
-			return r.deployStatefulSet(ctx, opsManager, log, podVars, appdbOpts)
-		},
-	)
+	updateAutomationConfig := func(waitForGoalState bool) workflow.Status {
+		return r.deployAutomationConfigAndWaitForAgentsReachGoalState(ctx, log, opsManager, &podVars, allStatefulSetsExistAndValid, waitForGoalState, appdbOpts)
+	}
+	reconcileStatefulSets := func() workflow.Status {
+		return r.deployStatefulSet(ctx, opsManager, log, podVars, appdbOpts)
+	}
+
+	workflowStatus = reconcileDatabaseRollout(publishAutomationConfigFirst, managedCABundleChange, updateAutomationConfig, reconcileStatefulSets)
 
 	if !workflowStatus.IsOK() {
 		return r.updateStatus(ctx, opsManager, workflowStatus, log, appDbStatusOption)
@@ -977,10 +1111,16 @@ func (r *ReconcileAppDbReplicaSet) GetAppDBConfig(ctx context.Context, opsManage
 	}
 	connectionString := buildMongoConnectionUrl(opsManager, password, r.getCurrentStatefulsetHostnames(opsManager))
 
+	caBundleHash, err := r.managedAppDBCABundleHash(ctx, opsManager)
+	if err != nil {
+		return nil, err
+	}
+
 	return &AppDBConfig{
 		IsTLSEnabled:     opsManager.Spec.AppDB.GetSecurity().IsTLSEnabled(),
 		CAConfigMapName:  opsManager.Spec.AppDB.GetCAConfigMapName(),
 		ConnectionString: connectionString,
+		CABundleHash:     caBundleHash,
 	}, nil
 }
 
@@ -1022,13 +1162,13 @@ func (r *AppDBReconcilerHelper) getNameOfFirstMemberCluster() string {
 	return firstMemberClusterName
 }
 
-func (r *ReconcileAppDbReplicaSet) deployAutomationConfigAndWaitForAgentsReachGoalState(ctx context.Context, log *zap.SugaredLogger, opsManager *omv1.MongoDBOpsManager, podVars *env.PodEnvVars, allStatefulSetsExist bool, appdbOpts construct.AppDBStatefulSetOptions) workflow.Status {
+func (r *ReconcileAppDbReplicaSet) deployAutomationConfigAndWaitForAgentsReachGoalState(ctx context.Context, log *zap.SugaredLogger, opsManager *omv1.MongoDBOpsManager, podVars *env.PodEnvVars, allStatefulSetsExist bool, waitForGoalState bool, appdbOpts construct.AppDBStatefulSetOptions) workflow.Status {
 	configVersion, workflowStatus := r.deployAutomationConfigOnHealthyClusters(ctx, log, opsManager, podVars, appdbOpts)
 	if !workflowStatus.IsOK() {
 		return workflowStatus
 	}
-	if !allStatefulSetsExist {
-		log.Infof("Skipping waiting for all agents to reach the goal state because not all stateful sets are created yet.")
+	if !waitForGoalState || !allStatefulSetsExist {
+		log.Infof("Skipping waiting for all agents to reach the goal state because not all stateful sets are created yet or the rollout is pending.")
 		return workflow.OK()
 	}
 	// We have to separate automation config deployment from agent goal checks.
@@ -1137,14 +1277,34 @@ func getPlaceholderReplacer(appdb omv1.AppDBSpec, memberCluster multicluster.Mem
 		mdbv1.ReplicaSet)
 }
 
-func (r *ReconcileAppDbReplicaSet) publishAutomationConfigFirst(opsManager *omv1.MongoDBOpsManager, allStatefulSetsExistAndValid bool, log *zap.SugaredLogger) bool {
-	// The only case when we push the StatefulSet first is when we are ensuring TLS for the already existing AppDB
-	// TODO this feels insufficient. Shouldn't we check if there is actual change in TLS settings requiring to push sts first? Now it will always publish sts first when TLS enabled
+func (r *ReconcileAppDbReplicaSet) publishAutomationConfigFirst(ctx context.Context, opsManager *omv1.MongoDBOpsManager, allStatefulSetsExistAndValid bool, appdbOpts construct.AppDBStatefulSetOptions, log *zap.SugaredLogger) (bool, bool, error) {
+	// Publish the automation config first when the existing pods must stop depending on state that
+	// is about to be removed, or when a managed CA bundle change must reach the agents before the
+	// pods are replaced.
 	automationConfigFirst := !allStatefulSetsExistAndValid || !opsManager.Spec.AppDB.GetSecurity().IsTLSEnabled()
+	managedCABundleChange := false
+
+	if appdbOpts.ManagedServerCABundleHash != "" {
+		appDBStatefulSet, err := r.client.GetStatefulSet(ctx, kube.ObjectKey(opsManager.Namespace, opsManager.Spec.AppDB.Name()))
+		if err != nil && !apiErrors.IsNotFound(err) {
+			return false, false, err
+		}
+		if err == nil && managedCABundleChangeOnManagedStatefulSet(appDBStatefulSet, appdbOpts.ManagedServerCABundleHash, "") {
+			log.Debug("Managed AppDB CA bundle changed. automationConfig needs to be updated before the StatefulSet")
+			automationConfigFirst = true
+			managedCABundleChange = true
+		}
+	}
 
 	if r.isChangingVersion(opsManager) {
 		log.Info("Version change in progress, the StatefulSet must be updated first")
 		automationConfigFirst = false
+		if managedCABundleChange {
+			// The version change uses OnDelete, so updating the StatefulSet does not replace pods
+			// on its own. Publishing the new CA paths first is still safe and required before the
+			// pods are recreated by the user or the rollout.
+			automationConfigFirst = true
+		}
 	}
 
 	// if we are performing a force reconfigure we should change the automation config first
@@ -1152,7 +1312,7 @@ func (r *ReconcileAppDbReplicaSet) publishAutomationConfigFirst(opsManager *omv1
 		automationConfigFirst = true
 	}
 
-	return automationConfigFirst
+	return automationConfigFirst, managedCABundleChange, nil
 }
 
 func (r *ReconcileAppDbReplicaSet) isChangingVersion(opsManager *omv1.MongoDBOpsManager) bool {
@@ -1175,6 +1335,9 @@ func (r *ReconcileAppDbReplicaSet) ensureTLSSecretAndCreatePEMIfNeeded(ctx conte
 	rs := om.Spec.AppDB
 	if !rs.IsSecurityTLSConfigEnabled() {
 		return workflow.OK()
+	}
+	if status := r.seedManagedPEMSecretsFromLegacy(ctx, om, log); !status.IsOK() {
+		return status
 	}
 	secretName := rs.Security.MemberCertificateSecretName(rs.Name())
 
@@ -1226,11 +1389,25 @@ func (r *ReconcileAppDbReplicaSet) ensureTLSSecretAndCreatePEMIfNeeded(ctx conte
 
 		secretHash := enterprisepem.ReadHashFromSecret(ctx, r.SecretClient, om.Namespace, secretName, appdbSecretPath, log)
 
+		// The sweep finds this secret by the UID label. A user-supplied TLS secret stays unlabeled,
+		// as it did. The owner reference is only set in the cluster that holds the Ops Manager:
+		// a reference to an owner Kubernetes cannot find makes it delete the secret immediately.
+		var ownerLabels map[string]string
+		if rs.GetSecurity().IsManagedCertificateEnabled() {
+			ownerLabels = certs.ManagedCertificateOwnerLabels(certs.AppDBManagedCertificateOwner(om))
+		}
+
 		var errs error
 		for _, memberCluster := range r.helper.GetHealthyMemberClusters() {
-			err = certs.CreateOrUpdatePEMSecretWithPreviousCert(ctx, memberCluster.SecretClient, kube.ObjectKey(om.Namespace, secretName), secretHash, data, nil, certs.AppDB)
+			// A user-supplied TLS secret keeps the owner reference it always had. A managed
+			// certificate only gets one in the cluster that holds the Ops Manager.
+			ownerReferences := r.helper.ownerReferences
+			if rs.GetSecurity().IsManagedCertificateEnabled() && !memberCluster.Legacy {
+				ownerReferences = nil
+			}
+			err = certs.CreateOrUpdatePEMSecretWithPreviousCert(ctx, memberCluster.SecretClient, kube.ObjectKey(om.Namespace, secretName), secretHash, data, ownerReferences, ownerLabels, certs.AppDB)
 			if err != nil {
-				errs = multierror.Append(errs, xerrors.Errorf("can't create concatenated PEM certificate in cluster %s: %w", memberCluster.Name, err))
+				errs = errors.Join(errs, xerrors.Errorf("can't create concatenated PEM certificate in cluster %s: %w", memberCluster.Name, err))
 				continue
 			}
 		}
@@ -1242,6 +1419,65 @@ func (r *ReconcileAppDbReplicaSet) ensureTLSSecretAndCreatePEMIfNeeded(ctx conte
 	return workflow.OK()
 }
 
+// seedManagedPEMSecretsFromLegacy keeps the legacy AppDB certificate in the managed -pem Secret
+// during a migration. The StatefulSet is rolled onto the managed Secret before the automation
+// config is updated, so the file the old config names has to still be there. It uses the same
+// seeding entry point as the MongoDB resources; a SCRAM AppDB only has the member certificate, so
+// the clusterfile and agent seeds are no-ops. There is no subject validation like
+// certs.VerifyMigrationSubjects: an OM HTTPS certificate and a SCRAM AppDB carry no peer identity.
+func (r *ReconcileAppDbReplicaSet) seedManagedPEMSecretsFromLegacy(ctx context.Context, opsManager *omv1.MongoDBOpsManager, log *zap.SugaredLogger) workflow.Status {
+	appDB := opsManager.Spec.AppDB
+	if appDB == nil || opsManager.Spec.ExternalAppDBRef != nil {
+		return workflow.OK()
+	}
+	currentSecurity := appDB.GetSecurity()
+	if !currentSecurity.IsManagedCertificateEnabled() {
+		return workflow.OK()
+	}
+
+	lastSpec, err := opsManager.GetLastSpec()
+	if err != nil {
+		return workflow.Failed(xerrors.Errorf("failed to decode the %s annotation: %w", util.LastAchievedSpec, err))
+	}
+	if lastSpec == nil || lastSpec.AppDB == nil {
+		return workflow.OK()
+	}
+
+	lastSecurity := lastSpec.AppDB.GetSecurity()
+	if !mdbv1.IsMigratingToManagedCertificate(lastSecurity, currentSecurity) {
+		return workflow.OK()
+	}
+
+	legacyMemberSecretName := lastSecurity.MemberCertificateSecretName(lastSpec.AppDB.Name())
+	managedMemberSecretName := currentSecurity.MemberCertificateSecretName(appDB.Name())
+	validate := r.appDBMigrationSeedValidator(ctx, opsManager)
+	var errs error
+	for _, memberCluster := range r.helper.GetHealthyMemberClusters() {
+		if err := certs.SeedManagedPEMSecretFromLegacy(ctx, memberCluster.SecretClient, opsManager.Namespace, legacyMemberSecretName, managedMemberSecretName, nil, certs.AppDB, validate, log); err != nil {
+			errs = errors.Join(errs, xerrors.Errorf("failed to seed the managed AppDB -pem secret from %s in cluster %s: %w", legacyMemberSecretName, memberCluster.Name, err))
+		}
+	}
+	if errs != nil {
+		return workflow.Failed(errs)
+	}
+	return workflow.OK()
+}
+
+func (r *ReconcileAppDbReplicaSet) appDBMigrationSeedValidator(ctx context.Context, opsManager *omv1.MongoDBOpsManager) certs.SeedPEMValidator {
+	return func(pemSecretName, certificate string) error {
+		status := certs.VerifyManagedCertificateMigrationTrust(ctx, r.client, opsManager.Namespace, certs.MigrationTrustCheck{
+			Component:                   "AppDB",
+			LegacyCertificateSecretName: pemSecretName,
+			LegacyPEM:                   certificate,
+			ManagedCABundleName:         opsManager.Spec.AppDB.GetCAConfigMapName(),
+		})
+		if !status.IsOK() {
+			return xerrors.Errorf("the AppDB migration cannot carry the certificate from %s: %s", pemSecretName, status.Message())
+		}
+		return nil
+	}
+}
+
 func (r *ReconcileAppDbReplicaSet) replicateTLSCAConfigMap(ctx context.Context, om *omv1.MongoDBOpsManager, log *zap.SugaredLogger) workflow.Status {
 	appDBSpec := om.Spec.AppDB
 	if !appDBSpec.IsMultiCluster() || !appDBSpec.IsSecurityTLSConfigEnabled() {
@@ -1249,6 +1485,14 @@ func (r *ReconcileAppDbReplicaSet) replicateTLSCAConfigMap(ctx context.Context, 
 	}
 
 	caConfigMapName := construct.CAConfigMapName(*om.Spec.AppDB, log)
+	if appDBSpec.GetSecurity().IsManagedCertificateEnabled() {
+		var targets []certs.MemberClusterTarget
+		for _, memberCluster := range r.helper.GetHealthyMemberClusters() {
+			targets = append(targets, certs.MemberClusterTarget{Name: memberCluster.Name, Client: memberCluster.Client})
+		}
+		return certs.ReplicateManagedCABundlesToMemberClusters(ctx, r.client, appDBSpec.Namespace,
+			[]string{caConfigMapName}, targets, certs.ManagedCertificateOwnerLabels(om), log)
+	}
 
 	cm, err := r.client.GetConfigMap(ctx, kube.ObjectKey(appDBSpec.Namespace, caConfigMapName))
 	if err != nil {
@@ -1275,6 +1519,14 @@ func (r *ReconcileAppDbReplicaSet) replicateSSLMMSCAConfigMap(ctx context.Contex
 	}
 
 	caConfigMapName := podVars.SSLMMSCAConfigMap
+	if om.IsManagedCertificateEnabled() {
+		var targets []certs.MemberClusterTarget
+		for _, memberCluster := range r.helper.GetHealthyMemberClusters() {
+			targets = append(targets, certs.MemberClusterTarget{Name: memberCluster.Name, Client: memberCluster.Client})
+		}
+		return certs.ReplicateManagedCABundlesToMemberClusters(ctx, r.client, appDBSpec.Namespace,
+			[]string{caConfigMapName}, targets, certs.ManagedCertificateOwnerLabels(om), log)
+	}
 
 	cm, err := r.client.GetConfigMap(ctx, kube.ObjectKey(appDBSpec.Namespace, caConfigMapName))
 	if err != nil {
@@ -1326,6 +1578,49 @@ func (r *ReconcileAppDbReplicaSet) getExistingAutomationConfig(ctx context.Conte
 	return latestAc, nil
 }
 
+// appDBCAFilePath returns the CA file path configured for AppDB mongod and its monitoring agent.
+// With operator-managed certificates the trust bundle is published under its content hash: mongod
+// builds its TLS context from CAFile and the agent restarts it when the automation config changes,
+// so pointing at the hash-keyed file makes a widened or rotated bundle take effect. Non-managed
+// AppDBs keep the fixed ca-pem path.
+func (r *ReconcileAppDbReplicaSet) appDBCAFilePath(ctx context.Context, opsManager *omv1.MongoDBOpsManager) (string, error) {
+	caHash, err := r.managedAppDBCABundleHash(ctx, opsManager)
+	if err != nil || caHash == "" {
+		return appdbCAFilePath, err
+	}
+
+	return path.Join(util.ConfigMapVolumeCAMountPath, caHash), nil
+}
+
+// managedAppDBCABundleHash returns the hash of the published operator-managed AppDB CA bundle, or
+// "" when the AppDB does not use operator-managed certificates.
+func (r *ReconcileAppDbReplicaSet) managedAppDBCABundleHash(ctx context.Context, opsManager *omv1.MongoDBOpsManager) (string, error) {
+	if !opsManager.Spec.AppDB.GetSecurity().IsManagedCertificateEnabled() {
+		return "", nil
+	}
+
+	caHash, _, err := certs.ReadManagedCABundleHashes(ctx, r.client, opsManager.Spec.AppDB.Name(), opsManager.Namespace, false)
+	if err != nil {
+		return "", xerrors.Errorf("failed to read the operator-managed AppDB CA bundle hash: %w", err)
+	}
+	return caHash, nil
+}
+
+// managedOpsManagerCABundleHash returns the hash of the published operator-managed Ops Manager CA
+// bundle the AppDB agent trusts through -httpsCAFile, or "" when Ops Manager does not use
+// operator-managed certificates or the agent does not mount the Ops Manager CA.
+func (r *ReconcileAppDbReplicaSet) managedOpsManagerCABundleHash(ctx context.Context, opsManager *omv1.MongoDBOpsManager, podVars *env.PodEnvVars) (string, error) {
+	if !opsManager.IsManagedCertificateEnabled() || !construct.ShouldMountSSLMMSCAConfigMap(podVars) {
+		return "", nil
+	}
+
+	caHash, err := configmap.ReadKey(ctx, r.client, util.LatestHashSecretKey, kube.ObjectKey(opsManager.Namespace, podVars.SSLMMSCAConfigMap))
+	if err != nil {
+		return "", xerrors.Errorf("failed to read the operator-managed Ops Manager CA bundle hash: %w", err)
+	}
+	return caHash, nil
+}
+
 func (r *ReconcileAppDbReplicaSet) buildAppDbAutomationConfig(ctx context.Context, opsManager *omv1.MongoDBOpsManager, podVars *env.PodEnvVars, prometheusCertHash string, memberClusterName string, log *zap.SugaredLogger) (automationconfig.AutomationConfig, error) {
 	rs := opsManager.Spec.AppDB
 	domain := getDomain(rs.ServiceName(), opsManager.Namespace, opsManager.Spec.GetClusterDomain())
@@ -1354,6 +1649,11 @@ func (r *ReconcileAppDbReplicaSet) buildAppDbAutomationConfig(ctx context.Contex
 		appdbSecretPath = r.VaultClient.AppDBSecretPath()
 	}
 	certHash := enterprisepem.ReadHashFromSecret(ctx, r.SecretClient, opsManager.Namespace, tlsSecretName, appdbSecretPath, log)
+
+	caFilePath, err := r.appDBCAFilePath(ctx, opsManager)
+	if err != nil {
+		return automationconfig.AutomationConfig{}, err
+	}
 
 	prometheusModification, err := buildPrometheusModification(ctx, r.SecretClient, opsManager, prometheusCertHash)
 	if err != nil {
@@ -1384,7 +1684,7 @@ func (r *ReconcileAppDbReplicaSet) buildAppDbAutomationConfig(ctx context.Contex
 		SetPreviousAutomationConfig(existingAutomationConfig).
 		SetTLSConfig(
 			automationconfig.TLS{
-				CAFilePath:            appdbCAFilePath,
+				CAFilePath:            caFilePath,
 				ClientCertificateMode: automationconfig.ClientCertificateModeOptional,
 			}).
 		AddProcessModification(func(i int, p *automationconfig.Process) {
@@ -1436,8 +1736,8 @@ func (r *ReconcileAppDbReplicaSet) buildAppDbAutomationConfig(ctx context.Contex
 					rs.GetSecurity().IsTLSEnabled(),
 					podVars.ProjectID,
 					podVars.AgentAPIKey,
-					podVars.SSLRequireValidMMSServerCertificates,
 					opsManager.Spec.AppDB.AutomationAgent.MonitoringAgent.LogRotate,
+					caFilePath,
 				)
 			} else {
 				automationConfig.MonitoringVersions = []automationconfig.MonitoringVersion{}
@@ -1590,14 +1890,14 @@ func (r *ReconcileAppDbReplicaSet) generateMemberOptions(opsManager *omv1.MongoD
 				if replicaSetMember, ok := previousMembers[hostname]; ok {
 					memberOptions.Votes = replicaSetMember.Votes
 					if replicaSetMember.Priority != nil {
-						memberOptions.Priority = ptr.To(fmt.Sprintf("%f", *replicaSetMember.Priority))
+						memberOptions.Priority = new(fmt.Sprintf("%f", *replicaSetMember.Priority))
 					}
 					memberOptions.Tags = replicaSetMember.Tags
 
 				} else {
 					// If the member does not exist in the previous automation config, we populate the member options with defaults
-					memberOptions.Votes = ptr.To(1)
-					memberOptions.Priority = ptr.To("1.0")
+					memberOptions.Votes = new(1)
+					memberOptions.Priority = new("1.0")
 				}
 			}
 			memberOptionsList = append(memberOptionsList, memberOptions)
@@ -1623,8 +1923,7 @@ func buildPrometheusModification(ctx context.Context, sClient secrets.SecretClie
 
 	secretName := prometheus.PasswordSecretRef.Name
 	if vault.IsVaultSecretBackend() {
-		operatorSecretPath := sClient.VaultClient.OperatorSecretPath()
-		passwordString := fmt.Sprintf("%s/%s/%s", operatorSecretPath, om.GetNamespace(), secretName)
+		passwordString := fmt.Sprintf("%s/%s/%s", sClient.VaultClient.OperatorSecretPathOrEmpty(), om.GetNamespace(), secretName)
 		keyedPassword, err := sClient.VaultClient.ReadSecretString(passwordString)
 		if err != nil {
 			return automationconfig.NOOP(), err
@@ -1691,7 +1990,7 @@ func toMonitoringLogRotate(lr *mdbv1.LogRotateForBackupAndMonitoring) *automatio
 	}
 }
 
-func configureMonitoring(ac *automationconfig.AutomationConfig, log *zap.SugaredLogger, tls bool, projectID string, agentAPIKey string, requireValidCert bool, logRotate *mdbv1.LogRotateForBackupAndMonitoring) {
+func configureMonitoring(ac *automationconfig.AutomationConfig, log *zap.SugaredLogger, tls bool, projectID string, agentAPIKey string, logRotate *mdbv1.LogRotateForBackupAndMonitoring, caFilePath string) {
 	if projectID == "" || agentAPIKey == "" {
 		ac.MonitoringVersions = []automationconfig.MonitoringVersion{}
 		return
@@ -1704,18 +2003,13 @@ func configureMonitoring(ac *automationconfig.AutomationConfig, log *zap.Sugared
 	monitoringVersions := ac.MonitoringVersions
 	for _, p := range ac.Processes {
 		hostname := p.HostName
-		pemKeyFile := p.Args26.Get("net.tls.certificateKeyFile").String()
 
 		params := map[string]string{}
 		if tls {
-			for k, v := range om.NewTLSParams(appdbCAFilePath, pemKeyFile) {
-				params[k] = v
-			}
-			if requireValidCert {
-				params["sslRequireValidMMSServerCertificates"] = trueString
-			} else {
-				params["sslRequireValidMMSServerCertificates"] = "false"
-			}
+			// AppDB uses SCRAM with optional TLS client certificates, so no client PEM is needed.
+			// Do not reuse mongod's server PEM as sslClientCertificate: serverAuth-only certificates
+			// are invalid for TLS client authentication, regardless of the database auth mechanism.
+			maps.Copy(params, om.NewTLSParams(caFilePath, ""))
 		} else {
 			om.ClearTLSParams(params)
 		}
@@ -1743,8 +2037,15 @@ func configureMonitoring(ac *automationconfig.AutomationConfig, log *zap.Sugared
 }
 
 // registerAppDBHostsWithProject uses the Hosts API to add each process in the AppDB to the project
-func (r *ReconcileAppDbReplicaSet) registerAppDBHostsWithProject(hostnames []string, conn om.Connection, opsManagerPassword string, log *zap.SugaredLogger) error {
-	getHostsResult, err := conn.GetHosts()
+func (r *ReconcileAppDbReplicaSet) registerAppDBHostsWithProject(
+	ctx context.Context,
+	appDbSecurity *mdbv1.Security,
+	hostnames []string,
+	conn om.Connection,
+	opsManagerPassword string,
+	log *zap.SugaredLogger,
+) error {
+	getHostsResult, err := conn.GetHosts(ctx)
 	if err != nil {
 		return xerrors.Errorf("error fetching existing hosts: %w", err)
 	}
@@ -1761,6 +2062,7 @@ func (r *ReconcileAppDbReplicaSet) registerAppDBHostsWithProject(hostnames []str
 			Password:          opsManagerPassword,
 			Hostname:          hostname,
 			AuthMechanismName: "MONGODB_CR",
+			SSLEnabled:        appDbSecurity.IsTLSEnabled(),
 		}
 
 		if currentHost, ok := hostMap[hostname]; ok {
@@ -1769,13 +2071,13 @@ func (r *ReconcileAppDbReplicaSet) registerAppDBHostsWithProject(hostnames []str
 			// Need to se the Id first
 			appDbHost.Id = currentHost.Id
 
-			if err := conn.UpdateHost(appDbHost); err != nil {
+			if err := conn.UpdateHost(ctx, appDbHost); err != nil {
 				return xerrors.Errorf("error updating appdb host %w", err)
 			}
 		} else {
 			// This is a new host.
 			log.Debugf("Registering AppDB host %s with project %s", hostname, conn.GroupID())
-			if err := conn.AddHost(appDbHost); err != nil {
+			if err := conn.AddHost(ctx, appDbHost); err != nil {
 				return xerrors.Errorf("*** error adding appdb host %w", err)
 			}
 		}
@@ -1790,7 +2092,7 @@ func (r *ReconcileAppDbReplicaSet) registerAppDBHostsWithProject(hostnames []str
 	for _, existingHost := range getHostsResult.Results {
 		if _, wanted := desiredHostnames[existingHost.Hostname]; !wanted {
 			log.Debugf("Removing AppDB host %s from monitoring as it's no longer needed", existingHost.Hostname)
-			if err := conn.RemoveHost(existingHost.Id); err != nil {
+			if err := conn.RemoveHost(ctx, existingHost.Id); err != nil {
 				return xerrors.Errorf("error removing appdb host %s: %w", existingHost.Hostname, err)
 			}
 		}
@@ -1802,7 +2104,7 @@ func (r *ReconcileAppDbReplicaSet) registerAppDBHostsWithProject(hostnames []str
 // addPreferredHostnames will add the hostnames as preferred in Ops Manager
 // Ops Manager does not check for duplicates, so we need to treat it here.
 func (r *ReconcileAppDbReplicaSet) addPreferredHostnames(ctx context.Context, conn om.Connection, opsManager *omv1.MongoDBOpsManager, agentApiKey string, hostnames []string) error {
-	existingPreferredHostnames, err := conn.GetPreferredHostnames(agentApiKey)
+	existingPreferredHostnames, err := conn.GetPreferredHostnames(ctx, agentApiKey)
 	if err != nil {
 		return err
 	}
@@ -1814,7 +2116,7 @@ func (r *ReconcileAppDbReplicaSet) addPreferredHostnames(ctx context.Context, co
 
 	for _, hostname := range hostnames {
 		if _, ok := existingPreferredHostnamesMap[hostname]; !ok {
-			err := conn.AddPreferredHostname(agentApiKey, hostname, false)
+			err := conn.AddPreferredHostname(ctx, agentApiKey, hostname, false)
 			if err != nil {
 				return err
 			}
@@ -1929,12 +2231,7 @@ func (r *ReconcileAppDbReplicaSet) ensureAppDbAgentApiKey(ctx context.Context, o
 // tryConfigureMonitoringInOpsManager attempts to configure monitoring in Ops Manager. This might not be possible if Ops Manager
 // has not been created yet, if that is the case, an empty PodVars will be returned.
 func (r *ReconcileAppDbReplicaSet) tryConfigureMonitoringInOpsManager(ctx context.Context, opsManager *omv1.MongoDBOpsManager, opsManagerUserPassword string, agentCertPath string, log *zap.SugaredLogger) (env.PodEnvVars, error) {
-	var operatorVaultSecretPath string
-	if r.VaultClient != nil {
-		operatorVaultSecretPath = r.VaultClient.OperatorSecretPath()
-	}
-
-	APIKeySecretName, err := opsManager.APIKeySecretName(ctx, r.SecretClient, operatorVaultSecretPath)
+	APIKeySecretName, err := opsManager.APIKeySecretName(ctx, r.SecretClient, r.VaultClient.OperatorSecretPathOrEmpty())
 	if err != nil {
 		return env.PodEnvVars{}, xerrors.Errorf("error getting opsManager secret name: %w", err)
 	}
@@ -1960,7 +2257,7 @@ func (r *ReconcileAppDbReplicaSet) tryConfigureMonitoringInOpsManager(ctx contex
 		return existingPodVars, xerrors.Errorf("error getting existing project config: %w", err)
 	}
 
-	_, conn, err := project.ReadOrCreateProject(projectConfig, cred, r.omConnectionFactory, log)
+	_, conn, err := project.ReadOrCreateProject(ctx, projectConfig, cred, r.omConnectionFactory, log)
 	if err != nil {
 		return existingPodVars, xerrors.Errorf("error reading/creating project: %w", err)
 	}
@@ -1977,29 +2274,26 @@ func (r *ReconcileAppDbReplicaSet) tryConfigureMonitoringInOpsManager(ctx contex
 		CAFilePath:         appDBCAFilePath,
 		MongoDBResource:    types.NamespacedName{Namespace: opsManager.Namespace, Name: opsManager.Name},
 	}
-	err = authentication.Configure(ctx, r.client, conn, opts, false, log)
-	if err != nil {
+	if err := authentication.Configure(ctx, r.client, conn, opts, false, log); err != nil {
 		log.Errorf("Could not set Automation Authentication options in Ops/Cloud Manager for the Application Database. "+
 			"Application Database is always configured with authentication enabled, but this will not be "+
 			"visible from Ops/Cloud Manager UI. %s", err)
 	}
 
-	err = conn.ReadUpdateDeployment(func(d om.Deployment) error {
-		d.ConfigureTLS(opsManager.Spec.AppDB.GetSecurity(), appDBCAFilePath)
+	appDbSecurity := opsManager.Spec.AppDB.GetSecurity()
+
+	if err := conn.ReadUpdateDeployment(ctx, func(d om.Deployment) error {
+		d.ConfigureTLS(appDbSecurity, appDBCAFilePath, "")
 		return nil
-	}, log)
-	if err != nil {
+	}, log); err != nil {
 		log.Errorf("Could not set TLS configuration in Ops/Cloud Manager for the Application Database. "+
 			"Application Database has been configured with TLS enabled, but this will not be "+
 			"visible from Ops/Cloud Manager UI. %s", err)
 	}
 
 	hostnames := r.generateProcessHostnames(opsManager)
-	if err != nil {
-		return existingPodVars, xerrors.Errorf("error getting current appdb statefulset hostnames: %w", err)
-	}
 
-	if err := r.registerAppDBHostsWithProject(hostnames, conn, opsManagerUserPassword, log); err != nil {
+	if err := r.registerAppDBHostsWithProject(ctx, appDbSecurity, hostnames, conn, opsManagerUserPassword, log); err != nil {
 		return existingPodVars, xerrors.Errorf("error registering hosts with project: %w", err)
 	}
 
@@ -2008,7 +2302,7 @@ func (r *ReconcileAppDbReplicaSet) tryConfigureMonitoringInOpsManager(ctx contex
 		return existingPodVars, xerrors.Errorf("error ensuring AppDB agent api key: %w", err)
 	}
 
-	if err := markAppDBAsBackingProject(conn, log); err != nil {
+	if err := markAppDBAsBackingProject(ctx, conn, log); err != nil {
 		return existingPodVars, xerrors.Errorf("error marking project has backing db: %w", err)
 	}
 
@@ -2021,12 +2315,10 @@ func (r *ReconcileAppDbReplicaSet) tryConfigureMonitoringInOpsManager(ctx contex
 	}
 
 	return env.PodEnvVars{
-		User:        conn.PublicKey(),
-		ProjectID:   conn.GroupID(),
-		AgentAPIKey: agentApiKey,
-		SSLProjectConfig: env.SSLProjectConfig{
-			SSLMMSCAConfigMap: opsManager.Spec.GetOpsManagerCA(),
-		},
+		User:              conn.PublicKey(),
+		ProjectID:         conn.GroupID(),
+		AgentAPIKey:       agentApiKey,
+		SSLMMSCAConfigMap: opsManager.GetOpsManagerCA(),
 	}, nil
 }
 
@@ -2034,7 +2326,7 @@ func (r *ReconcileAppDbReplicaSet) ensureProjectIDConfigMap(ctx context.Context,
 	var errs error
 	for _, memberCluster := range r.helper.GetHealthyMemberClusters() {
 		if err := r.ensureProjectIDConfigMapForCluster(ctx, opsManager, projectID, memberCluster.Client); err != nil {
-			errs = multierror.Append(errs, xerrors.Errorf("error creating ConfigMap in cluster %s: %w", memberCluster.Name, err))
+			errs = errors.Join(errs, xerrors.Errorf("error creating ConfigMap in cluster %s: %w", memberCluster.Name, err))
 			continue
 		}
 	}
@@ -2079,11 +2371,7 @@ func (r *ReconcileAppDbReplicaSet) readExistingPodVars(ctx context.Context, om *
 		return env.PodEnvVars{}, xerrors.Errorf("ConfigMap %s did not have the key %s", om.Spec.AppDB.ProjectIDConfigMapName(), util.AppDbProjectIdKey)
 	}
 
-	var operatorVaultSecretPath string
-	if r.VaultClient != nil {
-		operatorVaultSecretPath = r.VaultClient.OperatorSecretPath()
-	}
-	APISecretName, err := om.APIKeySecretName(ctx, r.SecretClient, operatorVaultSecretPath)
+	APISecretName, err := om.APIKeySecretName(ctx, r.SecretClient, r.VaultClient.OperatorSecretPathOrEmpty())
 	if err != nil {
 		return env.PodEnvVars{}, xerrors.Errorf("error getting ops-manager API secret name: %w", err)
 	}
@@ -2094,11 +2382,9 @@ func (r *ReconcileAppDbReplicaSet) readExistingPodVars(ctx context.Context, om *
 	}
 
 	podVars := env.PodEnvVars{
-		User:      cred.PublicAPIKey,
-		ProjectID: projectId,
-		SSLProjectConfig: env.SSLProjectConfig{
-			SSLMMSCAConfigMap: om.Spec.GetOpsManagerCA(),
-		},
+		User:              cred.PublicAPIKey,
+		ProjectID:         projectId,
+		SSLMMSCAConfigMap: om.GetOpsManagerCA(),
 	}
 
 	var appdbSecretPath string
@@ -2107,7 +2393,7 @@ func (r *ReconcileAppDbReplicaSet) readExistingPodVars(ctx context.Context, om *
 	}
 
 	agentAPIKey, err := r.helper.getMemberCluster(r.helper.getNameOfFirstMemberCluster()).SecretClient.ReadSecretKey(
-		ctx, kube.ObjectKey(om.Namespace, agents.ApiKeySecretName(projectId)), appdbSecretPath, util.OmAgentApiKey)
+		ctx, kube.ObjectKey(om.Namespace, mdbv1.AgentAPIKeySecretName(projectId)), appdbSecretPath, util.OmAgentApiKey)
 	if err != nil {
 		log.Warnf("Agent API key for project %s not readable yet (%v); AppDB monitoring will be configured once it is available", projectId, err)
 		return podVars, nil
@@ -2221,9 +2507,7 @@ func (r *ReconcileAppDbReplicaSet) deployStatefulSet(ctx context.Context, opsMan
 		return workflowStatus
 	}
 
-	for k, v := range currentClusterSpecs {
-		r.helper.deploymentState.LastAppliedMemberSpec[k] = v
-	}
+	maps.Copy(r.helper.deploymentState.LastAppliedMemberSpec, currentClusterSpecs)
 
 	return workflow.OK()
 }
@@ -2367,6 +2651,24 @@ func (r *AppDBReconcilerHelper) getAllMemberClusters() []multicluster.MemberClus
 	return r.memberClusters
 }
 
+func (r *AppDBReconcilerHelper) managedCertificateOptions(om *omv1.MongoDBOpsManager) certs.Options {
+	opts := certs.AppDBManagedCertConfig(om)
+	for _, memberCluster := range r.getAllMemberClusters() {
+		if memberCluster.Legacy {
+			continue
+		}
+		scaler := scalers.GetAppDBScaler(om, memberCluster.Name, memberCluster.Index, r.memberClusters)
+		opts.MultiClusterMembers = append(opts.MultiClusterMembers, certs.MemberCluster{
+			ClusterNum:     memberCluster.Index,
+			ClusterName:    memberCluster.Name,
+			Members:        max(scaler.CurrentReplicas(), scaler.TargetReplicas()),
+			ExternalDomain: om.Spec.AppDB.GetExternalDomainForMemberCluster(memberCluster.Name),
+		})
+	}
+	opts.Topology = om.Spec.AppDB.Topology
+	return opts
+}
+
 func (r *AppDBReconcilerHelper) GetHealthyMemberClusters() []multicluster.MemberCluster {
 	var healthyMemberClusters []multicluster.MemberCluster
 	for i := 0; i < len(r.memberClusters); i++ {
@@ -2416,6 +2718,28 @@ func (r *ReconcileAppDbReplicaSet) allStatefulSetsExistsInValidState(ctx context
 			log.Debugf("Statefulset %s/%s has the reverse migration ready annotation set to true.", memberCluster.Name, stsName)
 			return false, nil
 		}
+
+		// A StatefulSet reclaimed from an external AppDB exists without an Ops Manager automation config,
+		// so treat a missing config as invalid to force the config to be published before the StatefulSet is rolled.
+		secretKey := kube.ObjectKey(opsManager.Namespace, opsManager.Spec.AppDB.AutomationConfigSecretName())
+		if err := memberCluster.Client.Get(ctx, secretKey, &corev1.Secret{}); err != nil {
+			if apiErrors.IsNotFound(err) {
+				log.Debugf("Automation config Secret %s does not exist in cluster %s.", secretKey.Name, memberCluster.Name)
+				return false, nil
+			}
+
+			return false, err
+		}
+
+		configMapKey := kube.ObjectKey(opsManager.Namespace, opsManager.Spec.AppDB.AutomationConfigConfigMapName())
+		if err := memberCluster.Client.Get(ctx, configMapKey, &corev1.ConfigMap{}); err != nil {
+			if apiErrors.IsNotFound(err) {
+				log.Debugf("Automation config version ConfigMap %s does not exist in cluster %s.", configMapKey.Name, memberCluster.Name)
+				return false, nil
+			}
+
+			return false, err
+		}
 	}
 
 	return true, nil
@@ -2450,9 +2774,9 @@ func (r *AppDBReconcilerHelper) migrateToNewDeploymentState(ctx context.Context,
 
 // markAppDBAsBackingProject will configure the AppDB project to be read only. Errors are ignored
 // if the OpsManager version does not support this feature.
-func markAppDBAsBackingProject(conn om.Connection, log *zap.SugaredLogger) error {
+func markAppDBAsBackingProject(ctx context.Context, conn om.Connection, log *zap.SugaredLogger) error {
 	log.Debugf("Configuring the project as a backing database project.")
-	err := conn.MarkProjectAsBackingDatabase(om.AppDBDatabaseType)
+	err := conn.MarkProjectAsBackingDatabase(ctx, om.AppDBDatabaseType)
 	if err != nil {
 		if apiErr, ok := err.(*apierror.Error); ok {
 			opsManagerDoesNotSupportApi := apiErr.Status != nil && *apiErr.Status == 404 && apiErr.ErrorCode == "RESOURCE_NOT_FOUND"

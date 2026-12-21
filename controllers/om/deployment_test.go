@@ -143,14 +143,79 @@ func TestMergeReplicaSet_MergeFirstProcess(t *testing.T) {
 
 func TestConfigureSSL_Deployment(t *testing.T) {
 	d := Deployment{}
-	d.ConfigureTLS(&mdbv1.Security{TLSConfig: &mdbv1.TLSConfig{Enabled: true}}, util.CAFilePathInContainer)
-	expectedSSLConfig := map[string]interface{}{
+	d.ConfigureTLS(&mdbv1.Security{TLSConfig: &mdbv1.TLSConfig{Enabled: true}}, util.CAFilePathInContainer, "")
+	expectedSSLConfig := map[string]any{
 		"CAFilePath": "/mongodb-automation/ca.pem",
 	}
-	assert.Equal(t, expectedSSLConfig, d["tls"].(map[string]interface{}))
+	assert.Equal(t, expectedSSLConfig, d["tls"].(map[string]any))
 
-	d.ConfigureTLS(&mdbv1.Security{}, util.CAFilePathInContainer)
+	d.ConfigureTLS(&mdbv1.Security{}, util.CAFilePathInContainer, "")
 	assert.Equal(t, d["tls"], map[string]any{"clientCertificateMode": string(automationconfig.ClientCertificateModeOptional)})
+}
+
+func TestConfigureTLS_ManagedCertificate(t *testing.T) {
+	managed := &mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}
+	serverCAPath := util.TLSCaMountPath + "/SERVERHASH"
+	clientCAPath := util.TLSClusterCaMountPath + "/CLIENTHASH"
+
+	t.Run("hashed server and client CA paths are set", func(t *testing.T) {
+		d := Deployment{}
+		d.ConfigureTLS(managed, serverCAPath, clientCAPath)
+		tlsConfig := d["tls"].(map[string]any)
+		assert.Equal(t, "/mongodb-automation/tls/ca/SERVERHASH", tlsConfig["CAFilePath"])
+		assert.Equal(t, "/mongodb-automation/tls/clusterca/CLIENTHASH", tlsConfig["clusterCAFilePath"])
+	})
+
+	t.Run("no clusterCAFilePath without client certs", func(t *testing.T) {
+		d := Deployment{}
+		d.ConfigureTLS(managed, serverCAPath, "")
+		tlsConfig := d["tls"].(map[string]any)
+		assert.Equal(t, serverCAPath, tlsConfig["CAFilePath"])
+		assert.NotContains(t, tlsConfig, "clusterCAFilePath")
+	})
+
+	t.Run("a new client CA path replaces the previous one", func(t *testing.T) {
+		d := Deployment{"tls": map[string]any{"clusterCAFilePath": util.TLSClusterCaMountPath + "/OLDHASH"}}
+		d.ConfigureTLS(managed, serverCAPath, clientCAPath)
+		assert.Equal(t, clientCAPath, d["tls"].(map[string]any)["clusterCAFilePath"])
+	})
+}
+
+// TestConfigureTLS_RemovesTheManagedClientCAPath covers a deployment that stops using the
+// operator-managed client CA, for example when managedCertificate is removed to go back to legacy
+// TLS. The automation config read from Ops Manager still has the path, and it has to go, because
+// the pods no longer mount that CA.
+func TestConfigureTLS_RemovesTheManagedClientCAPath(t *testing.T) {
+	legacy := &mdbv1.Security{TLSConfig: &mdbv1.TLSConfig{Enabled: true, CA: "issuer-ca"}}
+	legacyCAPath := util.TLSCaMountPath + "/ca-pem"
+
+	t.Run("the path the operator wrote is removed", func(t *testing.T) {
+		d := Deployment{"tls": map[string]any{
+			"CAFilePath":            util.TLSCaMountPath + "/SERVERHASH",
+			"clusterCAFilePath":     util.TLSClusterCaMountPath + "/CLIENTHASH",
+			"clientCertificateMode": "REQUIRE",
+		}}
+		d.ConfigureTLS(legacy, legacyCAPath, "")
+		assert.Equal(t, map[string]any{"CAFilePath": legacyCAPath, "clientCertificateMode": "REQUIRE"}, d["tls"])
+	})
+
+	t.Run("a managed deployment that no longer needs client certificates", func(t *testing.T) {
+		d := Deployment{"tls": map[string]any{"clusterCAFilePath": util.TLSClusterCaMountPath + "/CLIENTHASH"}}
+		d.ConfigureTLS(&mdbv1.Security{ManagedCertificate: &mdbv1.ManagedCertificate{}}, util.TLSCaMountPath+"/SERVERHASH", "")
+		assert.NotContains(t, d["tls"], "clusterCAFilePath")
+	})
+
+	t.Run("a path the operator did not write is kept", func(t *testing.T) {
+		d := Deployment{"tls": map[string]any{"clusterCAFilePath": "/etc/custom/client-ca.pem"}}
+		d.ConfigureTLS(legacy, legacyCAPath, "")
+		assert.Equal(t, "/etc/custom/client-ca.pem", d["tls"].(map[string]any)["clusterCAFilePath"])
+	})
+
+	t.Run("a deployment without the path is unchanged", func(t *testing.T) {
+		d := Deployment{"tls": map[string]any{"CAFilePath": legacyCAPath}}
+		d.ConfigureTLS(legacy, legacyCAPath, "")
+		assert.Equal(t, map[string]any{"CAFilePath": legacyCAPath}, d["tls"])
+	})
 }
 
 // TestMergeDeployment_BigReplicaset ensures that adding a big replica set (> 7 members) works correctly and no more than
@@ -519,10 +584,10 @@ func TestConfigureMonitoring(t *testing.T) {
 	d.MergeReplicaSet(rs0, nil, nil, nil, zap.S())
 	d.ConfigureMonitoring(zap.S(), false, util.CAFilePathInContainer)
 
-	expectedMonitoringVersions := []interface{}{
-		map[string]interface{}{"hostname": "my-rs-0.some.host", "name": MonitoringAgentDefaultVersion},
-		map[string]interface{}{"hostname": "my-rs-1.some.host", "name": MonitoringAgentDefaultVersion},
-		map[string]interface{}{"hostname": "my-rs-2.some.host", "name": MonitoringAgentDefaultVersion},
+	expectedMonitoringVersions := []any{
+		map[string]any{"hostname": "my-rs-0.some.host", "name": MonitoringAgentDefaultVersion},
+		map[string]any{"hostname": "my-rs-1.some.host", "name": MonitoringAgentDefaultVersion},
+		map[string]any{"hostname": "my-rs-2.some.host", "name": MonitoringAgentDefaultVersion},
 	}
 	assert.Equal(t, expectedMonitoringVersions, d.getMonitoringVersions())
 
@@ -543,10 +608,10 @@ func TestConfigureMonitoringTls(t *testing.T) {
 		"sslTrustedServerCertificates": util.CAFilePathInContainer,
 	}
 
-	expectedMonitoringVersions := []interface{}{
-		map[string]interface{}{"hostname": "my-rs-0.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
-		map[string]interface{}{"hostname": "my-rs-1.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
-		map[string]interface{}{"hostname": "my-rs-2.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
+	expectedMonitoringVersions := []any{
+		map[string]any{"hostname": "my-rs-0.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
+		map[string]any{"hostname": "my-rs-1.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
+		map[string]any{"hostname": "my-rs-2.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
 	}
 	assert.Equal(t, expectedMonitoringVersions, d.getMonitoringVersions())
 
@@ -567,19 +632,19 @@ func TestConfigureMonitoringTLSDisable(t *testing.T) {
 		"useSslForAllConnections":      "true",
 		"sslTrustedServerCertificates": util.CAFilePathInContainer,
 	}
-	expectedMonitoringVersionsWithTls := []interface{}{
-		map[string]interface{}{"hostname": "my-rs-0.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
-		map[string]interface{}{"hostname": "my-rs-1.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
-		map[string]interface{}{"hostname": "my-rs-2.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
+	expectedMonitoringVersionsWithTls := []any{
+		map[string]any{"hostname": "my-rs-0.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
+		map[string]any{"hostname": "my-rs-1.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
+		map[string]any{"hostname": "my-rs-2.some.host", "name": MonitoringAgentDefaultVersion, "additionalParams": expectedAdditionalParams},
 	}
 	assert.Equal(t, expectedMonitoringVersionsWithTls, d.getMonitoringVersions())
 
 	// disabling TLS should clear additionalParams (CLOUDP-351614)
 	d.ConfigureMonitoring(zap.S(), false, util.CAFilePathInContainer)
-	expectedMonitoringVersionsWithoutTls := []interface{}{
-		map[string]interface{}{"hostname": "my-rs-0.some.host", "name": MonitoringAgentDefaultVersion},
-		map[string]interface{}{"hostname": "my-rs-1.some.host", "name": MonitoringAgentDefaultVersion},
-		map[string]interface{}{"hostname": "my-rs-2.some.host", "name": MonitoringAgentDefaultVersion},
+	expectedMonitoringVersionsWithoutTls := []any{
+		map[string]any{"hostname": "my-rs-0.some.host", "name": MonitoringAgentDefaultVersion},
+		map[string]any{"hostname": "my-rs-1.some.host", "name": MonitoringAgentDefaultVersion},
+		map[string]any{"hostname": "my-rs-2.some.host", "name": MonitoringAgentDefaultVersion},
 	}
 	assert.Equal(t, expectedMonitoringVersionsWithoutTls, d.getMonitoringVersions())
 }
@@ -591,10 +656,10 @@ func TestConfigureBackup(t *testing.T) {
 	d.MergeReplicaSet(rs0, nil, nil, nil, zap.S())
 	d.ConfigureBackup(zap.S())
 
-	expectedBackupVersions := []interface{}{
-		map[string]interface{}{"hostname": "my-rs-0.some.host", "name": BackupAgentDefaultVersion},
-		map[string]interface{}{"hostname": "my-rs-1.some.host", "name": BackupAgentDefaultVersion},
-		map[string]interface{}{"hostname": "my-rs-2.some.host", "name": BackupAgentDefaultVersion},
+	expectedBackupVersions := []any{
+		map[string]any{"hostname": "my-rs-0.some.host", "name": BackupAgentDefaultVersion},
+		map[string]any{"hostname": "my-rs-1.some.host", "name": BackupAgentDefaultVersion},
+		map[string]any{"hostname": "my-rs-2.some.host", "name": BackupAgentDefaultVersion},
 	}
 	assert.Equal(t, expectedBackupVersions, d.getBackupVersions())
 
@@ -757,7 +822,7 @@ func createShardsSpecificNumberOfMongods(count int, name string) []ReplicaSetWit
 
 func createSpecificNumberOfShardsAndMongods(countShards, countMongods int, name string) []ReplicaSetWithProcesses {
 	shards := make([]ReplicaSetWithProcesses, countShards)
-	for i := 0; i < countShards; i++ {
+	for i := range countShards {
 		rsName := fmt.Sprintf("%s-%d", name, i)
 		options := make([]automationconfig.MemberOptions, countMongods)
 		shards[i] = NewReplicaSetWithProcesses(
@@ -787,7 +852,7 @@ func createStandalone() Process {
 func createMongosProcesses(num int, name, clusterName string) []Process {
 	mongosProcesses := make([]Process, num)
 
-	for i := 0; i < num; i++ {
+	for i := range num {
 		idx := strconv.Itoa(i)
 		mongosProcesses[i] = NewMongosProcess(name+idx, "mongoS"+idx+".some.host", "fake-mongoDBImage", false, &mdbv1.AdditionalMongodConfig{}, defaultMongoDBVersioned("3.6.3"), "", nil, "", architectures.NonStatic)
 		if clusterName != "" {
@@ -804,7 +869,7 @@ func createReplicaSetProcesses(rsName string) []Process {
 func createReplicaSetProcessesCount(count int, rsName string) []Process {
 	rsMembers := make([]Process, count)
 
-	for i := 0; i < count; i++ {
+	for i := range count {
 		rsMembers[i] = NewMongodProcess(fmt.Sprintf("%s-%d", rsName, i), fmt.Sprintf("%s-%d.some.host", rsName, i), "fake-mongoDBImage", false, &mdbv1.AdditionalMongodConfig{}, defaultMongoDBVersioned("3.6.3"), "", nil, "", architectures.NonStatic)
 		// Note that we don't specify the replicaset config for process
 	}
@@ -814,7 +879,7 @@ func createReplicaSetProcessesCount(count int, rsName string) []Process {
 func createReplicaSetProcessesCountEnt(count int, rsName string) []Process {
 	rsMembers := make([]Process, count)
 
-	for i := 0; i < count; i++ {
+	for i := range count {
 		rsMembers[i] = NewMongodProcess(fmt.Sprintf("%s-%d", rsName, i), fmt.Sprintf("%s-%d.some.host", rsName, i), "fake-mongoDBImage", false, &mdbv1.AdditionalMongodConfig{}, defaultMongoDBVersioned("3.6.3-ent"), "", nil, "", architectures.NonStatic)
 		// Note that we don't specify the replicaset config for process
 	}
@@ -1008,7 +1073,7 @@ func TestLimitVotingMembers_AppliesNormallyWhenNoExternalMembers(t *testing.T) {
 	got := d.getReplicaSetByName("my-rs").Members()
 	require.Len(t, got, 8)
 	// First 7 still voting, 8th zeroed by the legacy auto-adjust
-	for i := 0; i < 7; i++ {
+	for i := range 7 {
 		assert.Equal(t, 1, got[i].Votes(), "member %d should still be voting", i)
 	}
 	assert.Equal(t, 0, got[7].Votes(), "8th member should be zeroed")

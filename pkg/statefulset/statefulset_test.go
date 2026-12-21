@@ -8,7 +8,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 )
@@ -17,10 +16,6 @@ const (
 	TestNamespace = "test-ns"
 	TestName      = "test-name"
 )
-
-func int64Ref(i int64) *int64 {
-	return &i
-}
 
 func TestGetContainerIndexByName(t *testing.T) {
 	containers := []corev1.Container{
@@ -114,9 +109,7 @@ func TestAddVolumeAndMount(t *testing.T) {
 
 func TestAddVolumeClaimTemplates(t *testing.T) {
 	claim := corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "claim-0",
-		},
+		Name: "claim-0",
 	}
 	mount := corev1.VolumeMount{
 		Name: "mount-0",
@@ -188,9 +181,9 @@ func getDefaultContainer() corev1.Container {
 		Name:  "container-0",
 		Image: "image-0",
 		ReadinessProbe: &corev1.Probe{
-			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+			HTTPGet: &corev1.HTTPGetAction{
 				Path: "/foo",
-			}},
+			},
 			PeriodSeconds: 10,
 		},
 		VolumeMounts: []corev1.VolumeMount{
@@ -212,18 +205,16 @@ func getDefaultPodSpec() corev1.PodTemplateSpec {
 	initContainer := getDefaultContainer()
 	initContainer.Name = "init-container-default"
 	return corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "my-default-name",
-			Namespace: "my-default-namespace",
-			Labels:    map[string]string{"app": "operator"},
-		},
+		Name:      "my-default-name",
+		Namespace: "my-default-namespace",
+		Labels:    map[string]string{"app": "operator"},
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
 				"node-0": "node-0",
 			},
 			ServiceAccountName:            "my-default-service-account",
-			TerminationGracePeriodSeconds: int64Ref(12),
-			ActiveDeadlineSeconds:         int64Ref(10),
+			TerminationGracePeriodSeconds: new(int64(12)),
+			ActiveDeadlineSeconds:         new(int64(10)),
 			Containers:                    []corev1.Container{getDefaultContainer()},
 			InitContainers:                []corev1.Container{initContainer},
 			Affinity:                      affinity("hostname", "default"),
@@ -254,15 +245,13 @@ func getCustomPodSpec() corev1.PodTemplateSpec {
 	initContainer := getCustomContainer()
 	initContainer.Name = "init-container-custom"
 	return corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Labels: map[string]string{"custom": "some"},
-		},
+		Labels: map[string]string{"custom": "some"},
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
 				"node-1": "node-1",
 			},
 			ServiceAccountName:            "my-service-account-override",
-			TerminationGracePeriodSeconds: int64Ref(11),
+			TerminationGracePeriodSeconds: new(int64(11)),
 			NodeName:                      "my-node-name",
 			RestartPolicy:                 corev1.RestartPolicyAlways,
 			Containers:                    []corev1.Container{getCustomContainer()},
@@ -278,11 +267,11 @@ func TestMergePodSpecsEmptyCustom(t *testing.T) {
 
 	mergedPodTemplateSpec := merge.PodTemplateSpecs(defaultPodSpec, customPodSpecTemplate)
 	assert.Equal(t, "my-default-service-account", mergedPodTemplateSpec.Spec.ServiceAccountName)
-	assert.Equal(t, int64Ref(12), mergedPodTemplateSpec.Spec.TerminationGracePeriodSeconds)
+	assert.Equal(t, new(int64(12)), mergedPodTemplateSpec.Spec.TerminationGracePeriodSeconds)
 
 	assert.Equal(t, "my-default-name", mergedPodTemplateSpec.Name)
 	assert.Equal(t, "my-default-namespace", mergedPodTemplateSpec.Namespace)
-	assert.Equal(t, int64Ref(10), mergedPodTemplateSpec.Spec.ActiveDeadlineSeconds)
+	assert.Equal(t, new(int64(10)), mergedPodTemplateSpec.Spec.ActiveDeadlineSeconds)
 
 	// ensure collections have been merged
 	assert.Contains(t, mergedPodTemplateSpec.Spec.NodeSelector, "node-0")
@@ -301,7 +290,7 @@ func TestMergePodSpecsEmptyDefault(t *testing.T) {
 	mergedPodTemplateSpec := merge.PodTemplateSpecs(customPodSpecTemplate, defaultPodSpec)
 
 	assert.Equal(t, "my-service-account-override", mergedPodTemplateSpec.Spec.ServiceAccountName)
-	assert.Equal(t, int64Ref(11), mergedPodTemplateSpec.Spec.TerminationGracePeriodSeconds)
+	assert.Equal(t, new(int64(11)), mergedPodTemplateSpec.Spec.TerminationGracePeriodSeconds)
 	assert.Equal(t, "my-node-name", mergedPodTemplateSpec.Spec.NodeName)
 	assert.Equal(t, corev1.RestartPolicy("Always"), mergedPodTemplateSpec.Spec.RestartPolicy)
 
@@ -319,18 +308,18 @@ func TestMergePodSpecsBoth(t *testing.T) {
 	var mergedPodTemplateSpec corev1.PodTemplateSpec
 
 	// multiple merges must give the same result
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		mergedPodTemplateSpec = merge.PodTemplateSpecs(defaultPodSpec, customPodSpecTemplate)
 		// ensure values that were specified in the custom pod spec template remain unchanged
 		assert.Equal(t, "my-service-account-override", mergedPodTemplateSpec.Spec.ServiceAccountName)
-		assert.Equal(t, int64Ref(11), mergedPodTemplateSpec.Spec.TerminationGracePeriodSeconds)
+		assert.Equal(t, new(int64(11)), mergedPodTemplateSpec.Spec.TerminationGracePeriodSeconds)
 		assert.Equal(t, "my-node-name", mergedPodTemplateSpec.Spec.NodeName)
 		assert.Equal(t, corev1.RestartPolicy("Always"), mergedPodTemplateSpec.Spec.RestartPolicy)
 
 		// ensure values from the default pod spec template have been merged in
 		assert.Equal(t, "my-default-name", mergedPodTemplateSpec.Name)
 		assert.Equal(t, "my-default-namespace", mergedPodTemplateSpec.Namespace)
-		assert.Equal(t, int64Ref(10), mergedPodTemplateSpec.Spec.ActiveDeadlineSeconds)
+		assert.Equal(t, new(int64(10)), mergedPodTemplateSpec.Spec.ActiveDeadlineSeconds)
 
 		// ensure collections have been merged
 		assert.Contains(t, mergedPodTemplateSpec.Spec.NodeSelector, "node-0")
@@ -371,14 +360,14 @@ func TestMergeSpec(t *testing.T) {
 	t.Run("Change terminationGracePeriodSeconds", func(t *testing.T) {
 		sts, err := defaultStatefulSetBuilder().Build()
 		assert.NoError(t, err)
-		sts.Spec.Template.Spec.TerminationGracePeriodSeconds = int64Ref(30)
+		sts.Spec.Template.Spec.TerminationGracePeriodSeconds = new(int64(30))
 		customSts, err := defaultStatefulSetBuilder().SetPodTemplateSpec(podTemplateWithContainers([]corev1.Container{{Name: "container-0"}})).Build()
-		sts.Spec.Template.Spec.TerminationGracePeriodSeconds = int64Ref(600)
+		sts.Spec.Template.Spec.TerminationGracePeriodSeconds = new(int64(600))
 		assert.NoError(t, err)
 
 		mergedSpec := merge.StatefulSetSpecs(sts.Spec, customSts.Spec)
 		assert.Contains(t, mergedSpec.Template.Spec.Containers, corev1.Container{Name: "container-0"})
-		assert.Equal(t, mergedSpec.Template.Spec.TerminationGracePeriodSeconds, int64Ref(600))
+		assert.Equal(t, mergedSpec.Template.Spec.TerminationGracePeriodSeconds, new(int64(600)))
 	})
 	t.Run("Containers are added to existing list", func(t *testing.T) {
 		sts, err := defaultStatefulSetBuilder().SetPodTemplateSpec(podTemplateWithContainers([]corev1.Container{{Name: "container-0"}})).Build()
@@ -406,9 +395,7 @@ func TestMergeSpec(t *testing.T) {
 		sts, err := defaultStatefulSetBuilder().Build()
 		assert.NoError(t, err)
 		customSts, err := defaultStatefulSetBuilder().AddVolumeClaimTemplates([]corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "my-volume-claim",
-			},
+			Name: "my-volume-claim",
 		}}).Build()
 		assert.NoError(t, err)
 
@@ -418,16 +405,12 @@ func TestMergeSpec(t *testing.T) {
 	})
 	t.Run("Volume Claim Templates are added to existing StatefulSet", func(t *testing.T) {
 		sts, err := defaultStatefulSetBuilder().AddVolumeClaimTemplates([]corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "my-volume-claim-0",
-			},
+			Name: "my-volume-claim-0",
 		}}).Build()
 
 		assert.NoError(t, err)
 		customSts, err := defaultStatefulSetBuilder().AddVolumeClaimTemplates([]corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "my-volume-claim-1",
-			},
+			Name: "my-volume-claim-1",
 		}}).Build()
 		assert.NoError(t, err)
 
@@ -439,18 +422,14 @@ func TestMergeSpec(t *testing.T) {
 
 	t.Run("Volume Claim Templates are changed by name", func(t *testing.T) {
 		sts, err := defaultStatefulSetBuilder().AddVolumeClaimTemplates([]corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "my-volume-claim-0",
-				Namespace: "first-ns",
-			},
+			Name:      "my-volume-claim-0",
+			Namespace: "first-ns",
 		}}).Build()
 
 		assert.NoError(t, err)
 		customSts, err := defaultStatefulSetBuilder().AddVolumeClaimTemplates([]corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "my-volume-claim-0",
-				Namespace: "new-ns",
-			},
+			Name:      "my-volume-claim-0",
+			Namespace: "new-ns",
 		}}).Build()
 		assert.NoError(t, err)
 

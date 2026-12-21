@@ -8,7 +8,7 @@ from kubetester.awss3client import AwsS3Client
 from kubetester.certs import create_sharded_cluster_certs
 from kubetester.kubetester import ensure_ent_version
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import get_default_architecture, run_periodically
+from kubetester.kubetester import get_configured_default_architecture, run_periodically
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_user import MongoDBUser
 from kubetester.opsmanager import MongoDBOpsManager
@@ -56,7 +56,7 @@ def catalog_source(namespace: str, version_id: str):
 
 @fixture
 def subscription(namespace: str, catalog_source: CustomObject, operator_installation_config: dict[str, str]):
-    static_value = get_default_architecture()
+    static_value = get_configured_default_architecture()
     base_env_vars = [
         {"name": "MANAGED_SECURITY_CONTEXT", "value": "false"},
         {"name": "OPERATOR_ENV", "value": "dev"},
@@ -136,7 +136,6 @@ def test_create_om(
     ops_manager.set_version(custom_version)
     ops_manager.set_appdb_version(custom_appdb_version)
     ops_manager.allow_mdb_rc_versions()
-
     ops_manager.update()
 
 

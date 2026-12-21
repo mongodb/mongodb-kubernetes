@@ -26,6 +26,7 @@ from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 from kubernetes.stream import stream
 from kubetester.crypto import wait_for_certs_to_be_issued
+from kubetester.kube_proxy import cluster_proxy_url
 from opentelemetry import trace
 from requests.auth import HTTPBasicAuth, HTTPDigestAuth
 from tests import test_logger
@@ -78,42 +79,102 @@ def is_multi_cluster():
 
 
 def is_default_architecture_static() -> bool:
-    return os.getenv("MDB_DEFAULT_ARCHITECTURE", "non-static") == "static"
+    return get_default_architecture() in {"static", "static-ga"}
 
 
-def assert_container_count_with_static(current_container_count: int, expected_counter_without_static: int):
-    if is_default_architecture_static():
-        assert current_container_count == expected_counter_without_static + 1
-    else:
-        assert current_container_count == expected_counter_without_static
+def get_configured_default_architecture() -> str:
+    return os.getenv("MDB_DEFAULT_ARCHITECTURE", "non-static")
 
 
 def get_default_architecture() -> str:
-    return "static" if is_default_architecture_static() else "non-static"
+    architecture = get_configured_default_architecture()
+    if architecture == "static" and os.getenv("MDB_STATIC_GA_INTERNAL", "false").lower() == "true":
+        return "static-ga"
+    return architecture
+
+
+def with_custom_env_var(config: dict[str, str], name: str, value: str) -> dict[str, str]:
+    """Add one operator custom environment variable and keep the ones the config already carries.
+
+    The Helm value ``customEnvVars`` holds the whole list in one string, separated by "\\&". A caller that wants one
+    extra variable must merge instead of replacing the list, or it silently drops markers another fixture set.
+    """
+    separator = r"\&"
+    entries = [entry for entry in (config.get("customEnvVars") or "").split(separator) if entry]
+    entries = [entry for entry in entries if entry.split("=", 1)[0] != name]
+    entries.append(f"{name}={value}")
+    config["customEnvVars"] = separator.join(entries)
+    return config
+
+
+def released_agent_config(config: dict[str, str]) -> dict[str, str]:
+    """Start official-operator upgrade tests on the released agent and legacy static.
+
+    The last released chart predates static-ga and may predate the proxy-capable agent.
+    """
+    config = config.copy()
+    config["agent.customAgentUrl"] = ""
+    with_custom_env_var(config, "MDB_STATIC_GA_INTERNAL", "false")
+    if config.get("operator.mdbDefaultArchitecture") == "static-ga":
+        config["operator.mdbDefaultArchitecture"] = "static"
+    return config
+
+
+def with_static_ga_internal(config: dict[str, str]) -> dict[str, str]:
+    """Select static-ga through the internal operator switch.
+
+    The test vocabulary keeps ``operator.mdbDefaultArchitecture=static-ga``. The operator accepts only
+    ``static`` and ``non-static`` for that public value. It promotes ``static`` to static-ga when
+    ``MDB_STATIC_GA_INTERNAL`` is true.
+    """
+    config = config.copy()
+    if config.get("operator.mdbDefaultArchitecture") != "static-ga":
+        return config
+    config["operator.mdbDefaultArchitecture"] = "static"
+    return with_custom_env_var(config, "MDB_STATIC_GA_INTERNAL", "true")
+
+
+def get_migration_target_architecture() -> str:
+    architecture = get_default_architecture()
+    if architecture == "non-static":
+        return "static"
+    if architecture in {"static", "static-ga"}:
+        return "non-static"
+    raise ValueError(f"unsupported default architecture: {architecture}")
+
+
+def get_default_image_type() -> str:
+    return os.getenv("MDB_DEFAULT_IMAGE_TYPE") or "ubi9"
+
+
+def get_default_appdb_image_type() -> str:
+    """AppDB honours MDB_DEFAULT_IMAGE_TYPE in both architectures; when unset it falls back to ubi9 for static and
+    ubi8 for non-static."""
+    return os.getenv("MDB_DEFAULT_IMAGE_TYPE") or ("ubi9" if is_default_architecture_static() else "ubi8")
 
 
 def assert_statefulset_architecture(statefulset: client.V1StatefulSet, architecture: str):
+    """Assert that the statefulset is configured with the expected architecture.
+
+    The pod shape per architecture is asserted by the operator's own unit tests. This helper checks the label the
+    operator puts on the Agent container, which is what tells the two static architectures apart.
     """
-    Asserts that the statefulset is configured with the expected architecture.
-    """
-    agent_container = next((c for c in statefulset.spec.template.spec.containers if c.name == "mongodb-agent"), None)
+    pod_spec = statefulset.spec.template.spec
+    agent_container = next((c for c in pod_spec.containers if c.name == "mongodb-agent"), None)
     if architecture == "non-static":
-        # In non-static architecture expect agent container to not be present
+        # The non-static pod runs the agent from the database container.
         assert agent_container is None
-    else:
-        # In static architecture we expect agent container to be present
-        # and contain static environment variable which
-        # instructs the agent launcher script to not download binaries
-        assert agent_container is not None
-        static_env_var = next(
-            (env for env in agent_container.env if env.name == "MDB_STATIC_CONTAINERS_ARCHITECTURE"), None
-        )
-        assert static_env_var is not None and static_env_var.value == "true"
+        return
+
+    assert agent_container is not None
+    env = {item.name: item.value for item in agent_container.env}
+    # The released operator labels its resources "static", the static-ga operator labels them "static-ga".
+    assert env.get("MDB_STATIC_CONTAINERS_ARCHITECTURE") == ("true" if architecture == "static" else "static-ga")
 
 
 skip_if_static_containers = pytest.mark.skipif(
-    is_default_architecture_static(),
-    reason="Skip if this test is executed using the Static Containers architecture",
+    get_default_architecture() == "static",
+    reason="Skip if this test is executed using the legacy Static Containers architecture",
 )
 
 skip_if_local = pytest.mark.skipif(running_locally(), reason="Only run in Kubernetes cluster")
@@ -123,6 +184,12 @@ skip_if_single_cluster = pytest.mark.skipif(not is_multi_cluster(), reason="Only
 SLEEP_TIME = 2
 # no timeout (loop forever)
 INFINITY = -1
+
+
+def kube_config_proxy_url(config_file: str, context: Optional[str] = None) -> Optional[str]:
+    "The proxy-url of the cluster of a context in a kubeconfig file (or a list of them), which the client ignores."
+    merger = config.kube_config.KubeConfigMerger(config_file)
+    return next(filter(None, (cluster_proxy_url(raw, context) for raw in merger.config_files.values())), None)
 
 
 class KubernetesTester(object):
@@ -240,11 +307,6 @@ class KubernetesTester(object):
         return cls.clients("corev1", api_client=api_client).read_namespaced_pod_log(
             name=name, namespace=namespace, container=container
         )
-
-    @classmethod
-    def read_operator_pod(cls, namespace: str) -> Dict[str, str]:
-        label_selector = "app.kubernetes.io/name=mongodb-enterprise-operator"
-        return cls.read_pod_labels(namespace, label_selector).items[0]
 
     @classmethod
     def read_pod_labels(cls, namespace: str, label_selector: Optional[str] = None):
@@ -408,6 +470,11 @@ class KubernetesTester(object):
             config.load_kube_config()
         except Exception:
             config.load_incluster_config()
+        else:
+            if proxy_url := kube_config_proxy_url(config.kube_config.KUBE_CONFIG_DEFAULT_LOCATION):
+                configuration = client.Configuration.get_default_copy()
+                configuration.proxy = proxy_url
+                client.Configuration.set_default(configuration)
 
     @staticmethod
     def get_namespace():
@@ -506,7 +573,6 @@ class KubernetesTester(object):
         KubernetesTester.create_custom_resource_from_object(
             namespace,
             resource,
-            exception_reason=section.get("exception", None),
             patch=section.get("patch", None),
         )
 
@@ -518,7 +584,6 @@ class KubernetesTester(object):
             name, kind = KubernetesTester.create_custom_resource_from_object(
                 namespace,
                 res,
-                exception_reason=section.get("exception", None),
                 patch=section.get("patch", None),
             )
 
@@ -536,8 +601,8 @@ class KubernetesTester(object):
         return KubernetesTester.create_custom_resource_from_object(namespace, resource)
 
     @staticmethod
-    def create_mongodb_from_object(namespace, resource, exception_reason=None, patch=None):
-        name, kind = KubernetesTester.create_custom_resource_from_object(namespace, resource, exception_reason, patch)
+    def create_mongodb_from_object(namespace, resource, patch=None):
+        name, kind = KubernetesTester.create_custom_resource_from_object(namespace, resource, patch)
         KubernetesTester.namespace = namespace
         KubernetesTester.name = name
         KubernetesTester.kind = kind
@@ -546,7 +611,6 @@ class KubernetesTester(object):
     def create_custom_resource_from_object(
         namespace,
         resource,
-        exception_reason=None,
         patch=None,
         api_client: Optional[client.ApiClient] = None,
     ):
@@ -566,7 +630,6 @@ class KubernetesTester(object):
 
         print("Creating resource {} {} {}".format(kind, name, "(" + res_type + ")" if kind == "MongoDb" else ""))
 
-        # TODO move "wait for exception" logic to a generic function and reuse for create/update/delete
         try:
             KubernetesTester.clients("customv1", api_client=api_client).create_namespaced_custom_object(
                 group, version, namespace, plural(kind), resource
@@ -577,36 +640,8 @@ class KubernetesTester(object):
                     group, version, namespace, plural(kind), name, resource
                 )
             else:
-                if isinstance(e.body, str):
-                    # In Kubernetes v1.16+ the result body is a json string that needs to be parsed, according to
-                    # whatever exception_reason was passed.
-                    try:
-                        body_json = json.loads(e.body)
-                    except json.decoder.JSONDecodeError:
-                        # The API did not return a JSON string
-                        pass
-                    else:
-                        reason = validation_reason_from_exception(exception_reason)
-
-                        if reason is not None:
-                            field = exception_reason.split()[0]
-                            for cause in body_json["details"]["causes"]:
-                                if cause["reason"] == reason and cause["field"] == field:
-                                    return None, None
-
-                if exception_reason:
-                    assert e.reason == exception_reason or exception_reason in e.body, "Real exception is: {}".format(e)
-                    print(
-                        '"{}" exception raised while creating the resource - this is expected!'.format(exception_reason)
-                    )
-                    return None, None
-
                 print("Failed to create a resource ({}): \n {}".format(e, resource))
                 raise
-
-        else:
-            if exception_reason:
-                raise AssertionError("Expected ApiException, but create operation succeeded!")
 
         print("Created resource {} {} {}".format(kind, name, "(" + res_type + ")" if kind == "MongoDb" else ""))
         return name, kind
@@ -1471,6 +1506,7 @@ def run_periodically(fn, *args, **kwargs):
     Calls `fn` until it succeeds or until the `timeout` is reached, every `sleep_time` seconds.
     If `timeout` is negative or zero, it never times out.
     Callable fn can return single bool (condition result) or tuple[bool, str] ([condition result, status message]).
+    The `name` keyword sets `mck.wait.name`, and defaults to the callable name.
 
     >>> run_periodically(lambda: time.sleep(5), timeout=3, sleep_time=2)
     False
@@ -1480,11 +1516,16 @@ def run_periodically(fn, *args, **kwargs):
     sleep_time = kwargs.get("sleep_time", SLEEP_TIME)
     timeout = kwargs.get("timeout", INFINITY)
     msg = kwargs.get("msg", None)
+    wait_name = kwargs.get("name", None) or getattr(fn, "__name__", type(fn).__name__)
+
+    span = trace.get_current_span()
+    span.set_attribute("mck.wait.name", wait_name)
+    span.set_attribute("mck.wait.timeout_s", timeout)
 
     start_time = current_milliseconds()
     end = start_time + (timeout * 1000)
-    callable_name = fn.__name__
     attempts = 0
+    last_message = None
 
     while current_milliseconds() < end or timeout <= 0:
         attempts += 1
@@ -1501,20 +1542,27 @@ def run_periodically(fn, *args, **kwargs):
         if fn_condition:
             print(
                 "{} executed successfully after {} seconds and {} attempts".format(
-                    callable_name, (current_milliseconds() - start_time) / 1000, attempts
+                    wait_name, (current_milliseconds() - start_time) / 1000, attempts
                 )
             )
+            span.set_attribute("mck.wait.attempts", attempts)
+            if fn_condition_msg is not None:
+                span.set_attribute("mck.wait.last_observed.message", str(fn_condition_msg))
             return True
+        last_message = fn_condition_msg
         if msg is not None:
             condition_msg = f": {fn_condition_msg}" if fn_condition_msg is not None else ""
             print(f"waiting for {msg}{condition_msg}...")
         time.sleep(sleep_time)
 
-    raise AssertionError(
-        "Timed out executing {} after {} seconds and {} attempt(s)".format(
-            callable_name, (current_milliseconds() - start_time) / 1000, attempts
-        )
+    error = "Timed out executing {} after {} seconds and {} attempt(s)".format(
+        wait_name, (current_milliseconds() - start_time) / 1000, attempts
     )
+    span.set_attribute("mck.wait.attempts", attempts)
+    if last_message is not None:
+        span.set_attribute("mck.wait.last_observed.message", str(last_message))
+    span.set_attribute("mck.wait.error", error)
+    raise AssertionError(error)
 
 
 def get_env_var_or_fail(name):
@@ -1666,18 +1714,6 @@ def get_pods(podname_format, qty=3):
 
 def decode_secret(data: Dict[str, str]) -> Dict[str, str]:
     return {k: b64decode(v).decode("utf-8") for (k, v) in data.items()}
-
-
-def validation_reason_from_exception(exception_msg):
-    reasons = [
-        ("in body is required", "FieldValueRequired"),
-        ("in body should be one of", "FieldValueNotSupported"),
-        ("in body must be of type", "FieldValueInvalid"),
-    ]
-
-    for reason in reasons:
-        if reason[0] in exception_msg:
-            return reason[1]
 
 
 def create_testing_namespace(

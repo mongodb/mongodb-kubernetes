@@ -11,7 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/pem"
@@ -138,9 +137,9 @@ func TestReadPemHashFromSecret(t *testing.T) {
 	ctx := context.Background()
 	name := "res-name"
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name + "-cert", Namespace: mock.TestNamespace},
-		Data:       map[string][]byte{"hello": []byte("world")},
-		Type:       corev1.SecretTypeTLS,
+		Name: name + "-cert", Namespace: mock.TestNamespace,
+		Data: map[string][]byte{"hello": []byte("world")},
+		Type: corev1.SecretTypeTLS,
 	}
 
 	assert.Empty(t, pem.ReadHashFromSecret(ctx, secrets.SecretClient{
@@ -167,9 +166,9 @@ func TestReadPemHashFromSecretOpaqueType(t *testing.T) {
 
 	name := "res-name"
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name + "-cert", Namespace: mock.TestNamespace},
-		Data:       map[string][]byte{"hello": []byte("world")},
-		Type:       corev1.SecretTypeOpaque,
+		Name: name + "-cert", Namespace: mock.TestNamespace,
+		Data: map[string][]byte{"hello": []byte("world")},
+		Type: corev1.SecretTypeOpaque,
 	}
 
 	assert.Empty(t, pem.ReadHashFromSecret(ctx, secrets.SecretClient{

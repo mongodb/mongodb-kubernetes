@@ -3,6 +3,8 @@ package multicluster
 import (
 	"fmt"
 
+	"go.uber.org/zap"
+
 	appsv1 "k8s.io/api/apps/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -13,6 +15,19 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 )
 
+// MultiClusterAgentSettingsSource returns the agent settings source of a multi-cluster member: the spec-level
+// StatefulSetConfiguration merged with the cluster-level override, as WithStsOverride merges it.
+func MultiClusterAgentSettingsSource(mdbm mdbmultiv1.MongoDBMultiCluster, clusterOverride *appsv1.StatefulSetSpec) construct.AgentSettingsSource {
+	stsSpec := appsv1.StatefulSetSpec{}
+	if mdbm.Spec.StatefulSetConfiguration != nil {
+		stsSpec = mdbm.Spec.StatefulSetConfiguration.SpecWrapper.Spec
+	}
+	if clusterOverride != nil {
+		stsSpec = merge.StatefulSetSpecs(stsSpec, *clusterOverride)
+	}
+	return construct.AgentSettingsSource{Config: &mdbm.Spec.Agent, Override: &stsSpec}
+}
+
 func MultiClusterReplicaSetOptions(additionalOpts ...func(options *construct.DatabaseStatefulSetOptions)) func(mdbm mdbmultiv1.MongoDBMultiCluster) construct.DatabaseStatefulSetOptions {
 	return func(mdbm mdbmultiv1.MongoDBMultiCluster) construct.DatabaseStatefulSetOptions {
 		stsSpec := appsv1.StatefulSetSpec{}
@@ -20,18 +35,19 @@ func MultiClusterReplicaSetOptions(additionalOpts ...func(options *construct.Dat
 			stsSpec = mdbm.Spec.StatefulSetConfiguration.SpecWrapper.Spec
 		}
 		opts := construct.DatabaseStatefulSetOptions{
-			Name:                          mdbm.Name,
-			ServicePort:                   mdbm.Spec.GetAdditionalMongodConfig().GetPortOrDefault(),
-			Persistent:                    mdbm.Spec.Persistent,
-			AgentConfig:                   &mdbm.Spec.Agent,
-			PodSpec:                       construct.NewDefaultPodSpecWrapper(*mdbv1.NewMongoDbPodSpec()),
-			Labels:                        mdbm.GetOwnerLabels(),
-			OwnerReference:                nil,
-			MultiClusterMode:              true,
-			HostNameOverrideConfigmapName: mdbm.GetHostNameOverrideConfigmapName(),
-			StatefulSetSpecOverride:       &stsSpec,
-			StsType:                       construct.MultiReplicaSet,
-			Annotations:                   handler.MultiClusterStatefulSetAnnotations(mdbm.Name),
+			Name:                    mdbm.Name,
+			ServicePort:             mdbm.Spec.GetAdditionalMongodConfig().GetPortOrDefault(),
+			Persistent:              mdbm.Spec.Persistent,
+			AgentConfig:             &mdbm.Spec.Agent,
+			PodSpec:                 construct.NewDefaultPodSpecWrapper(*mdbv1.NewMongoDbPodSpec()),
+			Labels:                  mdbm.Labels,
+			StsLabels:               mdbm.GetOwnerLabels(),
+			OwnerReference:          nil,
+			MultiClusterMode:        true,
+			StatefulSetSpecOverride: &stsSpec,
+			StsType:                 construct.MultiReplicaSet,
+			DownloadBase:            mdbm.Spec.GetDownloadBase(),
+			Annotations:             handler.MultiClusterStatefulSetAnnotations(mdbm.Name),
 		}
 		for _, opt := range additionalOpts {
 			opt(&opts)
@@ -44,6 +60,13 @@ func MultiClusterReplicaSetOptions(additionalOpts ...func(options *construct.Dat
 func WithServiceName(serviceName string) func(options *construct.DatabaseStatefulSetOptions) {
 	return func(options *construct.DatabaseStatefulSetOptions) {
 		options.ServiceName = serviceName
+	}
+}
+
+// WithAgentHostnameOverride sets the hostname for one member cluster, whose external domain can differ from the others.
+func WithAgentHostnameOverride(hostname string) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.AgentHostnameOverride = hostname
 	}
 }
 
@@ -61,8 +84,7 @@ func WithMemberCount(memberCount int) func(options *construct.DatabaseStatefulSe
 
 func WithStsOverride(stsOverride *appsv1.StatefulSetSpec) func(options *construct.DatabaseStatefulSetOptions) {
 	return func(options *construct.DatabaseStatefulSetOptions) {
-		finalSpec := merge.StatefulSetSpecs(*options.StatefulSetSpecOverride, *stsOverride)
-		options.StatefulSetSpecOverride = &finalSpec
+		options.StatefulSetSpecOverride = new(merge.StatefulSetSpecs(*options.StatefulSetSpecOverride, *stsOverride))
 	}
 }
 
@@ -77,21 +99,11 @@ func PodLabel(mdbmName string) map[string]string {
 	}
 }
 
-func MultiClusterStatefulSet(mdbm mdbmultiv1.MongoDBMultiCluster, stsOptFunc func(mdbm mdbmultiv1.MongoDBMultiCluster) construct.DatabaseStatefulSetOptions) appsv1.StatefulSet {
+func MultiClusterStatefulSet(mdbm mdbmultiv1.MongoDBMultiCluster, stsOptFunc func(mdbm mdbmultiv1.MongoDBMultiCluster) construct.DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
 	stsOptions := stsOptFunc(mdbm)
-	dbSts := construct.DatabaseStatefulSetHelper(&mdbm, &stsOptions, nil)
+	return construct.DatabaseStatefulSetHelper(&mdbm, &stsOptions, log)
+}
 
-	if len(stsOptions.Annotations) > 0 {
-		dbSts.Annotations = merge.StringToStringMap(dbSts.Annotations, stsOptions.Annotations)
-	}
-
-	if len(stsOptions.Labels) > 0 {
-		dbSts.Labels = merge.StringToStringMap(dbSts.Labels, stsOptions.Labels)
-	}
-
-	if stsOptions.StatefulSetSpecOverride != nil {
-		dbSts.Spec = merge.StatefulSetSpecs(dbSts.Spec, *stsOptions.StatefulSetSpecOverride)
-	}
-
-	return dbSts
+func MultiClusterStatefulSetFromOptions(mdbm mdbmultiv1.MongoDBMultiCluster, stsOptions construct.DatabaseStatefulSetOptions, log *zap.SugaredLogger) appsv1.StatefulSet {
+	return construct.DatabaseStatefulSetHelper(&mdbm, &stsOptions, log)
 }

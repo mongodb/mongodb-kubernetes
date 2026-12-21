@@ -3,6 +3,7 @@ package secret
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 
@@ -144,23 +145,6 @@ func EnsureSecretWithKey(ctx context.Context, secretGetUpdateCreateDeleter GetUp
 	return string(existingSecret.Data[key]), nil
 }
 
-// CopySecret copies secret object(data) from one cluster client to another, the from and to cluster-client can belong to the same or different clusters
-func CopySecret(ctx context.Context, fromClient Getter, toClient GetUpdateCreator, sourceSecretNsName, destNsName types.NamespacedName) error {
-	s, err := fromClient.GetSecret(ctx, sourceSecretNsName)
-	if err != nil {
-		return err
-	}
-
-	secretCopy := Builder().
-		SetName(destNsName.Name).
-		SetNamespace(destNsName.Namespace).
-		SetByteData(s.Data).
-		SetDataType(s.Type).
-		Build()
-
-	return CreateOrUpdate(ctx, toClient, secretCopy)
-}
-
 // Exists return whether a secret with the given namespaced name exists
 func Exists(ctx context.Context, secretGetter Getter, nsName types.NamespacedName) (bool, error) {
 	_, err := secretGetter.GetSecret(ctx, nsName)
@@ -190,17 +174,38 @@ func CreateOrUpdateIfNeeded(ctx context.Context, getUpdateCreator GetUpdateCreat
 	oldSecret, err := getUpdateCreator.GetSecret(ctx, types.NamespacedName{Name: secret.Name, Namespace: secret.Namespace})
 	if err != nil {
 		if apiErrors.IsNotFound(err) {
-			return getUpdateCreator.CreateSecret(ctx, secret)
+			if createErr := getUpdateCreator.CreateSecret(ctx, secret); createErr != nil {
+				if !apiErrors.IsAlreadyExists(createErr) {
+					return createErr
+				}
+				// we are here, would mean that the earlier get failed (resource is not available) but there are chances
+				// that the cache was not caught up. if createErr says already exists, update the secret.
+				return updateExistingSecret(ctx, getUpdateCreator, secret)
+			}
+			return nil
 		}
 		return err
 	}
 
-	// Our secret builder never sets or uses secret.stringData, so we should only rely on secret.Data
-	if reflect.DeepEqual(secret.Data, oldSecret.Data) {
+	// Our secret builder never sets or uses secret.stringData, so we should only rely on secret.Data.
+	// Labels are compared too: a copy written before an ownership label existed has the same data,
+	// and skipping it would leave the label off.
+	if reflect.DeepEqual(secret.Data, oldSecret.Data) && maps.Equal(secret.Labels, oldSecret.Labels) {
 		return nil
 	}
 
 	// They are different so we need to update it
+	return getUpdateCreator.UpdateSecret(ctx, secret)
+}
+
+// updateExistingSecret updates the secret with the data of the one given, keeping the version of the
+// secret that is stored, which an update requires.
+func updateExistingSecret(ctx context.Context, getUpdateCreator GetUpdateCreator, secret corev1.Secret) error {
+	existing, err := getUpdateCreator.GetSecret(ctx, types.NamespacedName{Name: secret.Name, Namespace: secret.Namespace})
+	if err != nil {
+		return err
+	}
+	secret.ResourceVersion = existing.ResourceVersion
 	return getUpdateCreator.UpdateSecret(ctx, secret)
 }
 

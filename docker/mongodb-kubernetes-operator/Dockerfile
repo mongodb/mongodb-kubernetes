@@ -1,4 +1,4 @@
-FROM --platform=${BUILDPLATFORM} public.ecr.aws/docker/library/golang:1.26 AS builder
+FROM --platform=${BUILDPLATFORM} public.ecr.aws/docker/library/golang:1.27 AS builder
 
 ARG BUILDARCH
 ADD "https://github.com/stedolan/jq/releases/download/jq-1.8.1/jq-linux-${BUILDARCH}" /usr/local/bin/jq
@@ -13,7 +13,6 @@ COPY . /go/src/github.com/mongodb/mongodb-kubernetes
 
 ARG version
 ARG ldflag_version
-ARG log_automation_config_diff
 ARG use_race
 ARG TARGETOS
 ARG TARGETARCH
@@ -24,14 +23,12 @@ RUN mkdir /build && \
         CGO_ENABLED=1 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /build/mongodb-kubernetes-operator \
         -buildvcs=false \
         -race \
-        -ldflags=" -X github.com/mongodb/mongodb-kubernetes/pkg/util.OperatorVersion=${ldflag_version} \
-        -X github.com/mongodb/mongodb-kubernetes/pkg/util.LogAutomationConfigDiff=${log_automation_config_diff}"; \
+        -ldflags=" -X github.com/mongodb/mongodb-kubernetes/pkg/util.OperatorVersion=${ldflag_version}"; \
     else \
         echo "Building without race detector" && \
         CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /build/mongodb-kubernetes-operator \
         -buildvcs=false \
-        -ldflags="-s -w -X github.com/mongodb/mongodb-kubernetes/pkg/util.OperatorVersion=${ldflag_version} \
-        -X github.com/mongodb/mongodb-kubernetes/pkg/util.LogAutomationConfigDiff=${log_automation_config_diff}"; \
+        -ldflags="-s -w -X github.com/mongodb/mongodb-kubernetes/pkg/util.OperatorVersion=${ldflag_version}"; \
     fi
 
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \

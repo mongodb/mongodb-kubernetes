@@ -2,7 +2,6 @@ package test
 
 import (
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -30,42 +29,34 @@ func DefaultClusterBuilder() *ClusterBuilder {
 	}
 
 	spec := mdb.MongoDbSpec{
-		DbCommonSpec: mdb.DbCommonSpec{
-			Persistent: util.BooleanRef(false),
-			ConnectionSpec: mdb.ConnectionSpec{
-				SharedConnectionSpec: mdb.SharedConnectionSpec{
-					OpsManagerConfig: &mdb.PrivateCloudConfig{
-						ConfigMapRef: mdb.ConfigMapRef{
-							Name: mock.TestProjectConfigMapName,
-						},
-					},
-				},
-				Credentials: mock.TestCredentialsSecretName,
+		Persistent: new(false),
+		OpsManagerConfig: &mdb.PrivateCloudConfig{
+			ConfigMapRef: mdb.ConfigMapRef{
+				Name: mock.TestProjectConfigMapName,
 			},
-			Version:      "3.6.4",
-			ResourceType: mdb.ShardedCluster,
+		},
+		Credentials:  mock.TestCredentialsSecretName,
+		Version:      "3.6.4",
+		ResourceType: mdb.ShardedCluster,
 
-			Security: &mdb.Security{
-				TLSConfig: &mdb.TLSConfig{},
-				Authentication: &mdb.Authentication{
-					Modes: []mdb.AuthMode{},
-				},
+		Security: &mdb.Security{
+			TLSConfig: &mdb.TLSConfig{},
+			Authentication: &mdb.Authentication{
+				Modes: []mdb.AuthMode{},
 			},
 		},
 		MongodbShardedClusterSizeConfig: sizeConfig,
-		ShardedClusterSpec: mdb.ShardedClusterSpec{
-			ConfigSrvSpec:    &mdb.ShardedClusterComponentSpec{},
-			MongosSpec:       &mdb.ShardedClusterComponentSpec{},
-			ShardSpec:        &mdb.ShardedClusterComponentSpec{},
-			ConfigSrvPodSpec: mdb.NewMongoDbPodSpec(),
-			ShardPodSpec:     mdb.NewMongoDbPodSpec(),
-		},
+		ConfigSrvSpec:                   &mdb.ShardedClusterComponentSpec{},
+		MongosSpec:                      &mdb.ShardedClusterComponentSpec{},
+		ShardSpec:                       &mdb.ShardedClusterComponentSpec{},
+		ConfigSrvPodSpec:                mdb.NewMongoDbPodSpec(),
+		ShardPodSpec:                    mdb.NewMongoDbPodSpec(),
 	}
 
 	resource := &mdb.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: SCBuilderDefaultName, Namespace: mock.TestNamespace},
-		Status:     status,
-		Spec:       spec,
+		Name: SCBuilderDefaultName, Namespace: mock.TestNamespace,
+		Status: status,
+		Spec:   spec,
 	}
 
 	return &ClusterBuilder{resource}
@@ -181,11 +172,6 @@ func (b *ClusterBuilder) EnableAuth() *ClusterBuilder {
 	return b
 }
 
-func (b *ClusterBuilder) SetAuthModes(modes []mdb.AuthMode) *ClusterBuilder {
-	b.Spec.Security.Authentication.Modes = modes
-	return b
-}
-
 func (b *ClusterBuilder) EnableX509InternalClusterAuth() *ClusterBuilder {
 	b.Spec.Security.Authentication.InternalCluster = util.X509
 	return b
@@ -269,11 +255,6 @@ func (b *ClusterBuilder) SetShardNameOverrides(overrides []mdb.ShardNameOverride
 
 func (b *ClusterBuilder) SetOpsManagerConfigMapName(configMapName string) *ClusterBuilder {
 	b.Spec.OpsManagerConfig.ConfigMapRef.Name = configMapName
-	return b
-}
-
-func (b *ClusterBuilder) SetExternalMembers(members []mdb.ExternalMember) *ClusterBuilder {
-	b.Spec.ExternalMembers = members
 	return b
 }
 

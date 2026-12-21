@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/vault"
@@ -57,8 +56,8 @@ func newFakeVault(t *testing.T, data map[string]map[string]string) *fakeVault {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		require.NoError(t, json.NewEncoder(w).Encode(map[string]interface{}{
-			"data": map[string]interface{}{"data": secretData},
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{"data": secretData},
 		}))
 	})
 
@@ -69,8 +68,8 @@ func newFakeVault(t *testing.T, data map[string]map[string]string) *fakeVault {
 
 func testSecret() corev1.Secret {
 	return corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-tls-cert", Namespace: "my-namespace"},
-		Data:       map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("private-key")},
+		Name: "my-tls-cert", Namespace: "my-namespace",
+		Data: map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("private-key")},
 	}
 }
 
@@ -152,4 +151,17 @@ func TestPutSecretIfChanged_KubernetesBackendWritesToKubernetes(t *testing.T) {
 
 	assert.True(t, secretExistsInKubernetes(t, r, s))
 	assert.Empty(t, fv.writes)
+}
+
+func TestSecretClientWithVaultClient(t *testing.T) {
+	operatorVaultClient := &vault.VaultClient{}
+	member := SecretClient{}
+
+	composed := member.WithVaultClient(operatorVaultClient)
+
+	assert.Same(t, operatorVaultClient, composed.VaultClient)
+
+	existingVaultClient := &vault.VaultClient{}
+	withExisting := SecretClient{VaultClient: existingVaultClient}
+	assert.Same(t, existingVaultClient, withExisting.WithVaultClient(operatorVaultClient).VaultClient)
 }

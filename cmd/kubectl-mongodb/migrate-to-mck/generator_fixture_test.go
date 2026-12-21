@@ -312,32 +312,28 @@ func fullTestConfigs() *ProjectConfigs {
 	return &ProjectConfigs{
 		MonitoringConfig: &om.MonitoringAgentConfig{
 			MonitoringAgentTemplate: &om.MonitoringAgentTemplate{},
-			BackingMap: map[string]interface{}{
-				"logRotate": map[string]interface{}{
+			BackingMap: map[string]any{
+				"logRotate": map[string]any{
 					"sizeThresholdMB":  500.0,
 					"timeThresholdHrs": 12,
 				},
 			},
 		},
 		SystemLogRotate: &automationconfig.AcLogRotate{
-			LogRotate: automationconfig.LogRotate{
-				TimeThresholdHrs:                24,
-				NumUncompressed:                 5,
-				NumTotal:                        10,
-				IncludeAuditLogsWithMongoDBLogs: true,
-			},
-			SizeThresholdMB:    1000,
-			PercentOfDiskspace: 0.4,
+			TimeThresholdHrs:                24,
+			NumUncompressed:                 5,
+			NumTotal:                        10,
+			IncludeAuditLogsWithMongoDBLogs: true,
+			SizeThresholdMB:                 1000,
+			PercentOfDiskspace:              0.4,
 		},
 		AuditLogRotate: &automationconfig.AcLogRotate{
-			LogRotate: automationconfig.LogRotate{
-				TimeThresholdHrs:                48,
-				NumUncompressed:                 2,
-				NumTotal:                        10,
-				IncludeAuditLogsWithMongoDBLogs: true,
-			},
-			SizeThresholdMB:    500,
-			PercentOfDiskspace: 0.4,
+			TimeThresholdHrs:                48,
+			NumUncompressed:                 2,
+			NumTotal:                        10,
+			IncludeAuditLogsWithMongoDBLogs: true,
+			SizeThresholdMB:                 500,
+			PercentOfDiskspace:              0.4,
 		},
 	}
 }

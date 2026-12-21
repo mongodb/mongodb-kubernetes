@@ -11,11 +11,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	mdbstatus "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
@@ -79,7 +81,7 @@ func defaultReplicaSetReconcilerWithPreloadedMembersFromVMs(ctx context.Context,
 		// Pre-populate the OM RS with external members, mirroring real OM where VM agents are
 		// already RS members before any k8s members are added.
 		rsName := rs.Spec.ReplicaSetNameOverride
-		spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: rs.Spec.Version}}
+		spec := &mdbv1.MongoDbSpec{Version: rs.Spec.Version}
 		processes := make([]om.Process, len(rs.Spec.ExternalMembers))
 		for i, m := range rs.Spec.ExternalMembers {
 			// NewMongodProcess sets the default port (27017); strip it from the CR hostname so the
@@ -94,12 +96,12 @@ func defaultReplicaSetReconcilerWithPreloadedMembersFromVMs(ctx context.Context,
 		}
 		omRS := om.NewReplicaSet(rsName, rs.Spec.Version)
 		rsWithProcesses := om.NewReplicaSetWithProcesses(omRS, processes, make([]automationconfig.MemberOptions, len(processes)), nil)
-		_ = mc.ReadUpdateDeployment(func(d om.Deployment) error {
+		_ = mc.ReadUpdateDeployment(ctx, func(d om.Deployment) error {
 			d.MergeReplicaSet(rsWithProcesses, nil, nil, nil, zap.S())
 			return nil
 		}, zap.S())
 	})
-	return newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", architectures.NonStatic, omConnectionFactory.GetConnectionFunc), kubeClient, omConnectionFactory
+	return newReplicaSetReconciler(ctx, kubeClient, nil, "", "", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, omConnectionFactory.GetConnectionFunc, nil, certs.CertManagerReadiness{}), kubeClient, omConnectionFactory
 }
 
 // reconcileAndCheckMigratingCondition pushes the current rs spec to the fake client, runs one

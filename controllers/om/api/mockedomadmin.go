@@ -1,8 +1,11 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/apierror"
@@ -35,9 +38,23 @@ type MockedOmAdmin struct {
 	fileSystemStoreConfigs map[string]backup.DataStoreConfig
 	apiKeys                []Key
 	agentVersion           string
+	LicenseState           LicenseView
+	LicenseReadState       *LicenseView
+	LicenseRecomputedState *LicenseView
+	InstalledLicense       json.RawMessage
+	ReleasedIDs            []string
+	LicenseReceipt         string
+	IdentityRotationErr    error
+	LicenseIdentity        IdentityView
+	LicenseReadErr         error
+	LicenseInstallErr      error
+	LicenseReleaseErr      error
+	LicenseRecomputeErr    error
+	LicenseReceiptErr      error
+	LicenseIdentityErr     error
 }
 
-func (a *MockedOmAdmin) UpdateDaemonConfig(config backup.DaemonConfig) error {
+func (a *MockedOmAdmin) UpdateDaemonConfig(ctx context.Context, config backup.DaemonConfig) error {
 	for _, dc := range a.daemonConfigs {
 		if dc.Machine.MachineHostName == config.Machine.HeadRootDirectory {
 			dc.AssignmentEnabled = config.AssignmentEnabled
@@ -80,7 +97,7 @@ func (a *MockedOmAdmin) ReadDaemonConfigs() ([]backup.DaemonConfig, error) {
 	return a.daemonConfigs, nil
 }
 
-func (a *MockedOmAdmin) ReadDaemonConfig(hostName, headDbDir string) (backup.DaemonConfig, error) {
+func (a *MockedOmAdmin) ReadDaemonConfig(ctx context.Context, hostName, headDbDir string) (backup.DaemonConfig, error) {
 	for _, v := range a.daemonConfigs {
 		if v.Machine.HeadRootDirectory == headDbDir && v.Machine.MachineHostName == hostName {
 			return v, nil
@@ -89,7 +106,7 @@ func (a *MockedOmAdmin) ReadDaemonConfig(hostName, headDbDir string) (backup.Dae
 	return backup.DaemonConfig{}, apierror.NewErrorWithCode(apierror.BackupDaemonConfigNotFound)
 }
 
-func (a *MockedOmAdmin) CreateDaemonConfig(hostName, headDbDir string, assignmentLabels []string) error {
+func (a *MockedOmAdmin) CreateDaemonConfig(ctx context.Context, hostName, headDbDir string, assignmentLabels []string) error {
 	config := backup.NewDaemonConfig(hostName, headDbDir, assignmentLabels)
 
 	for _, dConf := range a.daemonConfigs {
@@ -103,7 +120,7 @@ func (a *MockedOmAdmin) CreateDaemonConfig(hostName, headDbDir string, assignmen
 	return nil
 }
 
-func (a *MockedOmAdmin) ReadS3Configs() ([]backup.S3Config, error) {
+func (a *MockedOmAdmin) ReadS3Configs(ctx context.Context) ([]backup.S3Config, error) {
 	allConfigs := make([]backup.S3Config, 0)
 	for _, v := range a.s3Configs {
 		allConfigs = append(allConfigs, v)
@@ -116,7 +133,7 @@ func (a *MockedOmAdmin) ReadS3Configs() ([]backup.S3Config, error) {
 	return allConfigs, nil
 }
 
-func (a *MockedOmAdmin) DeleteS3Config(id string) error {
+func (a *MockedOmAdmin) DeleteS3Config(ctx context.Context, id string) error {
 	if _, ok := a.s3Configs[id]; !ok {
 		return errors.New("failed to remove as the s3 config doesn't exist")
 	}
@@ -124,16 +141,16 @@ func (a *MockedOmAdmin) DeleteS3Config(id string) error {
 	return nil
 }
 
-func (a *MockedOmAdmin) CreateS3Config(s3Config backup.S3Config) error {
+func (a *MockedOmAdmin) CreateS3Config(ctx context.Context, s3Config backup.S3Config) error {
 	a.s3Configs[s3Config.Id] = s3Config
 	return nil
 }
 
-func (a *MockedOmAdmin) UpdateS3Config(s3Config backup.S3Config) error {
-	return a.CreateS3Config(s3Config)
+func (a *MockedOmAdmin) UpdateS3Config(ctx context.Context, s3Config backup.S3Config) error {
+	return a.CreateS3Config(ctx, s3Config)
 }
 
-func (a *MockedOmAdmin) ReadOplogStoreConfigs() ([]backup.DataStoreConfig, error) {
+func (a *MockedOmAdmin) ReadOplogStoreConfigs(ctx context.Context) ([]backup.DataStoreConfig, error) {
 	allConfigs := make([]backup.DataStoreConfig, 0)
 	for _, v := range a.oplogConfigs {
 		allConfigs = append(allConfigs, v)
@@ -146,19 +163,19 @@ func (a *MockedOmAdmin) ReadOplogStoreConfigs() ([]backup.DataStoreConfig, error
 	return allConfigs, nil
 }
 
-func (a *MockedOmAdmin) CreateOplogStoreConfig(config backup.DataStoreConfig) error {
+func (a *MockedOmAdmin) CreateOplogStoreConfig(ctx context.Context, config backup.DataStoreConfig) error {
 	// Note, that backup API doesn't throw an error if the config already exists - it just updates it
 	a.oplogConfigs[config.Id] = config
 	return nil
 }
 
-func (a *MockedOmAdmin) UpdateOplogStoreConfig(config backup.DataStoreConfig) error {
+func (a *MockedOmAdmin) UpdateOplogStoreConfig(ctx context.Context, config backup.DataStoreConfig) error {
 	a.oplogConfigs[config.Id] = config
 	// OM backup service doesn't throw any errors if the config is not there
 	return nil
 }
 
-func (a *MockedOmAdmin) DeleteOplogStoreConfig(id string) error {
+func (a *MockedOmAdmin) DeleteOplogStoreConfig(ctx context.Context, id string) error {
 	if _, ok := a.oplogConfigs[id]; !ok {
 		return errors.New("failed to remove as the oplog doesn't exist")
 	}
@@ -166,7 +183,7 @@ func (a *MockedOmAdmin) DeleteOplogStoreConfig(id string) error {
 	return nil
 }
 
-func (a *MockedOmAdmin) ReadS3OplogStoreConfigs() ([]backup.S3Config, error) {
+func (a *MockedOmAdmin) ReadS3OplogStoreConfigs(ctx context.Context) ([]backup.S3Config, error) {
 	allConfigs := make([]backup.S3Config, 0)
 	for _, v := range a.s3OpLogConfigs {
 		allConfigs = append(allConfigs, v)
@@ -175,16 +192,16 @@ func (a *MockedOmAdmin) ReadS3OplogStoreConfigs() ([]backup.S3Config, error) {
 	return allConfigs, nil
 }
 
-func (a *MockedOmAdmin) UpdateS3OplogConfig(s3Config backup.S3Config) error {
+func (a *MockedOmAdmin) UpdateS3OplogConfig(ctx context.Context, s3Config backup.S3Config) error {
 	a.s3OpLogConfigs[s3Config.Id] = s3Config
 	return nil
 }
 
-func (a *MockedOmAdmin) CreateS3OplogStoreConfig(s3Config backup.S3Config) error {
-	return a.UpdateS3OplogConfig(s3Config)
+func (a *MockedOmAdmin) CreateS3OplogStoreConfig(ctx context.Context, s3Config backup.S3Config) error {
+	return a.UpdateS3OplogConfig(ctx, s3Config)
 }
 
-func (a *MockedOmAdmin) DeleteS3OplogStoreConfig(id string) error {
+func (a *MockedOmAdmin) DeleteS3OplogStoreConfig(ctx context.Context, id string) error {
 	if _, ok := a.s3OpLogConfigs[id]; !ok {
 		return errors.New("failed to remove as the s3 oplog doesn't exist")
 	}
@@ -192,7 +209,7 @@ func (a *MockedOmAdmin) DeleteS3OplogStoreConfig(id string) error {
 	return nil
 }
 
-func (a *MockedOmAdmin) ReadBlockStoreConfigs() ([]backup.DataStoreConfig, error) {
+func (a *MockedOmAdmin) ReadBlockStoreConfigs(ctx context.Context) ([]backup.DataStoreConfig, error) {
 	allConfigs := make([]backup.DataStoreConfig, 0)
 	for _, v := range a.blockStoreConfigs {
 		allConfigs = append(allConfigs, v)
@@ -205,18 +222,18 @@ func (a *MockedOmAdmin) ReadBlockStoreConfigs() ([]backup.DataStoreConfig, error
 	return allConfigs, nil
 }
 
-func (a *MockedOmAdmin) CreateBlockStoreConfig(config backup.DataStoreConfig) error {
+func (a *MockedOmAdmin) CreateBlockStoreConfig(ctx context.Context, config backup.DataStoreConfig) error {
 	a.blockStoreConfigs[config.Id] = config
 	return nil
 }
 
-func (a *MockedOmAdmin) UpdateBlockStoreConfig(config backup.DataStoreConfig) error {
+func (a *MockedOmAdmin) UpdateBlockStoreConfig(ctx context.Context, config backup.DataStoreConfig) error {
 	a.blockStoreConfigs[config.Id] = config
 	// OM backup service doesn't throw any errors if the config is not there
 	return nil
 }
 
-func (a *MockedOmAdmin) DeleteBlockStoreConfig(id string) error {
+func (a *MockedOmAdmin) DeleteBlockStoreConfig(ctx context.Context, id string) error {
 	if _, ok := a.blockStoreConfigs[id]; !ok {
 		return errors.New("failed to remove as the block store doesn't exist")
 	}
@@ -224,19 +241,19 @@ func (a *MockedOmAdmin) DeleteBlockStoreConfig(id string) error {
 	return nil
 }
 
-func (a *MockedOmAdmin) ReadFileSystemStoreConfigs() ([]backup.DataStoreConfig, error) {
-	allConfigs := make([]backup.DataStoreConfig, len(a.blockStoreConfigs))
+func (a *MockedOmAdmin) ReadFileSystemStoreConfigs(ctx context.Context) ([]backup.DataStoreConfig, error) {
+	allConfigs := make([]backup.DataStoreConfig, 0, len(a.fileSystemStoreConfigs))
 	for _, v := range a.fileSystemStoreConfigs {
 		allConfigs = append(allConfigs, v)
 	}
 	return allConfigs, nil
 }
 
-func (a *MockedOmAdmin) ReadGlobalAPIKeys() ([]Key, error) {
+func (a *MockedOmAdmin) ReadGlobalAPIKeys(ctx context.Context) ([]Key, error) {
 	return a.apiKeys, nil
 }
 
-func (a *MockedOmAdmin) CreateGlobalAPIKey(description string) (Key, error) {
+func (a *MockedOmAdmin) CreateGlobalAPIKey(ctx context.Context, description string) (Key, error) {
 	newKey := Key{
 		Description: description,
 		Roles:       []map[string]string{{"role_name": "GLOBAL_ONWER"}},
@@ -245,7 +262,7 @@ func (a *MockedOmAdmin) CreateGlobalAPIKey(description string) (Key, error) {
 	return newKey, nil
 }
 
-func (a *MockedOmAdmin) ReadOpsManagerVersion() (versionutil.OpsManagerVersion, error) {
+func (a *MockedOmAdmin) ReadOpsManagerVersion(ctx context.Context) (versionutil.OpsManagerVersion, error) {
 	return versionutil.OpsManagerVersion{}, nil
 }
 
@@ -255,4 +272,99 @@ func (a *MockedOmAdmin) UpdateAgentVersion(version string) {
 
 func (a *MockedOmAdmin) ReadAgentVersion() (string, error) {
 	return a.agentVersion, nil
+}
+
+func (a *MockedOmAdmin) ReadLicenseState(_ context.Context) (LicenseView, error) {
+	if a.LicenseReadErr != nil {
+		return LicenseView{}, a.LicenseReadErr
+	}
+	if a.LicenseReadState != nil {
+		return copyLicenseView(*a.LicenseReadState), nil
+	}
+	return copyLicenseView(a.LicenseState), nil
+}
+
+func (a *MockedOmAdmin) InstallLicense(_ context.Context, rawArtifact json.RawMessage) (LicenseView, error) {
+	if a.LicenseInstallErr != nil {
+		return LicenseView{}, a.LicenseInstallErr
+	}
+	a.InstalledLicense = rawArtifact
+	if artifactID, err := ArtifactIDFromRaw(string(rawArtifact)); err == nil {
+		state := copyLicenseView(a.LicenseState)
+		if _, listed := state.Artifact(artifactID); !listed {
+			state.Licenses = append(state.Licenses, LicenseArtifactView{ArtifactID: artifactID, Usable: true, Status: "ACTIVE"})
+		}
+		for i := range state.Licenses {
+			if state.Licenses[i].ArtifactID != artifactID {
+				markReleased(&state.Licenses[i])
+			}
+		}
+		a.LicenseState = state
+	}
+	// After a PUT, reads see the state OM returned for it.
+	a.LicenseReadState = nil
+	return copyLicenseView(a.LicenseState), nil
+}
+
+func (a *MockedOmAdmin) RecomputeLicense(ctx context.Context) (LicenseView, error) {
+	if a.LicenseRecomputeErr != nil {
+		return LicenseView{}, a.LicenseRecomputeErr
+	}
+	if a.LicenseRecomputedState != nil {
+		a.LicenseReadState = a.LicenseRecomputedState
+	}
+	return a.ReadLicenseState(ctx)
+}
+
+func (a *MockedOmAdmin) ReleaseLicense(_ context.Context, artifactID string) (LicenseView, error) {
+	if a.LicenseReleaseErr != nil {
+		return LicenseView{}, a.LicenseReleaseErr
+	}
+	state := copyLicenseView(a.LicenseState)
+	if _, listed := state.Artifact(artifactID); !listed {
+		notFound := 404
+		return LicenseView{}, &apierror.Error{Status: &notFound, Detail: fmt.Sprintf("Ops Manager does not hold license %s", artifactID)}
+	}
+	a.ReleasedIDs = append(a.ReleasedIDs, artifactID)
+	for i := range state.Licenses {
+		if state.Licenses[i].ArtifactID == artifactID {
+			markReleased(&state.Licenses[i])
+		}
+	}
+	a.LicenseState = state
+	a.LicenseReadState = nil
+	return copyLicenseView(state), nil
+}
+
+func markReleased(license *LicenseArtifactView) {
+	license.Status = LicenseArtifactReleased
+	license.Usable = false
+	license.TermEnd = ""
+}
+
+// copyLicenseView copies the licenses, so a test keeps its own view when the mock changes the state.
+func copyLicenseView(view LicenseView) LicenseView {
+	view.Licenses = slices.Clone(view.Licenses)
+	return view
+}
+
+func (a *MockedOmAdmin) ReadLicenseReceipt(_ context.Context, artifactID string) (string, error) {
+	if a.LicenseReceiptErr != nil {
+		return "", a.LicenseReceiptErr
+	}
+	if a.LicenseReceipt == "" {
+		return `{"artifactId":"` + artifactID + `"}`, nil
+	}
+	return a.LicenseReceipt, nil
+}
+
+func (a *MockedOmAdmin) ReadLicenseIdentity(_ context.Context) (IdentityView, error) {
+	if a.LicenseIdentityErr != nil {
+		return IdentityView{}, a.LicenseIdentityErr
+	}
+	return a.LicenseIdentity, nil
+}
+
+func (a *MockedOmAdmin) RotateLicenseIdentity(_ context.Context) error {
+	return a.IdentityRotationErr
 }

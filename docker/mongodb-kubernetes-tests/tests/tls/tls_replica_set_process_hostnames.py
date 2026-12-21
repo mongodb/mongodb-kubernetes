@@ -1,6 +1,6 @@
 # This test currently relies on MetalLB IP assignment that is configured for kind in scripts/dev/recreate_kind_cluster.sh
-# Each service of type LoadBalancer will get IP starting from 172.18.255.200
-# scripts/dev/coredns_single_cluster.yaml configures that my-replica-set-0.mongodb.interconnected starts at 172.18.255.200
+# Each service of type LoadBalancer will get IP starting from the first address of the single-cluster MetalLB pool
+# scripts/dev/coredns_single_cluster.yaml configures that my-replica-set-0.mongodb.interconnected starts at that address
 
 # Other e2e tests checking externalDomain (consider updating all of them when changing test logic here):
 #   tls/tls_replica_set_process_hostnames.py
@@ -12,12 +12,13 @@ from kubetester import try_load
 from kubetester.certs import ISSUER_CA_NAME, create_mongodb_tls_certs
 from kubetester.kubetester import assert_statefulset_architecture
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import get_default_architecture
+from kubetester.kubetester import get_migration_target_architecture
 from kubetester.mongodb import MongoDB
 from kubetester.operator import Operator
 from kubetester.phase import Phase
 from pytest import fixture, mark
 from tests.conftest import default_external_domain, external_domain_fqdns, update_coredns_hosts
+from tests.kind_network import kind_lb_ip
 
 
 @fixture(scope="module")
@@ -74,10 +75,10 @@ def test_install_operator(operator: Operator):
 @mark.e2e_replica_set_tls_process_hostnames
 def test_update_coredns():
     hosts = [
-        ("172.18.255.200", "my-replica-set-0.mongodb.interconnected"),
-        ("172.18.255.201", "my-replica-set-1.mongodb.interconnected"),
-        ("172.18.255.202", "my-replica-set-2.mongodb.interconnected"),
-        ("172.18.255.203", "my-replica-set-3.mongodb.interconnected"),
+        (kind_lb_ip("SINGLE"), "my-replica-set-0.mongodb.interconnected"),
+        (kind_lb_ip("SINGLE", 1), "my-replica-set-1.mongodb.interconnected"),
+        (kind_lb_ip("SINGLE", 2), "my-replica-set-2.mongodb.interconnected"),
+        (kind_lb_ip("SINGLE", 3), "my-replica-set-3.mongodb.interconnected"),
     ]
 
     update_coredns_hosts(hosts)
@@ -112,8 +113,7 @@ def test_migrate_architecture(replica_set: MongoDB):
     If the E2E is running with default architecture as non-static,
     then the test will migrate to static and vice versa.
     """
-    original_default_architecture = get_default_architecture()
-    target_architecture = "non-static" if original_default_architecture == "static" else "static"
+    target_architecture = get_migration_target_architecture()
 
     replica_set.trigger_architecture_migration()
 

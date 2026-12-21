@@ -291,6 +291,14 @@ manager: generate fmt vet
 mckci:
 	go build -o bin/mckci ./ci/cmd/mckci
 
+# Build the mongodb-proxy image locally (it is mounted into the `mongodb` container as an OCI image volume).
+.PHONY: mongodb-proxy-image
+mongodb-proxy-image: PROXY_IMAGE ?= mongodb-kubernetes-mongodb-proxy:dev
+mongodb-proxy-image: TARGETARCH ?= amd64
+mongodb-proxy-image:
+	docker buildx build --load --platform linux/$(TARGETARCH) --progress plain \
+		-f docker/mongodb-kubernetes-mongodb-proxy/Dockerfile -t $(PROXY_IMAGE) .
+
 # Run against the configured Kubernetes cluster in ~/.kube/config
 run: generate fmt vet manifests
 	go run ./main.go
@@ -315,14 +323,14 @@ undeploy:
 # Generate manifests e.g. CRD etc.
 # Uses a sentinel file so Make skips regeneration when api/ sources are unchanged. (the step takes a few second)
 CRD_SENTINEL := .generated/crd.sentinel
-API_SOURCES := $(shell find api -name "*.go")
+API_SOURCES := $(shell find api mongodb-community-operator/api -name "*.go")
 
 manifests: $(CRD_SENTINEL)
 
 $(CRD_SENTINEL): $(API_SOURCES) | controller-gen
 	@echo "API sources changed. Regenerating CRDs..."
 	@mkdir -p .generated
-	export PATH="$(PATH)"; export GOROOT=$(GOROOT); $(CONTROLLER_GEN) $(CRD_OPTIONS) paths=./api/... output:crd:artifacts:config=config/crd/bases
+	export PATH="$(PATH)"; export GOROOT=$(GOROOT); $(CONTROLLER_GEN) $(CRD_OPTIONS) paths="{./api/...,./mongodb-community-operator/api/...}" output:crd:artifacts:config=config/crd/bases
 	cp config/crd/bases/* helm_chart/crds/
 	cat "helm_chart/crds/"* > public/crds.yaml
 	@touch $(CRD_SENTINEL)

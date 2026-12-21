@@ -6,12 +6,10 @@ import (
 	"math/big"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
-	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 )
 
 type MultiReplicaSetBuilder struct {
@@ -26,33 +24,27 @@ const (
 
 func DefaultMultiReplicaSetBuilder() *MultiReplicaSetBuilder {
 	spec := MongoDBMultiSpec{
-		DbCommonSpec: mdbv1.DbCommonSpec{
-			Connectivity: &mdbv1.MongoDBConnectivity{},
-			Version:      "7.0.0",
-			Persistent:   util.BooleanRef(false),
-			ConnectionSpec: mdbv1.ConnectionSpec{
-				SharedConnectionSpec: mdbv1.SharedConnectionSpec{
-					OpsManagerConfig: &mdbv1.PrivateCloudConfig{
-						ConfigMapRef: mdbv1.ConfigMapRef{
-							Name: TestProjectConfigMapName,
-						},
-					},
-				},
-				Credentials: TestCredentialsSecretName,
+		Connectivity: &mdbv1.MongoDBConnectivity{},
+		Version:      "7.0.0",
+		Persistent:   new(false),
+		OpsManagerConfig: &mdbv1.PrivateCloudConfig{
+			ConfigMapRef: mdbv1.ConfigMapRef{
+				Name: TestProjectConfigMapName,
 			},
-			ResourceType: mdbv1.ReplicaSet,
-			Security: &mdbv1.Security{
-				TLSConfig: &mdbv1.TLSConfig{},
-				Authentication: &mdbv1.Authentication{
-					Modes: []mdbv1.AuthMode{},
-				},
-				Roles: []mdbv1.MongoDBRole{},
-			},
-			DuplicateServiceObjects: util.BooleanRef(false),
 		},
+		Credentials:  TestCredentialsSecretName,
+		ResourceType: mdbv1.ReplicaSet,
+		Security: &mdbv1.Security{
+			TLSConfig: &mdbv1.TLSConfig{},
+			Authentication: &mdbv1.Authentication{
+				Modes: []mdbv1.AuthMode{},
+			},
+			Roles: []mdbv1.MongoDBRole{},
+		},
+		DuplicateServiceObjects: new(false),
 	}
 
-	mrs := &MongoDBMultiCluster{Spec: spec, ObjectMeta: metav1.ObjectMeta{Name: "temple", Namespace: TestNamespace}}
+	mrs := &MongoDBMultiCluster{Spec: spec, Name: "temple", Namespace: TestNamespace}
 	return &MultiReplicaSetBuilder{mrs}
 }
 
@@ -68,6 +60,11 @@ func (m *MultiReplicaSetBuilder) SetVersion(version string) *MultiReplicaSetBuil
 	return m
 }
 
+func (m *MultiReplicaSetBuilder) SetRole(role string) *MultiReplicaSetBuilder {
+	m.Spec.Role = role
+	return m
+}
+
 func (m *MultiReplicaSetBuilder) SetSecurity(s *mdbv1.Security) *MultiReplicaSetBuilder {
 	m.Spec.Security = s
 	return m
@@ -78,14 +75,6 @@ func (m *MultiReplicaSetBuilder) SetRoles(roles []mdbv1.MongoDBRole) *MultiRepli
 		m.Spec.Security = &mdbv1.Security{}
 	}
 	m.Spec.Security.Roles = roles
-	return m
-}
-
-func (m *MultiReplicaSetBuilder) SetRoleRefs(roleRefs []mdbv1.MongoDBRoleRef) *MultiReplicaSetBuilder {
-	if m.Spec.Security == nil {
-		m.Spec.Security = &mdbv1.Security{}
-	}
-	m.Spec.Security.RoleRefs = roleRefs
 	return m
 }
 

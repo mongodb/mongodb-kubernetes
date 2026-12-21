@@ -12,7 +12,7 @@ from kubetester import (
     run_periodically,
     try_load,
 )
-from kubetester.awss3client import AwsS3Client, s3_endpoint
+from kubetester.awss3client import AwsS3Client, e2e_bucket_name, s3_endpoint
 from kubetester.kubetester import KubernetesTester, ensure_ent_version
 from kubetester.kubetester import fixture as yaml_fixture
 from kubetester.kubetester import running_locally, skip_if_local
@@ -103,7 +103,7 @@ def create_s3_bucket(aws_s3_client, bucket_prefix: str = "test-bucket-"):
     """creates a s3 bucket and a s3 config"""
     bucket_name = set_test_identifier(
         f"create_s3_bucket_{bucket_prefix}",
-        KubernetesTester.random_k8s_name(bucket_prefix),
+        e2e_bucket_name(bucket_prefix),
     )
 
     try:
@@ -674,9 +674,15 @@ class TestBackupForMongodb:
         # assert backup is orphaned
         om_tester_second.wait_until_backup_running()
 
-    def test_hosts_were_not_removed(self, ops_manager: MongoDBOpsManager, mdb_prev: MongoDB):
+    def test_at_most_one_backup_host_remains(self, ops_manager: MongoDBOpsManager, mdb_prev: MongoDB):
+        # Ops Manager refuses to remove the last host of a backed-up replica set, so at
+        # most that one host stays to anchor the backup. Some Ops Manager versions allow
+        # every removal and keep the orphaned backup running without a host.
         om_tester_second = ops_manager.get_om_tester(project_name="secondProject")
-        om_tester_second.wait_until_hosts_are_not_empty()
+        hostnames = [h["hostname"] for h in om_tester_second.api_get_hosts()["results"]]
+        assert len(hostnames) <= 1, hostnames
+        if hostnames:
+            assert hostnames[0].startswith(f"{mdb_prev.name}-"), hostnames
 
 
 @mark.e2e_om_ops_manager_backup

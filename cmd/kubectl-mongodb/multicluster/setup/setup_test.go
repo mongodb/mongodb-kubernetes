@@ -268,14 +268,12 @@ func fakeClientMap(t *testing.T, flags common.Flags, existingKubeConfig []byte) 
 	clientMap := map[string]common.KubeClient{}
 	for _, clusterName := range append(slices.Clone(flags.MemberClusters), flags.CentralCluster) {
 		tokenSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("%s-token-secret", flags.ServiceAccount),
-				Namespace: flags.CentralClusterNamespace,
-			},
-			Type: corev1.SecretTypeServiceAccountToken,
+			Name:      fmt.Sprintf("%s-token-secret", flags.ServiceAccount),
+			Namespace: flags.CentralClusterNamespace,
+			Type:      corev1.SecretTypeServiceAccountToken,
 			Data: map[string][]byte{
 				"ca.crt": serviceAccountCA(clusterName),
-				"token":  []byte(fmt.Sprintf("token: %s", clusterName)),
+				"token":  fmt.Appendf(nil, "token: %s", clusterName),
 			},
 		}
 		clientMap[clusterName] = common.NewKubeClientContainer(nil, fake.NewSimpleClientset(tokenSecret), nil)
@@ -283,13 +281,11 @@ func fakeClientMap(t *testing.T, flags common.Flags, existingKubeConfig []byte) 
 
 	if len(existingKubeConfig) > 0 {
 		_, err := clientMap[flags.CentralCluster].CoreV1().Secrets(flags.CentralClusterNamespace).Create(context.Background(), &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      common.KubeConfigSecretName,
-				Namespace: flags.CentralClusterNamespace,
-				// the label the tool sets, so --cleanup deletes this Secret like the real one
-				Labels: map[string]string{"multi-cluster": "true"},
-			},
-			Data: map[string][]byte{common.KubeConfigSecretKey: existingKubeConfig},
+			Name:      common.KubeConfigSecretName,
+			Namespace: flags.CentralClusterNamespace,
+			// the label the tool sets, so --cleanup deletes this Secret like the real one
+			Labels: map[string]string{"multi-cluster": "true"},
+			Data:   map[string][]byte{common.KubeConfigSecretKey: existingKubeConfig},
 		}, metav1.CreateOptions{})
 		require.NoError(t, err)
 	}
@@ -299,7 +295,7 @@ func fakeClientMap(t *testing.T, flags common.Flags, existingKubeConfig []byte) 
 
 // serviceAccountCA is the ca.crt k8s would write into that cluster's Service Account token Secret.
 func serviceAccountCA(clusterName string) []byte {
-	return []byte(fmt.Sprintf("ca.crt: %s", clusterName))
+	return fmt.Appendf(nil, "ca.crt: %s", clusterName)
 }
 
 func generateCAPEM(t *testing.T, commonName string) []byte {

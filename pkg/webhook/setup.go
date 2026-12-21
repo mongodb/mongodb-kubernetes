@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"os"
+	"path/filepath"
 
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/types"
@@ -12,7 +13,6 @@ import (
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/service"
@@ -37,10 +37,8 @@ func getWebhookName() string {
 // createWebhookService creates a Kubernetes service for the webhook.
 func createWebhookService(ctx context.Context, client client.Client, location types.NamespacedName, webhookPort int, svcSelector string) error {
 	svc := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      location.Name,
-			Namespace: location.Namespace,
-		},
+		Name:      location.Name,
+		Namespace: location.Namespace,
 		Spec: corev1.ServiceSpec{
 			Ports: []corev1.ServicePort{
 				{
@@ -73,13 +71,8 @@ func createWebhookService(ctx context.Context, client client.Client, location ty
 
 // GetWebhookConfig constructs a Kubernetes configuration resource for the
 // validating admission webhook based on the name and namespace of the webhook
-// service.
-func GetWebhookConfig(serviceLocation types.NamespacedName) admissionv1.ValidatingWebhookConfiguration {
-	caBytes, err := os.ReadFile("/tmp/k8s-webhook-server/serving-certs/tls.crt")
-	if err != nil {
-		panic("could not read CA")
-	}
-
+// service and the CA bundle of its serving certificate.
+func GetWebhookConfig(serviceLocation types.NamespacedName, caBundle []byte) admissionv1.ValidatingWebhookConfiguration {
 	// need to make variables as one can't take the address of a constant
 	scope := admissionv1.NamespacedScope
 	sideEffects := admissionv1.SideEffectClassNone
@@ -90,9 +83,7 @@ func GetWebhookConfig(serviceLocation types.NamespacedName) admissionv1.Validati
 	omPath := "/validate-mongodb-com-v1-mongodbopsmanager"
 	webhookName := getWebhookName()
 	return admissionv1.ValidatingWebhookConfiguration{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: webhookName,
-		},
+		Name: webhookName,
 		Webhooks: []admissionv1.ValidatingWebhook{
 			{
 				Name: webhookName,
@@ -105,7 +96,7 @@ func GetWebhookConfig(serviceLocation types.NamespacedName) admissionv1.Validati
 						// 1.15 but I am unsure about the intervening versions.
 						Port: &port,
 					},
-					CABundle: caBytes,
+					CABundle: caBundle,
 				},
 				Rules: []admissionv1.RuleWithOperations{
 					{
@@ -113,12 +104,10 @@ func GetWebhookConfig(serviceLocation types.NamespacedName) admissionv1.Validati
 							admissionv1.Create,
 							admissionv1.Update,
 						},
-						Rule: admissionv1.Rule{
-							APIGroups:   []string{"mongodb.com"},
-							APIVersions: []string{"*"},
-							Resources:   []string{"mongodb"},
-							Scope:       &scope,
-						},
+						APIGroups:   []string{"mongodb.com"},
+						APIVersions: []string{"*"},
+						Resources:   []string{"mongodb"},
+						Scope:       &scope,
 					},
 				},
 				AdmissionReviewVersions: []string{"v1"},
@@ -134,7 +123,7 @@ func GetWebhookConfig(serviceLocation types.NamespacedName) admissionv1.Validati
 						Path:      &dbmultiPath,
 						Port:      &port,
 					},
-					CABundle: caBytes,
+					CABundle: caBundle,
 				},
 				Rules: []admissionv1.RuleWithOperations{
 					{
@@ -142,12 +131,10 @@ func GetWebhookConfig(serviceLocation types.NamespacedName) admissionv1.Validati
 							admissionv1.Create,
 							admissionv1.Update,
 						},
-						Rule: admissionv1.Rule{
-							APIGroups:   []string{"mongodb.com"},
-							APIVersions: []string{"*"},
-							Resources:   []string{"mongodbmulticluster"},
-							Scope:       &scope,
-						},
+						APIGroups:   []string{"mongodb.com"},
+						APIVersions: []string{"*"},
+						Resources:   []string{"mongodbmulticluster"},
+						Scope:       &scope,
 					},
 				},
 				AdmissionReviewVersions: []string{"v1"},
@@ -165,7 +152,7 @@ func GetWebhookConfig(serviceLocation types.NamespacedName) admissionv1.Validati
 						// 1.15 but I am unsure about the intervening versions.
 						Port: &port,
 					},
-					CABundle: caBytes,
+					CABundle: caBundle,
 				},
 				Rules: []admissionv1.RuleWithOperations{
 					{
@@ -173,12 +160,10 @@ func GetWebhookConfig(serviceLocation types.NamespacedName) admissionv1.Validati
 							admissionv1.Create,
 							admissionv1.Update,
 						},
-						Rule: admissionv1.Rule{
-							APIGroups:   []string{"mongodb.com"},
-							APIVersions: []string{"*"},
-							Resources:   []string{"opsmanagers"},
-							Scope:       &scope,
-						},
+						APIGroups:   []string{"mongodb.com"},
+						APIVersions: []string{"*"},
+						Resources:   []string{"opsmanagers"},
+						Scope:       &scope,
 					},
 				},
 				AdmissionReviewVersions: []string{"v1"},
@@ -205,9 +190,7 @@ func Setup(ctx context.Context, client client.Client, serviceLocation types.Name
 		}
 
 		webhookConfig := admissionv1.ValidatingWebhookConfiguration{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: getWebhookName(),
-			},
+			Name: getWebhookName(),
 		}
 		if err := client.Delete(ctx, &webhookConfig); err != nil {
 			if !apiErrors.IsNotFound(err) {
@@ -224,23 +207,28 @@ func Setup(ctx context.Context, client client.Client, serviceLocation types.Name
 		return err
 	}
 
+	caBundle, err := os.ReadFile(filepath.Join(certDirectory, "tls.crt"))
+	if err != nil {
+		return err
+	}
+
 	if err := createWebhookService(ctx, client, serviceLocation, webhookPort, svcSelector); err != nil {
 		return err
 	}
 
-	webhookConfig := GetWebhookConfig(serviceLocation)
-	err := client.Create(ctx, &webhookConfig)
-	if apiErrors.IsAlreadyExists(err) {
+	webhookConfig := GetWebhookConfig(serviceLocation, caBundle)
+	webhookCreateError := client.Create(ctx, &webhookConfig)
+	if apiErrors.IsAlreadyExists(webhookCreateError) {
 		// client.Update results in internal K8s error "Invalid value: 0x0: must be specified for an update"
 		// (see https://github.com/kubernetes/kubernetes/issues/80515)
 		// this fixed in K8s 1.16.0+
-		if err = client.Delete(ctx, &webhookConfig); err == nil {
-			err = client.Create(ctx, &webhookConfig)
+		if err := client.Delete(ctx, &webhookConfig); err == nil {
+			webhookCreateError = client.Create(ctx, &webhookConfig)
 		}
 	}
-	if err != nil {
+	if webhookCreateError != nil {
 		log.Warnf("Failed to configure admission webhooks. The operator might not have necessary permissions anymore. "+
-			"Admission webhooks might not work correctly. Ignore this error if the cluster role for the operator was removed deliberately. Error: %s", err)
+			"Admission webhooks might not work correctly. Ignore this error if the cluster role for the operator was removed deliberately. Error: %s", webhookCreateError)
 		return nil
 	}
 	log.Debugf("Configured ValidatingWebhookConfiguration %s", webhookConfig.Name)

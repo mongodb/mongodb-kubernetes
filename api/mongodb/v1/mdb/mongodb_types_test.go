@@ -3,24 +3,164 @@ package mdb
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/utils/ptr"
 
+	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/connectionstring"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
-	"github.com/mongodb/mongodb-kubernetes/pkg/util/stringutil"
 )
+
+func TestMongoDBUnmarshalJSONInitializesPodSpec(t *testing.T) {
+	var mongoDB MongoDB
+	assert.NoError(t, json.Unmarshal([]byte(`{}`), &mongoDB))
+	assert.NotNil(t, mongoDB.Spec.PodSpec)
+}
+
+func TestOpsManagerDeploymentName(t *testing.T) {
+	tests := map[string]struct {
+		spec MongoDbSpec
+		want string
+	}{
+		"replica set":                   {spec: MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ReplicaSet}}, want: "my-db"},
+		"replica set with override":     {spec: MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ReplicaSet}, ReplicaSetNameOverride: "rs-override"}, want: "rs-override"},
+		"sharded cluster":               {spec: MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}}, want: "my-db"},
+		"sharded cluster with override": {spec: MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}, ShardedClusterSpec: ShardedClusterSpec{ShardedClusterNameOverride: "sc-override"}}, want: "sc-override"},
+		"standalone":                    {spec: MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: Standalone}}, want: "my-db-0.my-db-svc.my-ns.svc.cluster.local"},
+		"standalone with cluster domain": {
+			spec: MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: Standalone, ClusterDomain: "example.internal"}},
+			want: "my-db-0.my-db-svc.my-ns.svc.example.internal",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			m := &MongoDB{Spec: tc.spec}
+			m.Name, m.Namespace, m.UID = "my-db", "my-ns", "uid-1"
+			assert.Equal(t, tc.want, m.OpsManagerDeploymentName())
+			assert.Equal(t, "uid-1", m.TelemetryIdentifier())
+		})
+	}
+}
+
+func TestDeploymentTopology(t *testing.T) {
+	for _, resourceType := range []ResourceType{ReplicaSet, ShardedCluster, Standalone} {
+		for _, topology := range []string{"", ClusterTopologySingleCluster, ClusterTopologyMultiCluster} {
+			if resourceType == Standalone && topology == ClusterTopologyMultiCluster {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/%s", resourceType, topology), func(t *testing.T) {
+				deployment := &MongoDB{Spec: MongoDbSpec{
+					DbCommonSpec: DbCommonSpec{ResourceType: resourceType},
+				}}
+				deployment.Spec.Topology = topology
+				want := v1.DeploymentTopologySingleCluster
+				if topology == ClusterTopologyMultiCluster {
+					want = v1.DeploymentTopologyMultiCluster
+				}
+				assert.Equal(t, want, deployment.DeploymentTopology())
+			})
+		}
+	}
+}
+
+func TestStartupParametersToSettingsFile(t *testing.T) {
+	tests := []struct {
+		name       string
+		parameters StartupParameters
+		expected   string
+		wantError  bool
+	}{
+		{name: "nil parameters"},
+		{name: "empty parameters", parameters: StartupParameters{}},
+		{
+			name: "sorted settings",
+			parameters: StartupParameters{
+				"serveStatusPort": "5000",
+				"logLevel":        "INFO",
+				"operatorMode":    "true",
+			},
+			expected: "logLevel=INFO\noperatorMode=true\nserveStatusPort=5000\n",
+		},
+		{
+			name:       "empty string value",
+			parameters: StartupParameters{"logFile": ""},
+			expected:   "logFile=\n",
+		},
+		{
+			name: "single line values need no shell escaping",
+			parameters: StartupParameters{
+				"mmsApiKeyExec": "cat '/path with spaces/key'",
+				"mmsBaseUrl":    "https://example.com/path?a=b,c=d#fragment",
+			},
+			expected: "mmsApiKeyExec=cat '/path with spaces/key'\nmmsBaseUrl=https://example.com/path?a=b,c=d#fragment\n",
+		},
+		{name: "empty key", parameters: StartupParameters{"": "do-not-disclose"}, wantError: true},
+		{name: "CLI prefix is not a settings name", parameters: StartupParameters{"-mmsApiKey": "do-not-disclose"}, wantError: true},
+		{name: "comment key", parameters: StartupParameters{"#logLevel": "do-not-disclose"}, wantError: true},
+		{name: "delimiter in key", parameters: StartupParameters{"logLevel=DEBUG": "do-not-disclose"}, wantError: true},
+		{name: "line feed in key", parameters: StartupParameters{"logLevel\noperatorMode": "do-not-disclose"}, wantError: true},
+		{name: "carriage return in key", parameters: StartupParameters{"logLevel\roperatorMode": "do-not-disclose"}, wantError: true},
+		{name: "NUL in key", parameters: StartupParameters{"logLevel\x00": "do-not-disclose"}, wantError: true},
+		{name: "leading key whitespace", parameters: StartupParameters{" logLevel": "do-not-disclose"}, wantError: true},
+		{name: "trailing key whitespace", parameters: StartupParameters{"logLevel\t": "do-not-disclose"}, wantError: true},
+		{name: "line feed in value", parameters: StartupParameters{"logFile": "do-not-disclose\noperatorMode=false"}, wantError: true},
+		{name: "carriage return in value", parameters: StartupParameters{"logFile": "do-not-disclose\roperatorMode=false"}, wantError: true},
+		{name: "NUL in value", parameters: StartupParameters{"logFile": "do-not-disclose\x00"}, wantError: true},
+		{name: "leading value whitespace", parameters: StartupParameters{"logFile": " do-not-disclose"}, wantError: true},
+		{name: "trailing value whitespace", parameters: StartupParameters{"logFile": "do-not-disclose\t"}, wantError: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			original := maps.Clone(tt.parameters)
+			content, err := tt.parameters.ToSettingsFile()
+			assert.Equal(t, original, tt.parameters)
+			if tt.wantError {
+				require.Error(t, err)
+				assert.Empty(t, content)
+				assert.NotContains(t, err.Error(), "do-not-disclose")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, content)
+		})
+	}
+}
+
+func TestDatabaseSecretNamesIncludeResolvedAgentProject(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		projectID    string
+		statusID     string
+		resourceType ResourceType
+	}{
+		{name: "headless", resourceType: ReplicaSet},
+		{name: "initial replica set", projectID: "resolved-project", resourceType: ReplicaSet},
+		{name: "standalone", projectID: "resolved-project", resourceType: Standalone},
+		{name: "sharded", projectID: "resolved-project", resourceType: ShardedCluster},
+		{name: "project migration uses connection not old status", projectID: "resolved-project", statusID: "old-project", resourceType: ReplicaSet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mdb := NewReplicaSetBuilder().Build()
+			mdb.Spec.ResourceType = tc.resourceType
+			mdb.Status.ProjectId = tc.statusID
+			names := mdb.GetSecretsMountedIntoDBPod(tc.projectID)
+			if tc.projectID != "" {
+				assert.Contains(t, names, "resolved-project-group-secret")
+			}
+			assert.NotContains(t, names, "-group-secret")
+			assert.NotContains(t, names, "old-project-group-secret")
+		})
+	}
+}
 
 func TestEnsureSecurity_WithAllNilValues(t *testing.T) {
 	spec := &MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{
-			Security: nil,
-		},
+		Security: nil,
 	}
 
 	spec.Security = EnsureSecurity(spec.Security)
@@ -29,7 +169,7 @@ func TestEnsureSecurity_WithAllNilValues(t *testing.T) {
 }
 
 func TestEnsureSecurity_WithNilTlsConfig(t *testing.T) {
-	spec := &MongoDbSpec{DbCommonSpec: DbCommonSpec{Security: &Security{TLSConfig: nil, Authentication: &Authentication{}}}}
+	spec := &MongoDbSpec{Security: &Security{TLSConfig: nil, Authentication: &Authentication{}}}
 	spec.Security = EnsureSecurity(spec.Security)
 	assert.NotNil(t, spec.Security)
 	assert.NotNil(t, spec.Security.TLSConfig)
@@ -148,28 +288,22 @@ func TestGetAuthenticationIsEnabledMethods(t *testing.T) {
 
 func TestMinimumMajorVersion(t *testing.T) {
 	mdbSpec := MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{
-			Version:                     "3.6.0-ent",
-			FeatureCompatibilityVersion: nil,
-		},
+		Version:                     "3.6.0-ent",
+		FeatureCompatibilityVersion: nil,
 	}
 
 	assert.Equal(t, mdbSpec.MinimumMajorVersion(), uint64(3))
 
 	mdbSpec = MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{
-			Version:                     "4.0.0-ent",
-			FeatureCompatibilityVersion: stringutil.Ref("3.6"),
-		},
+		Version:                     "4.0.0-ent",
+		FeatureCompatibilityVersion: new("3.6"),
 	}
 
 	assert.Equal(t, mdbSpec.MinimumMajorVersion(), uint64(3))
 
 	mdbSpec = MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{
-			Version:                     "4.0.0",
-			FeatureCompatibilityVersion: stringutil.Ref("3.6"),
-		},
+		Version:                     "4.0.0",
+		FeatureCompatibilityVersion: new("3.6"),
 	}
 
 	assert.Equal(t, mdbSpec.MinimumMajorVersion(), uint64(3))
@@ -432,6 +566,16 @@ func TestMongoDB_IsSecurityTLSConfigEnabled(t *testing.T) {
 			},
 			expected: true,
 		},
+		{
+			// managedCertificate enables TLS on its own so the feature does not depend
+			// on the deprecated tls.enabled field (and it is mutually exclusive with
+			// certsSecretPrefix, so it is the only TLS-on signal a managed user has).
+			name: "TLS is enabled when ManagedCertificate is set without tls.enabled",
+			security: &Security{
+				ManagedCertificate: &ManagedCertificate{Server: &CertificateConfig{IssuerRef: &IssuerRef{Name: "my-issuer"}}},
+			},
+			expected: true,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -451,6 +595,12 @@ func TestMemberCertificateSecretName(t *testing.T) {
 	// If the top-level prefix is specified, we use it
 	rs.Spec.Security.CertificatesSecretsPrefix = "top-level-prefix"
 	assert.Equal(t, fmt.Sprintf("top-level-prefix-%s-cert", rs.Name), rs.GetSecurity().MemberCertificateSecretName(rs.Name))
+
+	// Operator-managed certificates get their own name, so enabling the feature on a deployment
+	// that already has user-provided certs cannot conflict with user's cert secret.
+	rs.Spec.Security.CertificatesSecretsPrefix = ""
+	rs.Spec.Security.ManagedCertificate = &ManagedCertificate{}
+	assert.Equal(t, fmt.Sprintf("%s-managed-cert", rs.Name), rs.GetSecurity().MemberCertificateSecretName(rs.Name))
 }
 
 func TestAgentClientCertificateSecretName(t *testing.T) {
@@ -466,6 +616,35 @@ func TestAgentClientCertificateSecretName(t *testing.T) {
 	// If the name is provided (deprecated) we return it
 	rs.GetSecurity().Authentication.Agents.ClientCertificateSecretRefWrap.ClientCertificateSecretRef.Name = "foo"
 	assert.Equal(t, "foo", rs.GetSecurity().AgentClientCertificateSecretName(rs.Name))
+
+	// Operator-managed certificates get their own name, so enabling the feature on a deployment
+	// that already has user-provided certs cannot conflict with user's cert secret.
+	rs.GetSecurity().Authentication.Agents.ClientCertificateSecretRefWrap.ClientCertificateSecretRef.Name = ""
+	rs.Spec.Security.CertificatesSecretsPrefix = ""
+	rs.Spec.Security.ManagedCertificate = &ManagedCertificate{}
+	assert.Equal(t, fmt.Sprintf("%s-managed-%s", rs.Name, util.AgentSecretName), rs.GetSecurity().AgentClientCertificateSecretName(rs.Name))
+}
+
+func TestManagedCertificateCARefs(t *testing.T) {
+	serverCA := CARef{Name: "server-ca", Kind: "ConfigMap", Key: "ca.crt"}
+	serverExtra := CARef{Name: "server-extra", Kind: "Secret", Key: "tls.crt"}
+	clientCA := CARef{Name: "client-ca", Kind: "Secret", Key: "ca.crt"}
+	clientExtra := CARef{Name: "client-extra", Kind: "ConfigMap", Key: "ca.crt"}
+
+	var nilSecurity *Security
+	assert.Empty(t, nilSecurity.ManagedCertificateCARefs())
+	assert.Empty(t, (&Security{}).ManagedCertificateCARefs())
+	assert.Empty(t, (&Security{ManagedCertificate: &ManagedCertificate{}}).ManagedCertificateCARefs())
+	assert.Empty(t, (&Security{ManagedCertificate: &ManagedCertificate{Server: &CertificateConfig{}, Client: &CertificateConfig{}}}).ManagedCertificateCARefs())
+
+	security := &Security{ManagedCertificate: &ManagedCertificate{
+		Server: &CertificateConfig{CA: &serverCA, AdditionalTrustedCAs: []CARef{serverExtra}},
+		Client: &CertificateConfig{CA: &clientCA, AdditionalTrustedCAs: []CARef{clientExtra}},
+	}}
+	assert.Equal(t, []CARef{serverCA, serverExtra, clientCA, clientExtra}, security.ManagedCertificateCARefs())
+
+	onlyClient := &Security{ManagedCertificate: &ManagedCertificate{Client: &CertificateConfig{AdditionalTrustedCAs: []CARef{clientExtra}}}}
+	assert.Equal(t, []CARef{clientExtra}, onlyClient.ManagedCertificateCARefs())
 }
 
 func TestInternalClusterAuthSecretName(t *testing.T) {
@@ -477,6 +656,12 @@ func TestInternalClusterAuthSecretName(t *testing.T) {
 	// IF there is a prefix, use it
 	rs.Spec.Security.CertificatesSecretsPrefix = "prefix"
 	assert.Equal(t, fmt.Sprintf("prefix-%s-clusterfile", rs.Name), rs.GetSecurity().InternalClusterAuthSecretName(rs.Name))
+
+	// Operator-managed certificates get their own name, so enabling the feature on a deployment
+	// that already has user-provided certs cannot conflict with user's cert secret.
+	rs.Spec.Security.CertificatesSecretsPrefix = ""
+	rs.Spec.Security.ManagedCertificate = &ManagedCertificate{}
+	assert.Equal(t, fmt.Sprintf("%s-managed-clusterfile", rs.Name), rs.GetSecurity().InternalClusterAuthSecretName(rs.Name))
 }
 
 func TestGetTransportSecurity(t *testing.T) {
@@ -538,7 +723,7 @@ func TestUpdateStatus_DoesNotSetProjectIdWhenOptionAbsent(t *testing.T) {
 func TestAdditionalMongodConfigMarshalJSON(t *testing.T) {
 	mdb := MongoDB{Spec: MongoDbSpec{DbCommonSpec: DbCommonSpec{Version: "4.2.1"}}}
 	mdb.InitDefaults()
-	mdb.Spec.AdditionalMongodConfig = &AdditionalMongodConfig{object: map[string]interface{}{"net": map[string]interface{}{"port": "30000"}}}
+	mdb.Spec.AdditionalMongodConfig = &AdditionalMongodConfig{object: map[string]any{"net": map[string]any{"port": "30000"}}}
 
 	marshal, err := json.Marshal(mdb.Spec)
 	assert.NoError(t, err)
@@ -760,7 +945,7 @@ func TestGetRSHostnamesAndPorts_ReplicaSet_WithCustomClusterDomain(t *testing.T)
 
 func TestGetRSHostnamesAndPorts_ReplicaSet_WithCustomPort(t *testing.T) {
 	rs := NewReplicaSetBuilder().SetMembers(2).Build()
-	rs.Spec.AdditionalMongodConfig = &AdditionalMongodConfig{object: map[string]interface{}{"net": map[string]interface{}{"port": float64(30000)}}}
+	rs.Spec.AdditionalMongodConfig = &AdditionalMongodConfig{object: map[string]any{"net": map[string]any{"port": float64(30000)}}}
 
 	got := rs.GetRSHostnamesAndPorts()
 
@@ -829,9 +1014,9 @@ func TestGetDownloadBase(t *testing.T) {
 }
 
 func TestEffectiveExternalAccessConfiguration(t *testing.T) {
-	perTier := &ExternalAccessConfiguration{ExternalDomain: ptr.To("per-tier.example.com")}
-	perCluster := &ExternalAccessConfiguration{ExternalDomain: ptr.To("per-cluster.example.com")}
-	topLevel := &ExternalAccessConfiguration{ExternalDomain: ptr.To("top-level.example.com")}
+	perTier := &ExternalAccessConfiguration{ExternalDomain: new("per-tier.example.com")}
+	perCluster := &ExternalAccessConfiguration{ExternalDomain: new("per-cluster.example.com")}
+	topLevel := &ExternalAccessConfiguration{ExternalDomain: new("top-level.example.com")}
 
 	// A multi-cluster clusterSpecList entry naming a member cluster.
 	mcComponentWithPerCluster := &ShardedClusterComponentSpec{
@@ -974,10 +1159,8 @@ func TestEffectiveExternalAccessConfiguration(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := &MongoDbSpec{
-				DbCommonSpec: DbCommonSpec{
-					Topology:                    tt.topology,
-					ExternalAccessConfiguration: tt.topLevel,
-				},
+				Topology:                    tt.topology,
+				ExternalAccessConfiguration: tt.topLevel,
 			}
 
 			actual := spec.EffectiveExternalAccessConfiguration(tt.component, tt.tier, tt.memberClusterName)
@@ -1075,4 +1258,63 @@ func TestInitDefaults_AppDBAuthDefaults(t *testing.T) {
 		require.NotNil(t, mdb.Spec.Security)
 		assert.Nil(t, mdb.Spec.Security.Authentication)
 	})
+}
+
+func TestIsMigratingToManagedCertificate(t *testing.T) {
+	legacyTLS := &Security{TLSConfig: &TLSConfig{Enabled: true, CA: "issuer-ca"}}
+	legacyPrefix := &Security{CertificatesSecretsPrefix: "prefix"}
+	noTLS := &Security{}
+	managed := &Security{ManagedCertificate: &ManagedCertificate{}}
+
+	tests := []struct {
+		name         string
+		lastAchieved *Security
+		current      *Security
+		expected     bool
+	}{
+		{name: "tls.enabled to managedCertificate is a migration", lastAchieved: legacyTLS, current: managed, expected: true},
+		{name: "certsSecretPrefix to managedCertificate is a migration", lastAchieved: legacyPrefix, current: managed, expected: true},
+		{name: "TLS off to managedCertificate is not a migration", lastAchieved: noTLS, current: managed, expected: false},
+		{name: "no security block to managedCertificate is not a migration", lastAchieved: nil, current: managed, expected: false},
+		{name: "managedCertificate that stays on is not a migration", lastAchieved: managed, current: managed, expected: false},
+		{name: "legacy TLS that stays legacy is not a migration", lastAchieved: legacyTLS, current: legacyTLS, expected: false},
+		{name: "removing managedCertificate is not a migration to it", lastAchieved: managed, current: nil, expected: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, IsMigratingToManagedCertificate(tc.lastAchieved, tc.current))
+		})
+	}
+}
+
+// The last applied spec arrives as JSON in the lastSuccessfulConfiguration annotation,
+// not as a struct, so the fields the migration check reads have to survive that round trip. If one of
+// them stops being written or read back, the check would quietly never see a migration.
+func TestIsMigratingToManagedCertificate_FieldsSurviveTheLastAppliedSpecAnnotation(t *testing.T) {
+	tests := []struct {
+		name     string
+		security *Security
+		expected bool
+	}{
+		{name: "tls.enabled", security: &Security{TLSConfig: &TLSConfig{Enabled: true}}, expected: true},
+		{name: "certsSecretPrefix only", security: &Security{CertificatesSecretsPrefix: "prefix"}, expected: true},
+		{name: "TLS off", security: &Security{}, expected: false},
+		{name: "managedCertificate", security: &Security{ManagedCertificate: &ManagedCertificate{}}, expected: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := NewReplicaSetBuilder().Build()
+			rs.Spec.Security = tc.security
+			specBytes, err := json.Marshal(rs.Spec)
+			require.NoError(t, err)
+			rs.Annotations = map[string]string{util.LastAchievedSpec: string(specBytes)}
+
+			lastSpec, err := rs.GetLastSpec()
+			require.NoError(t, err)
+			require.NotNil(t, lastSpec)
+
+			current := &Security{ManagedCertificate: &ManagedCertificate{}}
+			assert.Equal(t, tc.expected, IsMigratingToManagedCertificate(lastSpec.GetSecurity(), current))
+		})
+	}
 }

@@ -79,47 +79,7 @@ tasks:
     commands:
       - func: e2e_test
 
-  - name: e2e_standalone_custom_podspec
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_standalone_schema_validation
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_replica_set_schema_validation
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_sharded_cluster_schema_validation
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
   - name: e2e_sharded_cluster_external_access
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_users_schema_validation
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_crd_validation
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_standalone_config_map
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_standalone_recovery
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
@@ -130,12 +90,12 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_operator_clusterwide
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_operator_proxy
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -145,7 +105,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_operator_upgrade_replica_set
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -170,17 +130,22 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_meko_mck_upgrade
+    tags: [ "patch-run", "e2e_medium" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_standalone_to_replicaset_migration
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_olm_operator_upgrade
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_olm_operator_upgrade_with_resources
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -209,27 +174,32 @@ tasks:
     commands:
       - func: "e2e_test"
 
+  - name: e2e_voyage_router_routing
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_voyage_router_membership
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_voyage_router_tls
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_voyage_router_lifecycle
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
   - name: e2e_replica_set
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_mongodb_validation_webhook
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_mongodb_roles_validation_webhook
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_mongodb_custom_roles
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_replica_set_recovery
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
@@ -240,7 +210,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_pv
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -250,7 +220,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_exposed_externally
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -260,6 +230,11 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_migration
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_container_image_type
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
@@ -285,7 +260,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_vm_migration_replicaset_no_auth
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -310,7 +285,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_vm_migration_replicaset_x509
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -335,11 +310,6 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_vm_migration_replicaset_oidc_workforce
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_replica_set_statefulset_status
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
@@ -380,7 +350,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_sharded_cluster
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -390,7 +360,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_sharded_cluster_recovery
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -400,7 +370,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_sharded_cluster_scale_shards
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -414,23 +384,21 @@ tasks:
     commands:
       - func: "e2e_test"
 
-  - name: e2e_sharded_cluster_statefulset_status
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
   - name: e2e_sharded_cluster_agent_flags
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
 
-  - name: e2e_standalone_agent_flags
-    tags: [ "patch-run" ]
+  - name: e2e_replica_set_agent_flags_and_readinessProbe
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
-  - name: e2e_replica_set_agent_flags_and_readinessProbe
-    tags: [ "patch-run" ]
+  - name: e2e_replica_set_mongodb_proxy
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_om_appdb_mongodb_proxy
     commands:
       - func: "e2e_test"
 
@@ -439,23 +407,13 @@ tasks:
     commands:
       - func: "e2e_test"
 
-  - name: e2e_standalone_upgrade_downgrade
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
   - name: e2e_replica_set_upgrade_downgrade
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_replica_set_custom_podspec
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_replica_set_custom_sa
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -475,22 +433,22 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_sharded_cluster_custom_podspec
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_sharded_cluster_upgrade_downgrade
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
-  - name: e2e_standalone_no_tls_no_status_is_set
+  - name: e2e_replica_set_no_tls_no_status_is_set
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_replica_set_tls_default
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -520,7 +478,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_tls_allow
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -530,7 +488,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_tls_require
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -540,6 +498,101 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_tls_certs_secret_prefix
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_client
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_renewal
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_legacy_migration
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_legacy_migration_new_ca
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_legacy_migration_rollback
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_sharded_cluster_tls_managedcert_legacy_migration
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_server
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_both_configured
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_sharded_cluster_tls_managedcert
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_sharded_cluster_tls_managedcert_rotation
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_internal_auth_keyfile
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_ca_rotation
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_issuer_ca_rotation
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_external_domain
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_withhold_client_cert
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_replica_set_tls_managedcert_cleanup_on_delete
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_sharded_cluster_tls_managedcert_cleanup_on_delete
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_managed_certificate_prerequisites
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
@@ -555,7 +608,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_sharded_cluster_tls_require_custom_ca
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -570,13 +623,13 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_tls_x509_rs
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     # longer timeout than usual as this test tests recovery from bad states which can take some time
     commands:
       - func: "e2e_test"
 
   - name: e2e_tls_x509_sc
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -601,7 +654,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_scram_sha_256_user_connectivity
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -616,7 +669,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_sharded_cluster_scram_sha_256_user_connectivity
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -626,7 +679,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_scram_sha_1_upgrade
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -636,7 +689,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_x509_to_scram_transition
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -651,12 +704,12 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_ldap
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_sharded_cluster_ldap
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -686,7 +739,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_replica_set_pv_resize
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -821,18 +874,18 @@ tasks:
     commands:
       - func: "e2e_test"
 
-  - name: e2e_om_appdb_scram
+  - name: e2e_om_appdb_container_image_type
     tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_om_appdb_scram
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_om_appdb_upgrade
-    tags: [ "patch-run" ]
-    commands:
-      - func: "e2e_test"
-
-  - name: e2e_om_appdb_validation
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -841,7 +894,17 @@ tasks:
     commands:
       - func: "e2e_test"
 
+  - name: e2e_om_external_appdb_forward_managedcert
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
   - name: e2e_om_external_appdb_fresh
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_om_external_appdb_fresh_managedcert
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
@@ -867,6 +930,11 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_om_ops_manager_backup
+    tags: [ "patch-run", "e2e_medium" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_om_ops_manager_backup_enabled_outside_operator
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
@@ -884,12 +952,12 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_om_ops_manager_backup_light
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: e2e_test
 
   - name: e2e_om_ops_manager_backup_tls
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -918,18 +986,46 @@ tasks:
     commands:
       - func: e2e_test
 
+  - name: e2e_om_ops_manager_queryable_backup_managedcert
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_ops_manager_queryable_backup_managedcert_issuer
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_ops_manager_queryable_backup_managedcert_rotation
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
   - name: e2e_om_feature_controls
     tags: [ "patch-run" ]
     commands:
       - func: e2e_test
 
   - name: e2e_om_ops_manager_scale
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
-  - name: e2e_om_ops_manager_upgrade
+  - name: e2e_om_ops_manager_license
     tags: [ "patch-run" ]
+    commands:
+      - func: assume_ea_license_secret_role
+      - func: fetch_gsa_credentials
+      - func: "e2e_test"
+  - name: e2e_om_ops_manager_license_air_gapped
+    tags: [ "patch-run" ]
+    commands:
+      - func: assume_ea_license_secret_role
+      - func: fetch_gsa_credentials
+      - func: "e2e_test"
+
+  - name: e2e_om_ops_manager_upgrade
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -939,24 +1035,39 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_om_ops_manager_prometheus
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_om_ops_manager_pod_spec
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     run_on:
       - ubuntu2404-large
     commands:
       - func: e2e_test
 
-  - name: e2e_om_validation_webhook
+  - name: e2e_om_deployment_mappings_replica_set
     tags: [ "patch-run" ]
     commands:
-      - func: "e2e_test"
+      - func: e2e_test
+
+  - name: e2e_om_deployment_mappings_sharded_cluster
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_deployment_mappings_switch_project_replica_set
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_deployment_mappings_switch_project_sharded_cluster
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
 
   - name: e2e_om_ops_manager_https_enabled
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -975,13 +1086,58 @@ tasks:
     commands:
       - func: e2e_test
 
+  - name: e2e_om_ops_manager_managedcert
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_ops_manager_managedcert_om_issuer
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_ops_manager_managedcert_appdb_issuer
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_ops_manager_managedcert_both_issuers
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_ops_manager_managedcert_rotation
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_ops_manager_managedcert_renewal
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_ops_manager_managedcert_rotation_edge_cases
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_ops_manager_managedcert_legacy_migration_same_ca
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_ops_manager_managedcert_legacy_migration_new_ca
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
   - name: e2e_om_jvm_params
     tags: [ "patch-run" ]
     commands:
       - func: e2e_test
 
   - name: e2e_om_migration
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1011,7 +1167,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_replica_set
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1031,7 +1187,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_scale_up_cluster
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1046,7 +1202,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_replica_set_scale_down
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1061,7 +1217,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_scram
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1076,12 +1232,12 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_enable_tls
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
   - name: e2e_multi_cluster_upgrade_downgrade
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1091,6 +1247,11 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_backup_restore
+    tags: [ "patch-run", "e2e_medium" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_multi_cluster_backup_enabled_outside_operator
     tags: [ "patch-run" ]
     commands:
       - func: e2e_test
@@ -1105,17 +1266,32 @@ tasks:
     commands:
       - func: e2e_test
 
-  - name: e2e_multi_cluster_appdb_validation
-    tags: [ "patch-run" ]
-    commands:
-      - func: e2e_test
-
-  - name: e2e_multi_cluster_om_validation
-    tags: [ "patch-run" ]
-    commands:
-      - func: e2e_test
-
   - name: e2e_multi_cluster_appdb
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_managed_certificates_multicluster
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_external_multi_cluster_appdb_fresh
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_external_multi_cluster_appdb_forward
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_external_multi_cluster_appdb_forward_managedcert
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_om_external_multi_cluster_appdb_backup_and_restore
     tags: [ "patch-run" ]
     commands:
       - func: e2e_test
@@ -1126,6 +1302,46 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_tls_with_x509
+    tags: [ "patch-run", "e2e_medium" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_managed_certificate_multi_cluster_rs
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_managed_certificate_multi_cluster_rs_cleanup_on_delete
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_managed_certificate_multi_cluster_rs_horizons
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_managed_certificate_multi_cluster_rs_legacy_migration
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_managed_certificate_multi_cluster_sharded
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_managed_certificate_multi_cluster_sharded_rotation
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_managed_certificate_multi_cluster_rs_prerequisites
+    tags: [ "patch-run" ]
+    commands:
+      - func: e2e_test
+
+  - name: e2e_managed_certificate_multi_cluster_rs_rotation
     tags: [ "patch-run" ]
     commands:
       - func: e2e_test
@@ -1151,7 +1367,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_disaster_recovery
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1161,7 +1377,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_2_clusters_replica_set
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1195,18 +1411,13 @@ tasks:
     commands:
       - func: e2e_test
 
-  - name: e2e_multi_cluster_validation
-    tags: [ "patch-run" ]
-    commands:
-      - func: e2e_test
-
   - name: e2e_om_update_before_reconciliation
     tags: [ "patch-run" ]
     commands:
       - func: e2e_test
 
   - name: e2e_vault_setup
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1231,7 +1442,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_appdb_disaster_recovery
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1256,7 +1467,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_om_appdb_no_mesh
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1282,7 +1493,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_sharded_scaling
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1292,7 +1503,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_multi_cluster_sharded_simplest
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1324,7 +1535,7 @@ tasks:
 
   # OIDC tests
   - name: e2e_replica_set_oidc_m2m_group
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1339,7 +1550,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_sharded_cluster_oidc_m2m_group
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: e2e_test
 
@@ -1359,7 +1570,7 @@ tasks:
       - func: e2e_test
 
   - name: e2e_search_community_basic
-    tags: ["patch-run"]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -1394,7 +1605,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_search_community_tls
-    tags: ["patch-run"]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -1409,7 +1620,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_search_enterprise_basic
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -1419,12 +1630,12 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_search_enterprise_x509_cluster_auth
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_vm_migration_shardedcluster_no_auth
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -1483,13 +1694,18 @@ tasks:
     commands:
       - func: "e2e_test"
 
+  - name: e2e_vm_migration_shardedcluster_voting_scale_up
+    tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
   - name: e2e_search_sharded_internal_mongodb_multi_mongot_unmanaged_lb
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_search_sharded_internal_mongodb_multi_mongot_managed_lb
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_search_images" ]
     commands:
       - func: "e2e_test"
 
@@ -1499,7 +1715,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_search_replicaset_internal_mongodb_multi_mongot_managed_lb
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_search_images" ]
     commands:
       - func: "e2e_test"
 
@@ -1529,7 +1745,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_search_cds_hot_reload
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_search_images" ]
     commands:
       - func: "e2e_test"
 
@@ -1537,6 +1753,30 @@ tasks:
     tags: [ "patch-run" ]
     commands:
       - func: "e2e_test"
+
+  # On-demand tasks of the devcontainer worktrees (variant e2e_mck_devcontainer_local_kind).
+  # The unit tests of wt-ctl and both integration tests that create kind clusters, in one run.
+  - name: e2e_devc_worktrees
+    commands:
+      - func: "e2e_devcontainer_local_kind"
+        vars:
+          e2e_marker: ""
+          e2e_context: ""
+
+  # Scenarios L1 and L2 of scripts/test/wt_ctl_acceptance.py: one marker in a worktree with local kind clusters.
+  - name: e2e_devc_replica_set
+    commands:
+      - func: "e2e_devcontainer_local_kind"
+        vars:
+          e2e_marker: e2e_replica_set_config_map
+          e2e_context: e2e_mdb_kind_ubi_cloudqa
+
+  - name: e2e_devc_multi_cluster_replica_set
+    commands:
+      - func: "e2e_devcontainer_local_kind"
+        vars:
+          e2e_marker: e2e_multi_cluster_replica_set
+          e2e_context: e2e_multi_cluster_kind
 
   - name: e2e_search_connectivity_tool_mc_sharded
     tags: [ "patch-run" ]
@@ -1574,7 +1814,7 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_search_mc_sharded_om_lifecycle
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_search_images" ]
     commands:
       - func: "e2e_test"
 
@@ -1613,12 +1853,12 @@ tasks:
       - func: "e2e_test"
 
   - name: e2e_search_replicaset_internal_mongodb_multi_mongot_unmanaged_lb
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_search_images" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_search_sharded_internal_mongodb_single_mongot
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
@@ -1627,23 +1867,28 @@ tasks:
     commands:
       - func: "e2e_test"
 
-  - name: e2e_search_sharded_openshift_external
+  - name: e2e_search_enterprise_oidc
     tags: [ "patch-run" ]
+    commands:
+      - func: "e2e_test"
+
+  - name: e2e_search_sharded_openshift_external
+    tags: [ "patch-run", "e2e_light", "e2e_medium" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_search_envoy_retry_policy
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_search_images" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_search_enterprise_metrics_forwarder_replicaset
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_search_images" ]
     commands:
       - func: "e2e_test"
 
   - name: e2e_search_enterprise_metrics_forwarder_sharded
-    tags: [ "patch-run" ]
+    tags: [ "patch-run", "e2e_search_images" ]
     commands:
       - func: "e2e_test"
 

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,7 +42,7 @@ const (
 	debuggingPortConfigPath    string = "mms.k8s.debuggingPort"
 	queryableBackupDefaultPort int32  = 25999
 
-	LabelResourceOwner = "mongodb.com/v1.mongodbOpsManagerResourceOwner"
+	LabelResourceOwner = util.MongoDBOpsManagerResourceOwnerLabel
 )
 
 // The MongoDBOpsManager resource allows you to deploy Ops Manager within your Kubernetes cluster
@@ -55,6 +56,9 @@ const (
 // +kubebuilder:printcolumn:name="State (OpsManager)",type="string",JSONPath=".status.opsManager.phase",description="The current state of the MongoDBOpsManager."
 // +kubebuilder:printcolumn:name="State (AppDB)",type="string",JSONPath=".status.applicationDatabase.phase",description="The current state of the MongoDBOpsManager Application Database."
 // +kubebuilder:printcolumn:name="State (Backup)",type="string",JSONPath=".status.backup.phase",description="The current state of the MongoDBOpsManager Backup Daemon."
+// +kubebuilder:printcolumn:name="OMCertRenewal",type="string",JSONPath=".status.opsManager.certificateRenewals.server.renewalTime",priority=1,description="Next automatic renewal of the operator-managed Ops Manager certificates."
+// +kubebuilder:printcolumn:name="AppDBCertRenewal",type="string",JSONPath=".status.applicationDatabase.certificateRenewals.server.renewalTime",priority=1,description="Next automatic renewal of the operator-managed AppDB certificates."
+// +kubebuilder:printcolumn:name="BackupCertRenewal",type="string",JSONPath=".status.backup.certificateRenewals.server.renewalTime",priority=1,description="Next automatic renewal of the operator-managed queryable backup certificates."
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp",description="The time since the MongoDBOpsManager resource was created."
 // +kubebuilder:printcolumn:name="Warnings",type="string",JSONPath=".status.warnings",description="Warnings."
 type MongoDBOpsManager struct {
@@ -67,20 +71,18 @@ type MongoDBOpsManager struct {
 
 func (om *MongoDBOpsManager) GetAppDBProjectConfig(ctx context.Context, client kubernetesClient.Client) (mdbv1.ProjectConfig, error) {
 	if om.IsTLSEnabled() {
-		opsManagerCA := om.Spec.GetOpsManagerCA()
+		opsManagerCA := om.GetOpsManagerCA()
 		cm, err := client.GetConfigMap(ctx, kube.ObjectKey(om.Namespace, opsManagerCA))
 		if err != nil {
 			return mdbv1.ProjectConfig{}, err
 		}
 		ca := cm.Data["mms-ca.crt"]
 		return mdbv1.ProjectConfig{
-			BaseURL:     om.CentralURL(),
-			ProjectName: om.AppDBName(),
-			SSLProjectConfig: env.SSLProjectConfig{
-				SSLRequireValidMMSServerCertificates: true,
-				SSLMMSCAConfigMap:                    opsManagerCA,
-				SSLMMSCAConfigMapContents:            ca,
-			},
+			BaseURL:                              om.CentralURL(),
+			ProjectName:                          om.AppDBName(),
+			SSLRequireValidMMSServerCertificates: true,
+			SSLMMSCAConfigMap:                    opsManagerCA,
+			SSLMMSCAConfigMapContents:            ca,
 		}, nil
 	}
 
@@ -98,6 +100,7 @@ type MongoDBOpsManagerList struct {
 	Items           []MongoDBOpsManager `json:"items"`
 }
 
+// +kubebuilder:validation:XValidation:rule="!has(self.externalApplicationDatabaseRef) || !has(oldSelf.applicationDatabase) || (self.externalApplicationDatabaseRef.kind == 'MongoDBMultiCluster' ? (has(oldSelf.applicationDatabase.topology) && oldSelf.applicationDatabase.topology == 'MultiCluster') : !(has(oldSelf.applicationDatabase.topology) && oldSelf.applicationDatabase.topology == 'MultiCluster'))",message="topology does not match between the current AppDB and the external AppDB"
 // +kubebuilder:validation:XValidation:rule="has(self.applicationDatabase) || has(self.externalApplicationDatabaseRef)",message="at least one of spec.applicationDatabase or spec.externalApplicationDatabaseRef must be set"
 type MongoDBOpsManagerSpec struct {
 	// The configuration properties passed to Ops Manager/Backup Daemon
@@ -173,6 +176,70 @@ type MongoDBOpsManagerSpec struct {
 	// When not set, the operator is using FQDN of Ops Manager's headless service `{name}-svc.{namespace}.svc.cluster.local` to connect to the instance. If that URL cannot be used, then URL in this field should be provided for the operator to connect to Ops Manager instances.
 	// +optional
 	OpsManagerURL string `json:"opsManagerURL,omitempty"`
+
+	// License manages the Ops Manager license and its release receipts.
+	// +optional
+	License *MongoDBOpsManagerLicense `json:"license,omitempty"`
+}
+
+// MongoDBOpsManagerLicense configures the Enterprise Advanced license and its release receipts.
+// +kubebuilder:validation:XValidation:rule="!has(self.secretRef) || !has(self.releasedLicenses) || !self.releasedLicenses.exists(r, r.secretRef.name == self.secretRef.name)",message="secretRef must not also be listed in releasedLicenses"
+// +kubebuilder:validation:XValidation:rule="!has(self.secretRef) || size(self.secretRef.name) > 0",message="spec.license.secretRef.name must not be empty"
+type MongoDBOpsManagerLicense struct {
+	// SecretRef names the Secret that holds the signed license under the "license" key.
+	// The operator installs it, and releases it when secretRef is removed.
+	// +optional
+	SecretRef *SecretRef `json:"secretRef,omitempty"`
+
+	// ReleaseReceiptsPolicy picks which released licenses get a receipt.
+	// OnlyListed covers the licenses in releasedLicenses.
+	// Automatic also covers every license the operator releases.
+	// +optional
+	// +kubebuilder:default=OnlyListed
+	ReleaseReceiptsPolicy ReleaseReceiptsPolicy `json:"releaseReceiptsPolicy,omitempty"`
+
+	// ReleasedLicenses lists the Secrets of released licenses to write a receipt for,
+	// into a Secret named <licenseSecret>-<artifactId>-release-receipt. Listing a license never releases it.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(x, self.filter(y, y.secretRef.name == x.secretRef.name).size() == 1)",message="releasedLicenses secretRef names must be unique"
+	ReleasedLicenses []ReleasedLicense `json:"releasedLicenses,omitempty"`
+}
+
+// ReleaseReceiptsPolicy picks which released licenses get a receipt.
+// +kubebuilder:validation:Enum=OnlyListed;Automatic
+type ReleaseReceiptsPolicy string
+
+// ReleaseReceiptsOnlyListed covers only the licenses listed in releasedLicenses.
+const ReleaseReceiptsOnlyListed ReleaseReceiptsPolicy = "OnlyListed"
+
+// ReleaseReceiptsAutomatic also covers every license the operator releases.
+const ReleaseReceiptsAutomatic ReleaseReceiptsPolicy = "Automatic"
+
+// +kubebuilder:validation:XValidation:rule="size(self.secretRef.name) > 0",message="spec.license.releasedLicenses[].secretRef.name must not be empty"
+type ReleasedLicense struct {
+	// SecretRef names a Secret that holds the released license.
+	// +kubebuilder:validation:Required
+	SecretRef SecretRef `json:"secretRef"`
+}
+
+// LicenseProvided reports whether secretRef names a license Secret.
+func (l *MongoDBOpsManagerLicense) LicenseProvided() bool {
+	return l != nil && l.SecretRef != nil && l.SecretRef.Name != ""
+}
+
+// GetReleasedLicenses returns the released licenses the operator writes a receipt for.
+func (l *MongoDBOpsManagerLicense) GetReleasedLicenses() []ReleasedLicense {
+	if l == nil {
+		return nil
+	}
+	return l.ReleasedLicenses
+}
+
+// AutoReleaseReceiptsRequested reports whether ReleaseReceiptsPolicy is Automatic.
+func (l *MongoDBOpsManagerLicense) AutoReleaseReceiptsRequested() bool {
+	return l != nil && l.ReleaseReceiptsPolicy == ReleaseReceiptsAutomatic
 }
 
 // ExternalAppDBRef references an MongoDB resource
@@ -185,13 +252,18 @@ type ExternalAppDBRef struct {
 	Name string `json:"name"`
 
 	// Kind of the referenced resource.
-	// +kubebuilder:validation:Enum=MongoDB
+	// +kubebuilder:validation:Enum=MongoDB;MongoDBMultiCluster
 	// +kubebuilder:validation:Required
 	Kind string `json:"kind"`
 
 	// Transient fields
 	Namespace string `json:"-"`
 }
+
+const (
+	ExternalAppDBRefKindMongoDB             = "MongoDB"
+	ExternalAppDBRefKindMongoDBMultiCluster = "MongoDBMultiCluster"
+)
 
 type Logging struct {
 	// LogBackAccessRef points at a ConfigMap/key with the logback access configuration file to mount on the Pod
@@ -267,12 +339,32 @@ func (ms *ClusterSpecOMItem) GetBackupStatefulSetSpecOverride() *appsv1.Stateful
 	return nil
 }
 
+// +kubebuilder:validation:XValidation:rule="!(has(self.certsSecretPrefix) && self.certsSecretPrefix.size() > 0 && has(self.managedCertificate))",message="security.certsSecretPrefix and security.managedCertificate are mutually exclusive"
+// +kubebuilder:validation:XValidation:rule="!(has(self.tls) && has(self.tls.secretRef) && has(self.tls.secretRef.name) && self.tls.secretRef.name.size() > 0 && has(self.managedCertificate))",message="security.tls.secretRef and security.managedCertificate are mutually exclusive"
+// +kubebuilder:validation:XValidation:rule="!(has(self.tls) && has(self.tls.ca) && self.tls.ca.size() > 0 && has(self.managedCertificate))",message="security.tls.ca and security.managedCertificate are mutually exclusive"
 type MongoDBOpsManagerSecurity struct {
 	// +optional
 	TLS MongoDBOpsManagerTLS `json:"tls"`
 
 	// +optional
 	CertificatesSecretsPrefix string `json:"certsSecretPrefix"`
+
+	// ManagedCertificate makes the operator create and own the cert-manager
+	// Certificate for the Ops Manager app server, and the derived CA bundle.
+	// Setting it enables TLS on its own.
+	// +optional
+	ManagedCertificate *ManagedCertificate `json:"managedCertificate,omitempty"`
+}
+
+// ManagedCertificate configures operator-managed TLS certificates for one Ops Manager
+// component. Writing the block enables it; an empty block has the operator sign the
+// certificate with a self-signed CA it owns.
+type ManagedCertificate struct {
+	mdbv1.CertificateConfig `json:",inline"`
+
+	// Subject overrides the operator-computed X509 subject, for issuers that enforce a DN policy.
+	// +optional
+	Subject *mdbv1.X509Subject `json:"subject,omitempty"`
 }
 
 type MongoDBOpsManagerTLS struct {
@@ -302,13 +394,6 @@ func (ms MongoDBOpsManagerSpec) GetClusterDomain() string {
 		return ms.ClusterName
 	}
 	return "cluster.local"
-}
-
-func (ms MongoDBOpsManagerSpec) GetOpsManagerCA() string {
-	if ms.Security != nil {
-		return ms.Security.TLS.CA
-	}
-	return ""
 }
 
 func (ms *MongoDBOpsManagerSpec) IsMultiCluster() bool {
@@ -416,6 +501,7 @@ type MongoDBOpsManagerServiceDefinition struct {
 }
 
 // MongoDBOpsManagerBackup backup structure for Ops Manager resources
+// +kubebuilder:validation:XValidation:rule="!(has(self.queryableBackupSecretRef) && has(self.queryableBackupSecretRef.name) && self.queryableBackupSecretRef.name.size() > 0 && has(self.managedCertificate))",message="backup.queryableBackupSecretRef and backup.managedCertificate are mutually exclusive"
 type MongoDBOpsManagerBackup struct {
 	// Enabled indicates if Backups will be enabled for this Ops Manager.
 	Enabled                bool  `json:"enabled"`
@@ -448,6 +534,11 @@ type MongoDBOpsManagerBackup struct {
 	// for queryable backup. This will be mounted into the Ops Manager pod.
 	// +optional
 	QueryableBackupSecretRef SecretRef `json:"queryableBackupSecretRef,omitempty"`
+
+	// ManagedCertificate makes the operator create and own the cert-manager
+	// Certificate for the queryable backup daemon, and the derived queryable.pem Secret.
+	// +optional
+	ManagedCertificate *ManagedCertificate `json:"managedCertificate,omitempty"`
 
 	// Encryption settings
 	// +optional
@@ -493,6 +584,9 @@ type MongoDBOpsManagerStatus struct {
 	OpsManagerStatus OpsManagerStatus `json:"opsManager,omitempty"`
 	AppDbStatus      AppDbStatus      `json:"applicationDatabase,omitempty"`
 	BackupStatus     BackupStatus     `json:"backup,omitempty"`
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 type OpsManagerStatus struct {
@@ -502,6 +596,16 @@ type OpsManagerStatus struct {
 	Url               string                       `json:"url,omitempty"`
 	Warnings          []status.Warning             `json:"warnings,omitempty"`
 	ClusterStatusList []status.OMClusterStatusItem `json:"clusterStatusList,omitempty"`
+	// CertificateRenewals reports the next automatic renewal of the operator-managed leaf certificates,
+	// per category. Set only with spec.security.managedCertificate.
+	// +optional
+	CertificateRenewals *status.CertificateRenewalStatus `json:"certificateRenewals,omitempty"`
+
+	// Conditions holds the latest available observations of Ops Manager reconciliation state.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 type AgentVersion struct {
@@ -525,6 +629,10 @@ type BackupStatus struct {
 	Version           string                       `json:"version,omitempty"`
 	Warnings          []status.Warning             `json:"warnings,omitempty"`
 	ClusterStatusList []status.OMClusterStatusItem `json:"clusterStatusList,omitempty"`
+	// CertificateRenewals reports the next automatic renewal of the operator-managed leaf certificates,
+	// per category. Set only with spec.backup.managedCertificate.
+	// +optional
+	CertificateRenewals *status.CertificateRenewalStatus `json:"certificateRenewals,omitempty"`
 }
 
 type FileSystemStoreConfig struct {
@@ -542,14 +650,17 @@ type DataStoreConfig struct {
 	AssignmentLabels []string `json:"assignmentLabels,omitempty"`
 }
 
-func (f DataStoreConfig) Identifier() interface{} {
+func (f DataStoreConfig) Identifier() any {
 	return f.Name
 }
 
 type SecretRef struct {
+	// +kubebuilder:validation:MaxLength=253
 	Name string `json:"name"`
 }
 
+// +kubebuilder:validation:XValidation:rule="has(self.objectRetentionDays) == has(self.objectRetentionMode)",message="'objectRetentionDays' and 'objectRetentionMode' must be specified together"
+// +kubebuilder:validation:XValidation:rule="(!has(self.objectRetentionDays) && !has(self.objectRetentionMode)) || (has(self.objectLockEnabled) && self.objectLockEnabled)",message="'objectRetentionDays' and 'objectRetentionMode' require 'objectLockEnabled' to be enabled"
 type S3Config struct {
 	MongoDBResourceRef *userv1.MongoDBResourceRef `json:"mongodbResourceRef,omitempty"`
 	MongoDBUserRef     *MongoDBUserRef            `json:"mongodbUserRef,omitempty"`
@@ -582,11 +693,33 @@ type S3Config struct {
 	CustomCertificateSecretRefs []corev1.SecretKeySelector `json:"customCertificateSecretRefs"`
 	// ObjectLockEnabled indicates whether S3 Object Lock is enabled for the bucket.
 	// This should be enabled to leverage Immutable Backups.
+	// Deprecated: Ops Manager 8.0.28+ (8.0.x) and 9.0.2+ read the S3 Object Lock settings
+	// from the bucket, so this field is not sent to those versions. Use portableBackupEnabled instead.
 	// +optional
 	ObjectLockEnabled *bool `json:"objectLockEnabled"`
+	// ObjectRetentionDays is the number of days backup objects must be retained in S3
+	// before deletion is allowed. Requires ObjectLockEnabled.
+	// Deprecated: Ops Manager 8.0.28+ (8.0.x) and 9.0.2+ read the retention settings
+	// from the bucket's default retention rule, so this field is not sent to those versions.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	ObjectRetentionDays *int `json:"objectRetentionDays,omitempty"`
+	// ObjectRetentionMode is the S3 Object Lock retention mode applied to backup objects.
+	// Requires ObjectLockEnabled.
+	// Deprecated: Ops Manager 8.0.28+ (8.0.x) and 9.0.2+ read the retention settings
+	// from the bucket's default retention rule, so this field is not sent to those versions.
+	// +optional
+	// +kubebuilder:validation:Enum=GOVERNANCE;COMPLIANCE
+	ObjectRetentionMode *string `json:"objectRetentionMode,omitempty"`
+	// PortableBackupEnabled opts this store into portable backups, which replace Immutable
+	// Backups. Portable backups require S3 Object Lock to be enabled on the bucket and the
+	// brs.immutableBackupEnabled Ops Manager setting. Once enabled, it cannot be disabled.
+	// Can be configured only for Ops Manager 8.0.28+ (8.0.x) or 9.0.2+.
+	// +optional
+	PortableBackupEnabled *bool `json:"portableBackupEnabled,omitempty"`
 }
 
-func (s S3Config) Identifier() interface{} {
+func (s S3Config) Identifier() any {
 	return s.Name
 }
 
@@ -637,13 +770,37 @@ type MongoDBUserRef struct {
 }
 
 func (om *MongoDBOpsManager) UnmarshalJSON(data []byte) error {
-	type MongoDBJSON *MongoDBOpsManager
-	if err := json.Unmarshal(data, (MongoDBJSON)(om)); err != nil {
+	type MongoDBJSON MongoDBOpsManager
+	if err := json.Unmarshal(data, (*MongoDBJSON)(om)); err != nil {
 		return err
 	}
 	om.InitDefaultFields()
 
 	return nil
+}
+
+// GetLastSpec returns the last spec that has been applied successfully.
+//
+// The AppDB naming fields are transient (not serialized), so a decoded spec has no OpsManagerName
+// and Namespace. They are restored from this resource, so the legacy AppDB can be named and found
+// exactly as it was during the successful reconciliation.
+func (om *MongoDBOpsManager) GetLastSpec() (*MongoDBOpsManagerSpec, error) {
+	lastSpecStr := annotations.GetAnnotation(om, util.LastAchievedSpec)
+	if lastSpecStr == "" {
+		return nil, nil
+	}
+
+	lastSpec := MongoDBOpsManagerSpec{}
+	if err := json.Unmarshal([]byte(lastSpecStr), &lastSpec); err != nil {
+		return nil, err
+	}
+
+	if lastSpec.AppDB != nil {
+		lastSpec.AppDB.OpsManagerName = om.Name
+		lastSpec.AppDB.Namespace = om.Namespace
+	}
+
+	return &lastSpec, nil
 }
 
 func (om *MongoDBOpsManager) InitDefaultFields() {
@@ -813,6 +970,12 @@ func (om *MongoDBOpsManager) updateStatusOpsManager(phase status.Phase, statusOp
 		om.Status.OpsManagerStatus.Warnings = append(om.Status.OpsManagerStatus.Warnings, option.(status.WarningsOption).Warnings...)
 	}
 
+	if option, exists := status.GetOption(statusOptions, status.LicenseStatusOption{}); exists {
+		c := option.(status.LicenseStatusOption).Condition
+		c.ObservedGeneration = om.GetGeneration()
+		_ = meta.SetStatusCondition(&om.Status.OpsManagerStatus.Conditions, c)
+	}
+
 	if phase == status.PhaseRunning {
 		om.Status.OpsManagerStatus.Replicas = om.Spec.GetTotalReplicas()
 		om.Status.OpsManagerStatus.ClusterStatusList = om.Spec.GetClusterStatusList()
@@ -860,7 +1023,7 @@ func (om *MongoDBOpsManager) AddBackupWarningIfNotExists(warning status.Warning)
 	om.Status.BackupStatus.Warnings = status.Warnings(om.Status.BackupStatus.Warnings).AddIfNotExists(warning)
 }
 
-func (om *MongoDBOpsManager) GetStatus(options ...status.Option) interface{} {
+func (om *MongoDBOpsManager) GetStatus(options ...status.Option) any {
 	if part, exists := status.GetOption(options, status.OMPartOption{}); exists {
 		switch part.Value().(status.Part) {
 		case status.OpsManager:
@@ -970,7 +1133,7 @@ func (om *MongoDBOpsManager) GetSchemePort() (corev1.URIScheme, int32) {
 }
 
 func (om *MongoDBOpsManager) IsTLSEnabled() bool {
-	return om.Spec.Security != nil && (om.Spec.Security.TLS.SecretRef.Name != "" || om.Spec.Security.CertificatesSecretsPrefix != "")
+	return om.Spec.Security != nil && (om.Spec.Security.TLS.SecretRef.Name != "" || om.Spec.Security.CertificatesSecretsPrefix != "" || om.IsManagedCertificateEnabled())
 }
 
 func (om *MongoDBOpsManager) TLSCertificateSecretName() string {
@@ -981,7 +1144,85 @@ func (om *MongoDBOpsManager) TLSCertificateSecretName() string {
 	if om.GetSecurity().CertificatesSecretsPrefix != "" {
 		return fmt.Sprintf("%s-%s-cert", om.GetSecurity().CertificatesSecretsPrefix, om.Name)
 	}
+	if om.IsManagedCertificateEnabled() {
+		return fmt.Sprintf("%s-managed-om-cert", om.Name)
+	}
 	return ""
+}
+
+// IsManagedCertificateEnabled reports whether the operator issues the Ops Manager
+// app server certificate (nil-safe). Presence of the block enables the feature.
+func (om *MongoDBOpsManager) IsManagedCertificateEnabled() bool {
+	return om.Spec.Security != nil && om.Spec.Security.ManagedCertificate != nil
+}
+
+// IsBackupManagedCertificateEnabled reports whether the operator issues the queryable
+// backup daemon certificate (nil-safe).
+func (om *MongoDBOpsManager) IsBackupManagedCertificateEnabled() bool {
+	return om.Spec.Backup != nil && om.Spec.Backup.ManagedCertificate != nil
+}
+
+// IsBackupManagedCertificateInUse reports whether the operator issues and consumes the
+// queryable backup certificate, which additionally requires the backup component to be
+// enabled (a disabled backup has no daemon to serve it).
+func (om *MongoDBOpsManager) IsBackupManagedCertificateInUse() bool {
+	return om.Spec.Backup != nil && om.Spec.Backup.Enabled && om.IsBackupManagedCertificateEnabled()
+}
+
+// IsQueryableBackupTLSConfigured reports whether the backup daemon is wired with
+// queryable.pem. A user-supplied QueryableBackupSecretRef applies whenever the backup block
+// is present, an operator-managed certificate only once backup is enabled.
+func (om *MongoDBOpsManager) IsQueryableBackupTLSConfigured() bool {
+	if om.Spec.Backup == nil {
+		return false
+	}
+	if om.IsBackupManagedCertificateEnabled() && !om.Spec.Backup.Enabled {
+		return false
+	}
+	return om.QueryableBackupTLSSecretName() != ""
+}
+
+// GetOpsManagerCA returns the ConfigMap holding the CA bundle that trusts the Ops Manager
+// app server certificate: the operator-managed bundle in managed mode, the user's otherwise.
+func (om *MongoDBOpsManager) GetOpsManagerCA() string {
+	if om.IsManagedCertificateEnabled() {
+		return fmt.Sprintf("%s-managed-om-ca-bundle", om.Name)
+	}
+	if om.Spec.Security != nil {
+		return om.Spec.Security.TLS.CA
+	}
+	return ""
+}
+
+func (om *MongoDBOpsManager) ManagedBackupCABundleConfigMapName() string {
+	return fmt.Sprintf("%s-managed-backup-ca-bundle", om.Name)
+}
+
+// QueryableBackupTLSSecretName returns the Secret the backup daemon consumes, which holds
+// queryable.pem. In managed mode it is the operator-derived Secret, not the cert-manager output.
+func (om *MongoDBOpsManager) QueryableBackupTLSSecretName() string {
+	if om.IsBackupManagedCertificateEnabled() {
+		return fmt.Sprintf("%s-managed-backup-pem", om.Name)
+	}
+	if om.Spec.Backup == nil {
+		return ""
+	}
+	return om.Spec.Backup.QueryableBackupSecretRef.Name
+}
+
+// QueryableBackupCertificateSecretName returns the cert-manager output Secret for the backup
+// daemon certificate. It is empty outside managed mode.
+func (om *MongoDBOpsManager) QueryableBackupCertificateSecretName() string {
+	if !om.IsBackupManagedCertificateEnabled() {
+		return ""
+	}
+	return fmt.Sprintf("%s-managed-backup-cert", om.Name)
+}
+
+// SetStatusCondition adds or updates the condition of the same type in the root status.
+func (om *MongoDBOpsManager) SetStatusCondition(condition metav1.Condition) {
+	condition.ObservedGeneration = om.GetGeneration()
+	meta.SetStatusCondition(&om.Status.Conditions, condition)
 }
 
 func (om *MongoDBOpsManager) CentralURL() string {
@@ -1065,6 +1306,10 @@ func (om *MongoDBOpsManager) GetSecretsMountedIntoPod() []string {
 				secretNames = append(secretNames, config.S3SecretRef.Name)
 			}
 		}
+	}
+
+	if om.Spec.License.LicenseProvided() {
+		secretNames = append(secretNames, om.Spec.License.SecretRef.Name)
 	}
 
 	return secretNames
@@ -1187,4 +1432,14 @@ func (m *AppDBConfigurable) GetOwnerReferences() []metav1.OwnerReference {
 
 func (om *MongoDBOpsManager) IsReconciliationDisabled() bool {
 	return om.Annotations[util.DisableReconciliationAnnotation] == "true"
+}
+
+func (om *MongoDBOpsManager) LicenseRotateIdentityDue() bool {
+	due, _ := strconv.ParseBool(om.Annotations[util.LicenseRotateIdentityAnnotation])
+	return due
+}
+
+func (om *MongoDBOpsManager) LicenseRecomputeDue() bool {
+	due, _ := strconv.ParseBool(om.Annotations[util.LicenseRecomputeAnnotation])
+	return due
 }

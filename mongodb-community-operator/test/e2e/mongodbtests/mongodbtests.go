@@ -394,7 +394,7 @@ func AutomationConfigHasLogRotationConfig(ctx context.Context, mdb *mdbv1.MongoD
 	}
 }
 
-func AutomationConfigHasSettings(ctx context.Context, mdb *mdbv1.MongoDBCommunity, settings map[string]interface{}) func(t *testing.T) {
+func AutomationConfigHasSettings(ctx context.Context, mdb *mdbv1.MongoDBCommunity, settings map[string]any) func(t *testing.T) {
 	return func(t *testing.T) {
 		currentAc := getAutomationConfig(ctx, t, mdb)
 		assert.Equal(t, currentAc.ReplicaSets[0].Settings, settings)
@@ -553,10 +553,8 @@ func DeletePod(ctx context.Context, mdb *mdbv1.MongoDBCommunity, podNum int) fun
 func DeleteStatefulSet(ctx context.Context, mdb *mdbv1.MongoDBCommunity) func(*testing.T) {
 	return func(t *testing.T) {
 		sts := appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      mdb.Name,
-				Namespace: mdb.Namespace,
-			},
+			Name:      mdb.Name,
+			Namespace: mdb.Namespace,
 		}
 		if err := e2eutil.TestClient.Delete(ctx, &sts); err != nil {
 			t.Fatal(err)
@@ -649,7 +647,7 @@ func ChangePort(ctx context.Context, mdb *mdbv1.MongoDBCommunity, newPort int) f
 	}
 }
 
-func AddConnectionStringOption(ctx context.Context, mdb *mdbv1.MongoDBCommunity, key string, value interface{}) func(t *testing.T) {
+func AddConnectionStringOption(ctx context.Context, mdb *mdbv1.MongoDBCommunity, key string, value any) func(t *testing.T) {
 	return func(t *testing.T) {
 		t.Logf("Adding %s:%v to connection string", key, value)
 		err := e2eutil.UpdateMongoDBResource(ctx, mdb, func(db *mdbv1.MongoDBCommunity) {
@@ -673,7 +671,7 @@ func ResetConnectionStringOptions(ctx context.Context, mdb *mdbv1.MongoDBCommuni
 	}
 }
 
-func AddConnectionStringOptionToUser(ctx context.Context, mdb *mdbv1.MongoDBCommunity, key string, value interface{}) func(t *testing.T) {
+func AddConnectionStringOptionToUser(ctx context.Context, mdb *mdbv1.MongoDBCommunity, key string, value any) func(t *testing.T) {
 	return func(t *testing.T) {
 		t.Logf("Adding %s:%v to connection string to first user", key, value)
 		err := e2eutil.UpdateMongoDBResource(ctx, mdb, func(db *mdbv1.MongoDBCommunity) {
@@ -767,10 +765,8 @@ func StatefulSetMessageIsReceived(mdb *mdbv1.MongoDBCommunity, testCtx *e2eutil.
 
 func podFromMongoDBCommunity(mdb *mdbv1.MongoDBCommunity, podNum int) corev1.Pod {
 	return corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-%d", mdb.Name, podNum),
-			Namespace: mdb.Namespace,
-		},
+		Name:      fmt.Sprintf("%s-%d", mdb.Name, podNum),
+		Namespace: mdb.Namespace,
 	}
 }
 

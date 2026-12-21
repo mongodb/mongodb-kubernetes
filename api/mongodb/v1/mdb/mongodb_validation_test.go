@@ -6,10 +6,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
@@ -27,7 +26,7 @@ func TestMongoDB_ProcessValidations_BadHorizonsMemberCount(t *testing.T) {
 	rs.Spec.Connectivity = &MongoDBConnectivity{}
 	rs.Spec.Connectivity.ReplicaSetHorizons = replicaSetHorizons
 	err := rs.ProcessValidationsOnReconcile(nil)
-	assert.Contains(t, "Number of horizons must be equal to number of members in replica set", err.Error())
+	require.EqualError(t, err, "Number of horizons must be equal to number of members in replica set")
 }
 
 func TestMongoDB_ProcessValidations_HorizonsWithoutTLS(t *testing.T) {
@@ -173,6 +172,114 @@ func TestMongoDB_ValidateCreate_Error(t *testing.T) {
 	assert.Equal(t, "TLS must be enabled in order to use replica set horizons", err.Error())
 }
 
+func TestMongoDB_StandaloneDeprecationWarning(t *testing.T) {
+	t.Run("Create returns the deprecation warning for a Standalone", func(t *testing.T) {
+		warnings, err := validator.ValidateCreate(ctx, NewStandaloneBuilder().AddDummyOpsManagerConfig().Build())
+		assert.NoError(t, err)
+		assert.Equal(t, admission.Warnings{StandaloneDeprecationMessage}, warnings)
+	})
+
+	t.Run("Update returns the deprecation warning for a Standalone", func(t *testing.T) {
+		warnings, err := validator.ValidateUpdate(ctx, NewStandaloneBuilder().AddDummyOpsManagerConfig().Build(), NewStandaloneBuilder().AddDummyOpsManagerConfig().Build())
+		assert.NoError(t, err)
+		assert.Equal(t, admission.Warnings{StandaloneDeprecationMessage}, warnings)
+	})
+
+	t.Run("ReplicaSet gets no warnings", func(t *testing.T) {
+		warnings, err := validator.ValidateCreate(ctx, NewReplicaSetBuilder().AddDummyOpsManagerConfig().Build())
+		assert.NoError(t, err)
+		assert.Empty(t, warnings)
+	})
+}
+
+const (
+	communityMongoVersion  = "4.0.12"
+	enterpriseMongoVersion = "4.0.12-ent"
+)
+
+func replicaSetWithAuth(version string, auth *Authentication) *MongoDB {
+	rs := NewReplicaSetBuilder().AddDummyOpsManagerConfig().SetVersion(version).Build()
+	rs.Spec.Security.Authentication = auth
+	return rs
+}
+
+func withCloudAndOpsManagerConfig(builder *MongoDBBuilder) *MongoDB {
+	mdb := builder.AddDummyOpsManagerConfig().Build()
+	mdb.Spec.CloudManagerConfig = &PrivateCloudConfig{ConfigMapRef: ConfigMapRef{Name: "cloud-manager"}}
+	return mdb
+}
+
+func TestCommonValidators_Errors(t *testing.T) {
+	ldapAuthz := &Ldap{AuthzQueryTemplate: "{USER}?memberOf?base"}
+	validOIDCConfig := []OIDCProviderConfig{{ConfigurationName: "OIDC-test", IssuerURI: "https://example.com"}}
+
+	tests := []struct {
+		name          string
+		mdb           *MongoDB
+		expectedError string
+	}{
+		{
+			name:          "authentication enabled without modes",
+			mdb:           replicaSetWithAuth(communityMongoVersion, &Authentication{Enabled: true}),
+			expectedError: "Cannot enable authentication without modes specified",
+		},
+		{
+			name: "agent auth mode not in authentication modes",
+			mdb: replicaSetWithAuth(communityMongoVersion, &Authentication{
+				Enabled: true,
+				Modes:   []AuthMode{util.SCRAM},
+				Agents:  AgentAuthentication{Mode: util.X509},
+			}),
+			expectedError: "Cannot configure an Agent authentication mechanism that is not specified in authentication modes",
+		},
+		{
+			name: "LDAP authentication on a community build",
+			mdb: replicaSetWithAuth(communityMongoVersion, &Authentication{
+				Enabled: true,
+				Modes:   []AuthMode{util.SCRAM, util.LDAP},
+				Agents:  AgentAuthentication{Mode: util.SCRAM},
+			}),
+			expectedError: "Cannot enable LDAP authentication with MongoDB Community Builds",
+		},
+		{
+			name: "LDAP authorization without automationLdapGroupDN",
+			mdb: replicaSetWithAuth(enterpriseMongoVersion, &Authentication{
+				Enabled: true,
+				Modes:   []AuthMode{util.SCRAM, util.LDAP},
+				Agents:  AgentAuthentication{Mode: util.LDAP},
+				Ldap:    ldapAuthz,
+			}),
+			expectedError: "automationLdapGroupDN must be specified if LDAP authorization is used and agent auth mode is $external (x509 or LDAP)",
+		},
+		{
+			name: "OIDC authentication on a community build",
+			mdb: replicaSetWithAuth(communityMongoVersion, &Authentication{
+				Enabled:             true,
+				Modes:               []AuthMode{util.SCRAM, util.OIDC},
+				Agents:              AgentAuthentication{Mode: util.SCRAM},
+				OIDCProviderConfigs: validOIDCConfig,
+			}),
+			expectedError: "Cannot enable OIDC authentication with MongoDB Community Builds",
+		},
+		{
+			name:          "both cloudManager and opsManager configured for a replica set",
+			mdb:           withCloudAndOpsManagerConfig(NewReplicaSetBuilder()),
+			expectedError: "either spec.cloudManager or spec.opsManager can be set",
+		},
+		{
+			name:          "both cloudManager and opsManager configured for a sharded cluster",
+			mdb:           withCloudAndOpsManagerConfig(NewClusterBuilder()),
+			expectedError: "either spec.cloudManager or spec.opsManager can be set",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.EqualError(t, tt.mdb.ProcessValidationsOnReconcile(nil), tt.expectedError)
+		})
+	}
+}
+
 func TestMongoDB_MultipleAuthsButNoAgentAuth_Error(t *testing.T) {
 	rs := NewReplicaSetBuilder().SetVersion("4.0.2-ent").Build()
 	rs.Spec.Security = &Security{
@@ -183,14 +290,14 @@ func TestMongoDB_MultipleAuthsButNoAgentAuth_Error(t *testing.T) {
 		},
 	}
 	_, err := validator.ValidateCreate(ctx, rs)
-	assert.Errorf(t, err, "spec.security.authentication.agents.mode must be specified if more than one entry is present in spec.security.authentication.modes")
+	require.EqualError(t, err, "spec.security.authentication.agents.mode must be specified if more than one entry is present in spec.security.authentication.modes")
 }
 
 func TestMongoDB_ResourceTypeImmutable(t *testing.T) {
-	newRs := NewReplicaSetBuilder().Build()
-	oldRs := NewReplicaSetBuilder().setType(ShardedCluster).Build()
+	newRs := NewReplicaSetBuilder().AddDummyOpsManagerConfig().Build()
+	oldRs := NewReplicaSetBuilder().AddDummyOpsManagerConfig().setType(ShardedCluster).Build()
 	_, err := validator.ValidateUpdate(ctx, oldRs, newRs)
-	assert.Errorf(t, err, "'resourceType' cannot be changed once created")
+	require.EqualError(t, err, "'resourceType' cannot be changed once created")
 }
 
 func TestMongoDB_DownloadBaseImmutable(t *testing.T) {
@@ -295,6 +402,100 @@ func TestMongoDB_NoSimultaneousTLSDisablingAndScaling(t *testing.T) {
 	}
 }
 
+func TestMongoDB_DenyManagedCertificateX509InternalClusterTransition(t *testing.T) {
+	security := func(internalCluster string, managed bool) *Security {
+		s := &Security{Authentication: &Authentication{InternalCluster: internalCluster}}
+		if managed {
+			s.ManagedCertificate = &ManagedCertificate{}
+		}
+		return s
+	}
+
+	tests := []struct {
+		name             string
+		oldInternal      string
+		oldManaged       bool
+		newInternal      string
+		newManaged       bool
+		expectedErrorMsg string
+	}{
+		{
+			name:             "switching to X509 with managed certificates is rejected",
+			newInternal:      "X509",
+			newManaged:       true,
+			expectedErrorMsg: "Cannot change spec.security.authentication.internalCluster when spec.security.managedCertificate is enabled",
+		},
+		{
+			name:             "switching from keyfile to X509 with managed certificates is rejected",
+			oldInternal:      "KEYFILE",
+			newInternal:      "X509",
+			newManaged:       true,
+			expectedErrorMsg: "Cannot change spec.security.authentication.internalCluster when spec.security.managedCertificate is enabled",
+		},
+		{
+			name:        "X509 already set with managed certificates is allowed",
+			oldInternal: "X509",
+			newInternal: "X509",
+			newManaged:  true,
+		},
+		{
+			name:        "switching to X509 without managed certificates is allowed",
+			newInternal: "X509",
+		},
+		{
+			name:             "changing internalCluster to SCRAM with managed certificates is rejected",
+			newInternal:      "SCRAM",
+			newManaged:       true,
+			expectedErrorMsg: "Cannot change spec.security.authentication.internalCluster when spec.security.managedCertificate is enabled",
+		},
+		{
+			name:             "disabling X509 with managed certificates is rejected",
+			oldInternal:      "X509",
+			oldManaged:       true,
+			newManaged:       true,
+			expectedErrorMsg: "Cannot change spec.security.authentication.internalCluster when spec.security.managedCertificate is enabled",
+		},
+		{
+			name:             "switching X509 to keyfile with managed certificates is rejected",
+			oldInternal:      "X509",
+			oldManaged:       true,
+			newInternal:      "KEYFILE",
+			newManaged:       true,
+			expectedErrorMsg: "Cannot change spec.security.authentication.internalCluster when spec.security.managedCertificate is enabled",
+		},
+		{
+			name:        "lowercase x509 to uppercase X509 with managed certificates is allowed",
+			oldInternal: "x509",
+			oldManaged:  true,
+			newInternal: "X509",
+			newManaged:  true,
+		},
+		{
+			name:        "disabling X509 together with removing managed certificates is allowed",
+			oldInternal: "X509",
+			oldManaged:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oldRs := NewReplicaSetBuilder().AddDummyOpsManagerConfig().Build()
+			oldRs.Spec.Security = security(tt.oldInternal, tt.oldManaged)
+
+			newRs := NewReplicaSetBuilder().AddDummyOpsManagerConfig().Build()
+			newRs.Spec.Security = security(tt.newInternal, tt.newManaged)
+
+			_, err := validator.ValidateUpdate(ctx, oldRs, newRs)
+
+			if tt.expectedErrorMsg != "" {
+				assert.EqualError(t, err, tt.expectedErrorMsg)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestSpecProjectOnlyOneValue(t *testing.T) {
 	rs := NewReplicaSetBuilder().Build()
 	rs.Spec.CloudManagerConfig = &PrivateCloudConfig{
@@ -356,8 +557,7 @@ func TestScramSha1AuthValidation(t *testing.T) {
 func TestReplicasetMemberIsSpecified(t *testing.T) {
 	rs := NewDefaultReplicaSetBuilder().Build()
 	err := rs.ProcessValidationsOnReconcile(nil)
-	require.Error(t, err)
-	assert.Errorf(t, err, "'spec.members' must be specified if type of MongoDB is ReplicaSet")
+	require.EqualError(t, err, "'spec.members' must be specified if type of MongoDB is ReplicaSet")
 
 	rs = NewReplicaSetBuilder().AddDummyOpsManagerConfig().Build()
 	rs.Spec.Members = 0
@@ -380,30 +580,30 @@ func TestReplicasetFCV(t *testing.T) {
 	}{
 		{
 			name:                 "Invalid FCV value",
-			fcv:                  ptr.To("test"),
+			fcv:                  new("test"),
 			expectError:          true,
 			expectedErrorMessage: "invalid feature compatibility version \"test\", possible values are: 'AlwaysMatchVersion' or 'major.minor'",
 		},
 		{
 			name:        "Valid FCV with specific version",
-			fcv:         ptr.To("4.0"),
+			fcv:         new("4.0"),
 			expectError: false,
 		},
 		{
 			name:                 "Invalid FCV - not major.minor only",
-			fcv:                  ptr.To("4.0.0"),
+			fcv:                  new("4.0.0"),
 			expectError:          true,
 			expectedErrorMessage: "invalid feature compatibility version \"4.0.0\", possible values are: 'AlwaysMatchVersion' or 'major.minor'",
 		},
 		{
 			name:                 "Invalid FCV - not major leading 0",
-			fcv:                  ptr.To("4.01"),
+			fcv:                  new("4.01"),
 			expectError:          true,
 			expectedErrorMessage: "invalid feature compatibility version \"4.01\": Minor number must not contain leading zeroes \"01\"",
 		},
 		{
 			name:        "Valid FCV with AlwaysMatchVersion",
-			fcv:         ptr.To("AlwaysMatchVersion"),
+			fcv:         new("AlwaysMatchVersion"),
 			expectError: false,
 		},
 	}
@@ -484,13 +684,13 @@ func TestOIDCAuthValidation(t *testing.T) {
 						ConfigurationName:   "provider",
 						IssuerURI:           "https://example1.com",
 						AuthorizationMethod: OIDCAuthorizationMethodWorkforceIdentityFederation,
-						ClientId:            ptr.To("clientId1"),
+						ClientId:            new("clientId1"),
 					},
 					{
 						ConfigurationName:   "provider",
 						IssuerURI:           "https://example2.com",
 						AuthorizationMethod: OIDCAuthorizationMethodWorkforceIdentityFederation,
-						ClientId:            ptr.To("clientId2"),
+						ClientId:            new("clientId2"),
 					},
 				},
 			},
@@ -507,13 +707,13 @@ func TestOIDCAuthValidation(t *testing.T) {
 						ConfigurationName:   "test-provider1",
 						IssuerURI:           "https://example1.com",
 						AuthorizationMethod: OIDCAuthorizationMethodWorkforceIdentityFederation,
-						ClientId:            ptr.To("clientId1"),
+						ClientId:            new("clientId1"),
 					},
 					{
 						ConfigurationName:   "test-provider2",
 						IssuerURI:           "https://example2.com",
 						AuthorizationMethod: OIDCAuthorizationMethodWorkforceIdentityFederation,
-						ClientId:            ptr.To("clientId2"),
+						ClientId:            new("clientId2"),
 					},
 				},
 			},
@@ -530,7 +730,7 @@ func TestOIDCAuthValidation(t *testing.T) {
 						ConfigurationName:   "test-provider-workforce1",
 						IssuerURI:           "https://example1.com",
 						AuthorizationMethod: OIDCAuthorizationMethodWorkforceIdentityFederation,
-						ClientId:            ptr.To("clientId1"),
+						ClientId:            new("clientId1"),
 					},
 					{
 						ConfigurationName:   "test-provider-workload2",
@@ -559,6 +759,21 @@ func TestOIDCAuthValidation(t *testing.T) {
 				},
 			},
 			expectedErrorMessage: "Invalid IssuerURI in OIDC provider config \"test-provider\": missing URL scheme: invalid-uri",
+		},
+		{
+			name: "Unsupported issuer URI scheme",
+			auth: &Authentication{
+				Enabled: true,
+				Agents:  AgentAuthentication{Mode: util.SCRAMSHA256},
+				Modes:   []AuthMode{util.OIDC, util.SCRAMSHA256},
+				OIDCProviderConfigs: []OIDCProviderConfig{
+					{
+						ConfigurationName: "OIDC-test",
+						IssuerURI:         "hps://example-issuer.com",
+					},
+				},
+			},
+			expectedErrorMessage: "Invalid IssuerURI in OIDC provider config \"OIDC-test\": invalid URL scheme (http or https): hps://example-issuer.com",
 		},
 		{
 			name: "Non-HTTPS issuer URI - warning",
@@ -602,7 +817,7 @@ func TestOIDCAuthValidation(t *testing.T) {
 						ConfigurationName:   "test-provider",
 						IssuerURI:           "https://example.com",
 						AuthorizationMethod: OIDCAuthorizationMethodWorkloadIdentityFederation,
-						ClientId:            ptr.To("clientId"),
+						ClientId:            new("clientId"),
 					},
 				},
 			},
@@ -636,7 +851,7 @@ func TestOIDCAuthValidation(t *testing.T) {
 						ConfigurationName: "test-provider1",
 						IssuerURI:         "https://example.com",
 						AuthorizationType: OIDCAuthorizationTypeGroupMembership,
-						GroupsClaim:       ptr.To("groups"),
+						GroupsClaim:       new("groups"),
 					},
 					{
 						ConfigurationName: "test-provider2",
@@ -658,7 +873,7 @@ func TestOIDCAuthValidation(t *testing.T) {
 						ConfigurationName: "test-provider1",
 						IssuerURI:         "https://example.com",
 						AuthorizationType: OIDCAuthorizationTypeUserID,
-						GroupsClaim:       ptr.To("groups"),
+						GroupsClaim:       new("groups"),
 						UserClaim:         "sub",
 					},
 					{
@@ -682,13 +897,13 @@ func TestOIDCAuthValidation(t *testing.T) {
 						ConfigurationName: "test-provider1",
 						IssuerURI:         "https://example.com",
 						AuthorizationType: OIDCAuthorizationTypeGroupMembership,
-						GroupsClaim:       ptr.To("groups"),
+						GroupsClaim:       new("groups"),
 					},
 					{
 						ConfigurationName: "test-provider2",
 						IssuerURI:         "https://example.com",
 						AuthorizationType: OIDCAuthorizationTypeGroupMembership,
-						GroupsClaim:       ptr.To("groups"),
+						GroupsClaim:       new("groups"),
 					},
 				},
 			},
@@ -1455,12 +1670,12 @@ func TestAtMostOneMigrationChangeAtATime_ShardedCluster_ExternalMembersOnly(t *t
 			oldSpec: MongoDbSpec{
 				ExternalMembers:                 shardedExternalMembers,
 				MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{ShardCount: 1, MongodsPerShardCount: 3, ConfigServerCount: 3},
-				MemberConfig:                    []automationconfig.MemberOptions{{Votes: ptr.To(0), Priority: ptr.To("0")}},
+				MemberConfig:                    []automationconfig.MemberOptions{{Votes: new(0), Priority: new("0")}},
 			},
 			newSpec: MongoDbSpec{
 				ExternalMembers:                 shardedExternalMembers,
 				MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{ShardCount: 1, MongodsPerShardCount: 3, ConfigServerCount: 3},
-				MemberConfig:                    []automationconfig.MemberOptions{{Votes: ptr.To(1), Priority: ptr.To("1")}},
+				MemberConfig:                    []automationconfig.MemberOptions{{Votes: new(1), Priority: new("1")}},
 			},
 			expectError: false,
 		},
@@ -1469,12 +1684,12 @@ func TestAtMostOneMigrationChangeAtATime_ShardedCluster_ExternalMembersOnly(t *t
 			oldSpec: MongoDbSpec{
 				ExternalMembers:                 shardedExternalMembers,
 				MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{ShardCount: 1, MongodsPerShardCount: 3, ConfigServerCount: 3},
-				MemberConfig:                    []automationconfig.MemberOptions{{Votes: ptr.To(0), Priority: ptr.To("0")}},
+				MemberConfig:                    []automationconfig.MemberOptions{{Votes: new(0), Priority: new("0")}},
 			},
 			newSpec: MongoDbSpec{
 				ExternalMembers:                 shardedExternalMembers[1:],
 				MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{ShardCount: 1, MongodsPerShardCount: 3, ConfigServerCount: 3},
-				MemberConfig:                    []automationconfig.MemberOptions{{Votes: ptr.To(1), Priority: ptr.To("1")}},
+				MemberConfig:                    []automationconfig.MemberOptions{{Votes: new(1), Priority: new("1")}},
 			},
 			expectError: true,
 			errorMsg:    "only one migration change type is allowed per update",
@@ -1547,8 +1762,8 @@ func TestNoShardNameOverridesAddedOrModified(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			oldSpec := MongoDbSpec{ShardedClusterSpec: ShardedClusterSpec{ShardNameOverrides: tt.oldOverrides}}
-			newSpec := MongoDbSpec{ShardedClusterSpec: ShardedClusterSpec{ShardNameOverrides: tt.newOverrides}}
+			oldSpec := MongoDbSpec{ShardNameOverrides: tt.oldOverrides}
+			newSpec := MongoDbSpec{ShardNameOverrides: tt.newOverrides}
 			result := noShardNameOverridesAddedOrModified(newSpec, oldSpec)
 			if tt.expectError {
 				assert.Equal(t, v1.ErrorLevel, result.Level)
@@ -1569,7 +1784,7 @@ func TestNoShardNameOverridesRemovedForActiveShards(t *testing.T) {
 
 	buildMDB := func(shardCount int, overrides []ShardNameOverride) *MongoDB {
 		return &MongoDB{
-			ObjectMeta: metav1.ObjectMeta{Name: resourceName},
+			Name: resourceName,
 			Spec: MongoDbSpec{
 				MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{ShardCount: shardCount},
 				ShardedClusterSpec:              ShardedClusterSpec{ShardNameOverrides: overrides},
@@ -1878,8 +2093,8 @@ func TestAtMostOneMigrationChangeAtATime_ShardedCluster_ConfigSrvAndMongosCounts
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			oldSpec := MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: tt.oldSize}
-			newSpec := MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}, ExternalMembers: tt.newExternal, MongodbShardedClusterSizeConfig: tt.newSize}
+			oldSpec := MongoDbSpec{ResourceType: ShardedCluster, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: tt.oldSize}
+			newSpec := MongoDbSpec{ResourceType: ShardedCluster, ExternalMembers: tt.newExternal, MongodbShardedClusterSizeConfig: tt.newSize}
 			result := atMostOneMigrationChangeAtATime(newSpec, oldSpec)
 			if tt.expectError {
 				assert.Equal(t, v1.ErrorLevel, result.Level)
@@ -1942,10 +2157,10 @@ func TestAtMostOneMigrationChangeAtATime_ShardMemberConfigCounted(t *testing.T) 
 	}
 	size := status.MongodbShardedClusterSizeConfig{ShardCount: 1, MongodsPerShardCount: 5, ConfigServerCount: 3}
 
-	oldSpec := MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: size, MemberConfig: baseConfig}
+	oldSpec := MongoDbSpec{ResourceType: ShardedCluster, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: size, MemberConfig: baseConfig}
 
 	// Flipping votes for shard member index 4 (beyond configServerCount) alone is one change.
-	newSpec := MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: size, MemberConfig: changedConfig}
+	newSpec := MongoDbSpec{ResourceType: ShardedCluster, ExternalMembers: externalMembers, MongodbShardedClusterSizeConfig: size, MemberConfig: changedConfig}
 	assert.Equal(t, v1.ValidationSuccess(), atMostOneMigrationChangeAtATime(newSpec, oldSpec))
 
 	// Combining it with an external member removal is two changes and is rejected.
@@ -2018,12 +2233,10 @@ func shardedSpecWithExternalDomains(topLevel *string, mongos, configSrv, shard *
 	}
 
 	spec := MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster},
-		ShardedClusterSpec: ShardedClusterSpec{
-			MongosSpec:    componentWithDomain(mongos),
-			ConfigSrvSpec: componentWithDomain(configSrv),
-			ShardSpec:     componentWithDomain(shard),
-		},
+		ResourceType:  ShardedCluster,
+		MongosSpec:    componentWithDomain(mongos),
+		ConfigSrvSpec: componentWithDomain(configSrv),
+		ShardSpec:     componentWithDomain(shard),
 	}
 	if topLevel != nil {
 		spec.ExternalAccessConfiguration = &ExternalAccessConfiguration{ExternalDomain: topLevel}
@@ -2032,7 +2245,7 @@ func shardedSpecWithExternalDomains(topLevel *string, mongos, configSrv, shard *
 }
 
 func replicaSetSpecWithExternalDomain(domain *string) MongoDbSpec {
-	spec := MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ReplicaSet}}
+	spec := MongoDbSpec{ResourceType: ReplicaSet}
 	if domain != nil {
 		spec.ExternalAccessConfiguration = &ExternalAccessConfiguration{ExternalDomain: domain}
 	}
@@ -2055,18 +2268,16 @@ func multiClusterShardedSpec(clusterNames []string, domainForCluster map[string]
 	}
 
 	return MongoDbSpec{
-		DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster, Topology: ClusterTopologyMultiCluster},
-		ShardedClusterSpec: ShardedClusterSpec{
-			MongosSpec:    component(),
-			ConfigSrvSpec: component(),
-			ShardSpec:     component(),
-		},
+		ResourceType: ShardedCluster, Topology: ClusterTopologyMultiCluster,
+		MongosSpec:    component(),
+		ConfigSrvSpec: component(),
+		ShardSpec:     component(),
 	}
 }
 
 func TestNoExternalDomainChanges(t *testing.T) {
-	oldDomain := ptr.To("old.example.com")
-	newDomain := ptr.To("new.example.com")
+	oldDomain := new("old.example.com")
+	newDomain := new("new.example.com")
 
 	tests := []struct {
 		name        string
@@ -2083,7 +2294,7 @@ func TestNoExternalDomainChanges(t *testing.T) {
 		{
 			name:    "replica set with unchanged external domain",
 			oldSpec: replicaSetSpecWithExternalDomain(oldDomain),
-			newSpec: replicaSetSpecWithExternalDomain(ptr.To("old.example.com")),
+			newSpec: replicaSetSpecWithExternalDomain(new("old.example.com")),
 		},
 		{
 			name:        "replica set external domain changed",
@@ -2107,9 +2318,31 @@ func TestNoExternalDomainChanges(t *testing.T) {
 			errorMsg:    "Cannot remove externalDomain from an existing MongoDB resource",
 		},
 		{
+			name:    "replica set removing an empty external domain",
+			oldSpec: replicaSetSpecWithExternalDomain(new("")),
+			newSpec: replicaSetSpecWithExternalDomain(nil),
+		},
+		{
+			name:    "sharded cluster removing an empty top level external domain inherited by every tier",
+			oldSpec: MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster, ExternalAccessConfiguration: &ExternalAccessConfiguration{ExternalDomain: new("")}}},
+			newSpec: MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster}},
+		},
+		{
+			name:        "sharded cluster removing a non-empty tier override is still rejected",
+			oldSpec:     MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster, ExternalAccessConfiguration: &ExternalAccessConfiguration{ExternalDomain: new("")}}, ShardedClusterSpec: ShardedClusterSpec{ShardSpec: &ShardedClusterComponentSpec{ExternalAccessConfiguration: &ExternalAccessConfiguration{ExternalDomain: new("shard.example.com")}}}},
+			newSpec:     MongoDbSpec{DbCommonSpec: DbCommonSpec{ResourceType: ShardedCluster, ExternalAccessConfiguration: &ExternalAccessConfiguration{ExternalDomain: new("")}}, ShardedClusterSpec: ShardedClusterSpec{ShardSpec: &ShardedClusterComponentSpec{}}},
+			expectError: true,
+			errorMsg:    "Cannot remove externalDomain for shard",
+		},
+		{
+			name:    "multi cluster removing an empty external domain",
+			oldSpec: multiClusterShardedSpec([]string{"c1"}, map[string]*string{"c1": new("")}),
+			newSpec: multiClusterShardedSpec([]string{"c1"}, map[string]*string{"c1": nil}),
+		},
+		{
 			name:    "sharded cluster top level external domain unchanged",
 			oldSpec: shardedSpecWithExternalDomains(oldDomain, nil, nil, nil),
-			newSpec: shardedSpecWithExternalDomains(ptr.To("old.example.com"), nil, nil, nil),
+			newSpec: shardedSpecWithExternalDomains(new("old.example.com"), nil, nil, nil),
 		},
 		{
 			name:        "sharded cluster top level external domain changed",
@@ -2137,27 +2370,27 @@ func TestNoExternalDomainChanges(t *testing.T) {
 			// In single cluster only mongos resolves the top level field, so an identical per tier
 			// mongos value leaves every effective domain untouched.
 			oldSpec: shardedSpecWithExternalDomains(oldDomain, nil, nil, nil),
-			newSpec: shardedSpecWithExternalDomains(nil, ptr.To("old.example.com"), nil, nil),
+			newSpec: shardedSpecWithExternalDomains(nil, new("old.example.com"), nil, nil),
 		},
 		{
 			name:    "multi cluster with unchanged per cluster domains",
-			oldSpec: multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": ptr.To("c1.example.com"), "c2": ptr.To("c2.example.com")}),
-			newSpec: multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": ptr.To("c1.example.com"), "c2": ptr.To("c2.example.com")}),
+			oldSpec: multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": new("c1.example.com"), "c2": new("c2.example.com")}),
+			newSpec: multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": new("c1.example.com"), "c2": new("c2.example.com")}),
 		},
 		{
 			name:    "multi cluster adding a member cluster with its own domain",
-			oldSpec: multiClusterShardedSpec([]string{"c1"}, map[string]*string{"c1": ptr.To("c1.example.com")}),
-			newSpec: multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": ptr.To("c1.example.com"), "c2": ptr.To("c2.example.com")}),
+			oldSpec: multiClusterShardedSpec([]string{"c1"}, map[string]*string{"c1": new("c1.example.com")}),
+			newSpec: multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": new("c1.example.com"), "c2": new("c2.example.com")}),
 		},
 		{
 			name:    "multi cluster removing a member cluster",
-			oldSpec: multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": ptr.To("c1.example.com"), "c2": ptr.To("c2.example.com")}),
-			newSpec: multiClusterShardedSpec([]string{"c1"}, map[string]*string{"c1": ptr.To("c1.example.com")}),
+			oldSpec: multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": new("c1.example.com"), "c2": new("c2.example.com")}),
+			newSpec: multiClusterShardedSpec([]string{"c1"}, map[string]*string{"c1": new("c1.example.com")}),
 		},
 		{
 			name:        "multi cluster changing the domain of an existing member cluster",
-			oldSpec:     multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": ptr.To("c1.example.com"), "c2": ptr.To("c2.example.com")}),
-			newSpec:     multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": ptr.To("c1.example.com"), "c2": ptr.To("changed.example.com")}),
+			oldSpec:     multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": new("c1.example.com"), "c2": new("c2.example.com")}),
+			newSpec:     multiClusterShardedSpec([]string{"c1", "c2"}, map[string]*string{"c1": new("c1.example.com"), "c2": new("changed.example.com")}),
 			expectError: true,
 			errorMsg:    `for configSrv in member cluster "c2"`,
 		},
@@ -2178,10 +2411,10 @@ func TestNoExternalDomainChanges(t *testing.T) {
 
 func TestNoExternalDomainChanges_WiredIntoWebhook(t *testing.T) {
 	oldRs := NewReplicaSetBuilder().AddDummyOpsManagerConfig().SetMembers(3).Build()
-	oldRs.Spec.ExternalAccessConfiguration = &ExternalAccessConfiguration{ExternalDomain: ptr.To("old.example.com")}
+	oldRs.Spec.ExternalAccessConfiguration = &ExternalAccessConfiguration{ExternalDomain: new("old.example.com")}
 
 	newRs := NewReplicaSetBuilder().AddDummyOpsManagerConfig().SetMembers(3).Build()
-	newRs.Spec.ExternalAccessConfiguration = &ExternalAccessConfiguration{ExternalDomain: ptr.To("new.example.com")}
+	newRs.Spec.ExternalAccessConfiguration = &ExternalAccessConfiguration{ExternalDomain: new("new.example.com")}
 
 	_, err := validator.ValidateUpdate(ctx, oldRs, newRs)
 	require.Error(t, err)

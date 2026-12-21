@@ -1,19 +1,21 @@
 {
   "mongodbToolsBundle": {
-    "ubi": "mongodb-database-tools-rhel88-x86_64-100.17.0.tgz"
+    "ubi": "mongodb-database-tools-rhel88-x86_64-100.20.1.tgz"
   },
-  "mongodbOperator": "1.13.1",
-  "initDatabaseVersion": "1.13.1",
-  "initOpsManagerVersion": "1.13.1",
-  "databaseImageVersion": "1.13.1",
-  "agentVersion": "109.0.0.9285-1",
+  "mongodbOperator": "1.17.1",
+  "initDatabaseVersion": "1.17.1",
+  "initOpsManagerVersion": "1.17.1",
+  "databaseImageVersion": "1.17.1",
+  "agentVersion": "109.0.3.9449-1",
   "readinessProbeVersion": "1.0.24",
   "versionUpgradeHookVersion": "1.0.10",
   "openshift": {
     "minimumSupportedVersion": "4.6"
   },
   "search": {
-    "version": "1.70.1"
+    "version": "1.70.1",
+    "metricsForwarderVersion": "0.165.0",
+    "envoyVersion": "v1.37.11"
   },
   "latestOpsManagerAgentMapping": [
     {
@@ -25,19 +27,19 @@
     {
       "7": {
         "opsManagerVersion": "7.0.23",
-        "agentVersion": "107.0.23.8833-1"
+        "agentVersion": "110.0.0.9546-1"
       }
     },
     {
       "8": {
-        "opsManagerVersion": "8.0.26",
-        "agentVersion": "108.0.26.9062-1"
+        "opsManagerVersion": "8.0.29",
+        "agentVersion": "108.0.29.9148-1"
       }
     },
     {
       "9": {
-        "opsManagerVersion": "9.0.0",
-        "agentVersion": "109.0.0.9285-1"
+        "opsManagerVersion": "9.0.3",
+        "agentVersion": "109.0.3.9449-1"
       }
     }
   ],
@@ -83,7 +85,13 @@
         "8.0.24",
         "8.0.25",
         "8.0.26",
-        "9.0.0"
+        "8.0.27",
+        "8.0.28",
+        "8.0.29",
+        "9.0.0",
+        "9.0.1",
+        "9.0.2",
+        "9.0.3"
       ],
       "variants": [
         "ubi"
@@ -113,7 +121,15 @@
         "1.12.0",
         "1.12.1",
         "1.13.0",
-        "1.13.1"
+        "1.13.1",
+        "1.14.0",
+        "1.14.1",
+        "1.15.0",
+        "1.15.1",
+        "1.16.0",
+        "1.16.1",
+        "1.17.0",
+        "1.17.1"
       ],
       "variants": [
         "ubi"
@@ -152,8 +168,8 @@
       ],
       "opsManagerMapping": {
         "Description": "These are the agents from which we start supporting static containers.",
-        "cloud_manager": "13.58.0.11326-1",
-        "cloud_manager_tools": "100.15.0",
+        "cloud_manager": "13.62.0.11507-1",
+        "cloud_manager_tools": "100.19.1",
         "ops_manager": {
           "6.0.27": {
             "agent_version": "12.0.35.7911-1",
@@ -268,7 +284,7 @@
             "tools_version": "100.14.1"
           },
           "7.0.23": {
-            "agent_version": "107.0.23.8833-1",
+            "agent_version": "110.0.0.9546-1",
             "tools_version": "100.14.1"
           },
           "8.0.21": {
@@ -298,6 +314,30 @@
           "9.0.0": {
             "agent_version": "109.0.0.9285-1",
             "tools_version": "100.17.0"
+          },
+          "8.0.27": {
+            "agent_version": "108.0.27.9091-1",
+            "tools_version": "100.17.0"
+          },
+          "9.0.1": {
+            "agent_version": "109.0.1.9310-1",
+            "tools_version": "100.17.0"
+          },
+          "9.0.2": {
+            "agent_version": "109.0.2.9380-1",
+            "tools_version": "100.20.1"
+          },
+          "8.0.28": {
+            "agent_version": "108.0.28.9122-1",
+            "tools_version": "100.20.1"
+          },
+          "8.0.29": {
+            "agent_version": "108.0.29.9148-1",
+            "tools_version": "100.20.1"
+          },
+          "9.0.3": {
+            "agent_version": "109.0.3.9449-1",
+            "tools_version": "100.20.1"
           }
         }
       },
@@ -329,7 +369,15 @@
         "1.12.0",
         "1.12.1",
         "1.13.0",
-        "1.13.1"
+        "1.13.1",
+        "1.14.0",
+        "1.14.1",
+        "1.15.0",
+        "1.15.1",
+        "1.16.0",
+        "1.16.1",
+        "1.17.0",
+        "1.17.1"
       ],
       "variants": [
         "ubi"
@@ -359,7 +407,15 @@
         "1.12.0",
         "1.12.1",
         "1.13.0",
-        "1.13.1"
+        "1.13.1",
+        "1.14.0",
+        "1.14.1",
+        "1.15.0",
+        "1.15.1",
+        "1.16.0",
+        "1.16.1",
+        "1.17.0",
+        "1.17.1"
       ],
       "variants": [
         "ubi"
@@ -389,7 +445,15 @@
         "1.12.0",
         "1.12.1",
         "1.13.0",
-        "1.13.1"
+        "1.13.1",
+        "1.14.0",
+        "1.14.1",
+        "1.15.0",
+        "1.15.1",
+        "1.16.0",
+        "1.16.1",
+        "1.17.0",
+        "1.17.1"
       ],
       "variants": [
         "ubi"
@@ -446,8 +510,11 @@
         "6.0.3-ubi8",
         "6.0.4-ubi8",
         "6.0.5-ubi8",
+        "6.0.27-ubi9-slim",
+        "7.0.30-ubi9-slim",
         "8.0.0-ubi8",
-        "8.0.0-ubi9"
+        "8.0.0-ubi9",
+        "8.0.19-ubi9-slim"
       ],
       "variants": [
         "ubi"

@@ -16,6 +16,7 @@ import (
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	vaiv1 "github.com/mongodb/mongodb-kubernetes/api/voyageai/v1/vai"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
@@ -28,7 +29,7 @@ import (
 
 func newVoyageAI(name, namespace string, model vaiv1.VoyageAIModel, version string) *vaiv1.VoyageAI {
 	return &vaiv1.VoyageAI{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Spec: vaiv1.VoyageAISpec{
 			Model:   model,
 			Version: version,
@@ -42,8 +43,8 @@ func newVoyageAI(name, namespace string, model vaiv1.VoyageAIModel, version stri
 // seed it.
 func newTLSSecret(name, namespace string) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Type:       corev1.SecretTypeTLS,
+		Name: name, Namespace: namespace,
+		Type: corev1.SecretTypeTLS,
 		Data: map[string][]byte{
 			"tls.crt": []byte("cert"),
 			"tls.key": []byte("key"),
@@ -87,7 +88,7 @@ func markDeploymentReady(ctx context.Context, t *testing.T, c client.Client, nam
 func reconcileVoyageAI(ctx context.Context, t *testing.T, reconciler *VoyageAIReconciler, name, namespace string) (reconcile.Result, error) {
 	t.Helper()
 	return reconciler.Reconcile(ctx, reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 	})
 }
 
@@ -1036,8 +1037,13 @@ func TestVoyageAI_AllModelVariants(t *testing.T) {
 		{vaiv1.VoyageAIModelVoyage4Lite, "quay.io/mongodb/voyageai/voyage-4-lite:1.0.0"},
 		{vaiv1.VoyageAIModelRerank25, "quay.io/mongodb/voyageai/rerank-2.5:1.0.0"},
 		{vaiv1.VoyageAIModelRerank25Lite, "quay.io/mongodb/voyageai/rerank-2.5-lite:1.0.0"},
+		{vaiv1.VoyageAIModelRerank3, "quay.io/mongodb/voyageai/rerank-3:1.0.0"},
+		{vaiv1.VoyageAIModelRerank3Lite, "quay.io/mongodb/voyageai/rerank-3-lite:1.0.0"},
+		{vaiv1.VoyageAIModelRerank3PubSec, "quay.io/mongodb/voyageai/rerank-3-pubsec:1.0.0"},
 		{vaiv1.VoyageAIModelVoyageContext4, "quay.io/mongodb/voyageai/voyage-context-4:1.0.0"},
 		{vaiv1.VoyageAIModelVoyageCode3, "quay.io/mongodb/voyageai/voyage-code-3:1.0.0"},
+		{vaiv1.VoyageAIModelVoyageCode4, "quay.io/mongodb/voyageai/voyage-code-4:1.0.0"},
+		{vaiv1.VoyageAIModelVoyageMultimodal35, "quay.io/mongodb/voyageai/voyage-multimodal-3.5:1.0.0"},
 	}
 
 	for _, tc := range tests {
@@ -1130,7 +1136,7 @@ func TestVoyageAI_MapSecretToVoyageAI_MatchesTLSCertRef(t *testing.T) {
 	reconciler, _ := newVoyageAIReconcilerForTest(vai)
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "tls-secret", Namespace: mock.TestNamespace},
+		Name: "tls-secret", Namespace: mock.TestNamespace,
 	}
 
 	requests := reconciler.mapSecretToVoyageAI(ctx, secret)
@@ -1148,7 +1154,7 @@ func TestVoyageAI_MapSecretToVoyageAI_NoMatch(t *testing.T) {
 	reconciler, _ := newVoyageAIReconcilerForTest(vai)
 
 	other := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "some-other-secret", Namespace: mock.TestNamespace},
+		Name: "some-other-secret", Namespace: mock.TestNamespace,
 	}
 
 	assert.Empty(t, reconciler.mapSecretToVoyageAI(ctx, other))
@@ -1160,7 +1166,7 @@ func TestVoyageAI_MapSecretToVoyageAI_NoTLSConfigured(t *testing.T) {
 	reconciler, _ := newVoyageAIReconcilerForTest(vai)
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "anything", Namespace: mock.TestNamespace},
+		Name: "anything", Namespace: mock.TestNamespace,
 	}
 
 	assert.Empty(t, reconciler.mapSecretToVoyageAI(ctx, secret))
@@ -1176,7 +1182,7 @@ func TestVoyageAI_MapSecretToVoyageAI_NamespaceIsolation(t *testing.T) {
 
 	// Secret with the right name but in a different namespace must not match.
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "tls-secret", Namespace: "other-namespace"},
+		Name: "tls-secret", Namespace: "other-namespace",
 	}
 
 	assert.Empty(t, reconciler.mapSecretToVoyageAI(ctx, secret))
@@ -1195,7 +1201,7 @@ func TestVoyageAI_MapSecretToVoyageAI_MultipleDependents(t *testing.T) {
 	reconciler, _ := newVoyageAIReconcilerForTest(vaiA, vaiB)
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "shared-secret", Namespace: mock.TestNamespace},
+		Name: "shared-secret", Namespace: mock.TestNamespace,
 	}
 
 	requests := reconciler.mapSecretToVoyageAI(ctx, secret)
@@ -1228,4 +1234,120 @@ func TestVoyageAIReconcile_Idempotent(t *testing.T) {
 	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: vai.Name, Namespace: vai.Namespace}, updated))
 	assert.Equal(t, status.PhaseRunning, updated.Status.Phase)
 	assert.Equal(t, util.TWENTY_FOUR_HOURS, res.RequeueAfter)
+}
+
+// --- Deployment override tests ---
+
+// stubVoyageAIDeploymentOverride swaps the model server for a CPU-only stub,
+// the way an e2e test without GPU runners would.
+func stubVoyageAIDeploymentOverride() *mdbv1.DeploymentConfiguration {
+	return &mdbv1.DeploymentConfiguration{
+		SpecWrapper: mdbv1.DeploymentSpecWrapper{
+			Spec: appsv1.DeploymentSpec{
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{
+						Labels: map[string]string{
+							"custom-pod-label":           "pod",
+							"app.kubernetes.io/instance": "hijacked",
+						},
+					},
+					Spec: corev1.PodSpec{
+						NodeSelector: map[string]string{"pool": "cpu"},
+						Containers: []corev1.Container{{
+							Name:    "voyageai",
+							Image:   "registry.example/voyageai-stub:1",
+							Command: []string{"/stub"},
+							Args:    []string{"--port=8080"},
+							Resources: corev1.ResourceRequirements{
+								Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+								Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+							},
+						}},
+					},
+				},
+			},
+		},
+		MetadataWrapper: mdbv1.DeploymentMetadataWrapper{
+			Labels: map[string]string{
+				"custom-label":               "dep",
+				"app.kubernetes.io/instance": "hijacked",
+			},
+			Annotations: map[string]string{"custom-annotation": "value"},
+		},
+	}
+}
+
+func TestVoyageAI_DeploymentOverride_ReplacesImageEntrypointAndGPU(t *testing.T) {
+	ctx := context.Background()
+	vai := newVoyageAI("vai", mock.TestNamespace, vaiv1.VoyageAIModelVoyage4, "1.0.0")
+	vai.Spec.Server.Port = 8080
+	vai.Spec.Deployment = stubVoyageAIDeploymentOverride()
+	reconciler, c := newVoyageAIReconcilerForTest(vai)
+
+	_, err := reconcileVoyageAI(ctx, t, reconciler, vai.Name, vai.Namespace)
+	require.NoError(t, err)
+
+	dep := getVoyageAIDeployment(ctx, t, c, vai)
+	require.Len(t, dep.Spec.Template.Spec.Containers, 1)
+	container := getVoyageAIContainer(dep)
+
+	assert.Equal(t, "registry.example/voyageai-stub:1", container.Image)
+	assert.Equal(t, []string{"/stub"}, container.Command)
+	assert.Equal(t, []string{"--port=8080"}, container.Args)
+
+	assert.Equal(t, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}, container.Resources.Requests)
+	assert.Equal(t, corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")}, container.Resources.Limits)
+
+	// Settings the override doesn't touch are preserved.
+	require.NotNil(t, container.StartupProbe)
+	assert.Equal(t, voyageAIStartupPath, container.StartupProbe.HTTPGet.Path)
+	require.NotNil(t, container.SecurityContext)
+	assert.Equal(t, "8080", envMap(container.Env)["SERVER__PORT"].Value)
+	assert.Equal(t, map[string]string{"pool": "cpu"}, dep.Spec.Template.Spec.NodeSelector)
+	assert.Equal(t, appsv1.RecreateDeploymentStrategyType, dep.Spec.Strategy.Type)
+}
+
+func TestVoyageAI_DeploymentOverride_MetadataAndIdentityLabels(t *testing.T) {
+	ctx := context.Background()
+	vai := newVoyageAI("vai", mock.TestNamespace, vaiv1.VoyageAIModelVoyage4, "1.0.0")
+	vai.Spec.Deployment = stubVoyageAIDeploymentOverride()
+	reconciler, c := newVoyageAIReconcilerForTest(vai)
+
+	_, err := reconcileVoyageAI(ctx, t, reconciler, vai.Name, vai.Namespace)
+	require.NoError(t, err)
+
+	dep := getVoyageAIDeployment(ctx, t, c, vai)
+	assert.Equal(t, "dep", dep.Labels["custom-label"])
+	assert.Equal(t, "value", dep.Annotations["custom-annotation"])
+	assert.Equal(t, "pod", dep.Spec.Template.Labels["custom-pod-label"])
+
+	// Overrides cannot detach the Deployment from the VoyageAI or its pods from the Service.
+	assert.Equal(t, "vai", dep.Labels["app.kubernetes.io/instance"])
+	assert.Equal(t, "vai", dep.Spec.Template.Labels["app.kubernetes.io/instance"])
+	assert.Equal(t, voyageAIPodLabels(vai), dep.Spec.Selector.MatchLabels)
+	assert.Equal(t, voyageAIPodLabels(vai), getVoyageAIService(ctx, t, c, vai).Spec.Selector)
+}
+
+func TestVoyageAI_DeploymentOverride_RemovalRestoresDefaults(t *testing.T) {
+	ctx := context.Background()
+	vai := newVoyageAI("vai", mock.TestNamespace, vaiv1.VoyageAIModelVoyage4, "1.0.0")
+	vai.Spec.Deployment = stubVoyageAIDeploymentOverride()
+	reconciler, c := newVoyageAIReconcilerForTest(vai)
+
+	_, err := reconcileVoyageAI(ctx, t, reconciler, vai.Name, vai.Namespace)
+	require.NoError(t, err)
+
+	current := &vaiv1.VoyageAI{}
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: vai.Name, Namespace: vai.Namespace}, current))
+	current.Spec.Deployment = nil
+	require.NoError(t, c.Update(ctx, current))
+
+	_, err = reconcileVoyageAI(ctx, t, reconciler, vai.Name, vai.Namespace)
+	require.NoError(t, err)
+
+	container := getVoyageAIContainer(getVoyageAIDeployment(ctx, t, c, vai))
+	assert.Equal(t, "quay.io/mongodb/voyageai/voyage-4:1.0.0", container.Image)
+	assert.Empty(t, container.Command)
+	assert.Equal(t, resource.MustParse("1"), container.Resources.Requests["nvidia.com/gpu"])
+	assert.Equal(t, resource.MustParse("1"), container.Resources.Limits["nvidia.com/gpu"])
 }

@@ -7,7 +7,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sClient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/configmap"
@@ -81,10 +80,8 @@ func (c client) CreateConfigMap(ctx context.Context, cm corev1.ConfigMap) error 
 // DeleteConfigMap deletes the configmap of the given object key
 func (c client) DeleteConfigMap(ctx context.Context, key k8sClient.ObjectKey) error {
 	cm := corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      key.Name,
-			Namespace: key.Namespace,
-		},
+		Name:      key.Name,
+		Namespace: key.Namespace,
 	}
 	return c.Delete(ctx, &cm)
 }
@@ -120,10 +117,8 @@ func (c client) CreateSecret(ctx context.Context, secret corev1.Secret) error {
 // DeleteSecret provides a thin wrapper and client.Client to delete corev1.Secret types
 func (c client) DeleteSecret(ctx context.Context, key k8sClient.ObjectKey) error {
 	s := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      key.Name,
-			Namespace: key.Namespace,
-		},
+		Name:      key.Name,
+		Namespace: key.Namespace,
 	}
 	return c.Delete(ctx, &s)
 }
@@ -150,10 +145,8 @@ func (c client) CreateService(ctx context.Context, service corev1.Service) error
 // DeleteService provides a thin wrapper around client.Client to delete corev1.Service types
 func (c client) DeleteService(ctx context.Context, objectKey k8sClient.ObjectKey) error {
 	svc := corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      objectKey.Name,
-			Namespace: objectKey.Namespace,
-		},
+		Name:      objectKey.Name,
+		Namespace: objectKey.Namespace,
 	}
 	return c.Delete(ctx, &svc)
 }
@@ -183,10 +176,8 @@ func (c client) CreateStatefulSet(ctx context.Context, sts appsv1.StatefulSet) e
 // DeleteStatefulSet provides a thin wrapper and client.Client to delete appsv1.StatefulSet types
 func (c client) DeleteStatefulSet(ctx context.Context, objectKey k8sClient.ObjectKey) error {
 	sts := appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      objectKey.Name,
-			Namespace: objectKey.Namespace,
-		},
+		Name:      objectKey.Name,
+		Namespace: objectKey.Namespace,
 	}
 	return c.Delete(ctx, &sts)
 }

@@ -13,13 +13,17 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/hashicorp/go-retryablehttp"
+	// mongodb-forks/digest implements RFC 7616 digest auth (MD5 and SHA-256) and
+	// replays request bodies. It replaces the hand-rolled MD5 client that ignored
+	// the stale=true challenge parameter.
+	"github.com/mongodb-forks/digest"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
 	"golang.org/x/xerrors"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/apierror"
+	"github.com/mongodb/mongodb-kubernetes/internal/retry"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 )
 
@@ -53,12 +57,16 @@ const (
 	defaultRetryWaitMax = 10 * time.Second
 	defaultRetryMax     = 3
 
+	// maxRedirects is the net/http default redirect limit, kept because
+	// CheckRedirect replaces the default policy.
+	maxRedirects = 10
+
 	// defaultRequestTimeout bounds a single HTTP attempt (connection, response headers and body) against Ops Manager.
 	defaultRequestTimeout = 2 * time.Minute
 )
 
 type Client struct {
-	*retryablehttp.Client
+	*retry.Client
 
 	// Digest username and password
 	username string
@@ -72,27 +80,62 @@ type Client struct {
 // https://dave.cheney.net/2014/10/17/functional-options-for-friendly-apis
 // The default client uses http.DefaultTransport and bounds every attempt with defaultRequestTimeout. Failed
 // requests are retried up to defaultRetryMax times, so an overall deadline can only be enforced by the context
-// passed to RequestWithContext.
+// passed to Request.
 func NewHTTPClient(options ...func(*Client) error) (*Client, error) {
 	client := &Client{
 		Client: newDefaultHTTPClient(),
 	}
 
-	return applyOptions(client, options...)
+	client, err := applyOptions(client, options...)
+	if err != nil {
+		return nil, err
+	}
+
+	// If digest auth is configured, wrap the HTTP transport with the digest
+	// client, then wrap that with staleRetryTransport to retry on stale nonces
+	// (RFC 7616 §3.2). This runs after TLS options so they modify the
+	// *http.Transport first.
+	if client.username != "" && client.password != "" {
+		// The digest transport answers a challenge with credentials on whatever
+		// host sent it, so a cross-host redirect would send the OM credentials to
+		// an unrelated server. net/http only strips an existing Authorization
+		// header, and this transport adds one after the redirect.
+		client.HTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			// CheckRedirect replaces the net/http default policy, so keep its limit.
+			if len(via) >= maxRedirects {
+				return xerrors.Errorf("stopped after %d redirects", maxRedirects)
+			}
+			if req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
+				// Hand the 3xx response to sendRequest instead of failing the
+				// request: an error here could cause the retry loop to replay a
+				// request that may not be idempotent.
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}
+		client.HTTPClient.Transport = &staleRetryTransport{
+			transport: &digest.Transport{
+				Username:  client.username,
+				Password:  client.password,
+				Transport: client.HTTPClient.Transport,
+				// Avoid broken pipes when Ops Manager rejects unauthenticated
+				// requests before reading their bodies.
+				ChallengeWithoutBody: true,
+			},
+		}
+	}
+
+	return client, nil
 }
 
-func newDefaultHTTPClient() *retryablehttp.Client {
-	return &retryablehttp.Client{
+func newDefaultHTTPClient() *retry.Client {
+	return &retry.Client{
 		HTTPClient:   &http.Client{Transport: http.DefaultTransport, Timeout: defaultRequestTimeout},
+		RetryMax:     defaultRetryMax,
 		RetryWaitMin: defaultRetryWaitMin,
 		RetryWaitMax: defaultRetryWaitMax,
-		RetryMax:     defaultRetryMax,
-		// Will retry on all errors
-		CheckRetry: retryablehttp.DefaultRetryPolicy,
-		// Exponential backoff based on the attempt number and limited by the provided minimum and maximum durations.
-		// We don't need Jitter here as we're the only client to the OM, so there's no risk
-		// of overwhelming it in a peek.
-		Backoff: retryablehttp.DefaultBackoff,
+		CheckRetry:   retry.DefaultRetryPolicy,
+		Backoff:      retry.DefaultBackoff,
 	}
 }
 
@@ -164,28 +207,14 @@ func OptionCAValidate(ca string) func(client *Client) error {
 
 // Request executes an HTTP request, given a series of parameters, over this *Client object.
 // It handles Digest when needed and json marshaling of the `v` struct.
-// Use RequestWithContext to enforce an overall deadline.
-func (client *Client) Request(method, hostname, path string, v interface{}) ([]byte, http.Header, error) {
-	return client.RequestWithContext(context.Background(), method, hostname, path, v)
-}
-
-// RequestWithContext is like Request, but aborts the whole exchange (including retries and backoff waits) as soon as ctx is done.
-func (client *Client) RequestWithContext(ctx context.Context, method, hostname, path string, v interface{}) ([]byte, http.Header, error) {
+// The whole exchange, including retries and backoff waits, is aborted as soon as ctx is done.
+func (client *Client) Request(ctx context.Context, method, hostname, path string, v any) ([]byte, http.Header, error) {
 	url := hostname + path
 
 	req, err := createHTTPRequest(ctx, method, url, v)
 	if err != nil {
 		return nil, nil, apierror.New(err)
 	}
-
-	if client.username != "" && client.password != "" {
-		// Only add Digest auth when needed.
-		err = client.authorizeRequest(ctx, method, hostname, path, req)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-
 	return client.sendRequest(method, url, path, req)
 }
 
@@ -194,10 +223,10 @@ func (client *Client) RequestWithContext(ctx context.Context, method, hostname, 
 // We use it for /group/v2/info and /group/v2/addPreferredHostname to manage preferred hostnames
 // We have created a ticket for the EA team to add a public or private endpoint
 // whilst maintaining the other 2 https://jira.mongodb.org/browse/CLOUDP-308115
-func (client *Client) RequestWithAgentAuth(method, hostname, path string, agentAuth string, v interface{}) ([]byte, http.Header, error) {
+func (client *Client) RequestWithAgentAuth(ctx context.Context, method, hostname, path string, agentAuth string, v any) ([]byte, http.Header, error) {
 	url := hostname + path
 
-	req, err := createHTTPRequest(context.Background(), method, url, v)
+	req, err := createHTTPRequest(ctx, method, url, v)
 	if err != nil {
 		return nil, nil, apierror.New(err)
 	}
@@ -207,58 +236,21 @@ func (client *Client) RequestWithAgentAuth(method, hostname, path string, agentA
 	return client.sendRequest(method, url, path, req)
 }
 
-// authorizeRequest executes one request that's meant to be challenged by the
-// server in order to build the next one. The `request` parameter is aggregated
-// with the required `Authorization` header.
-func (client *Client) authorizeRequest(ctx context.Context, method, hostname, path string, request *retryablehttp.Request) error {
-	url := hostname + path
-
-	digestRequest, err := retryablehttp.NewRequestWithContext(ctx, method, url, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(digestRequest)
-	if err != nil {
-		return err
-	}
-	defer func(Body io.ReadCloser) {
-		_ = Body.Close()
-	}(resp.Body)
-
-	_, err = io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-
-	if resp.StatusCode != http.StatusUnauthorized {
-		return apierror.New(
-			xerrors.Errorf(
-				"Received status code '%v' (%v) but expected the '%d', requested url: %v",
-				resp.StatusCode,
-				resp.Status,
-				http.StatusUnauthorized,
-				digestRequest.URL,
-			),
-		)
-	}
-	digestParts := digestParts(resp)
-	digestAuth := getDigestAuthorization(digestParts, method, path, client.username, client.password)
-
-	request.Header.Set("Authorization", digestAuth)
-
-	return nil
-}
-
-// createHTTPRequest builds a retryable request bound to ctx, with 'v' serialized to JSON as the body.
-func createHTTPRequest(ctx context.Context, method string, url string, v interface{}) (*retryablehttp.Request, error) {
+// createHTTPRequest builds a request bound to ctx, with 'v' serialized to JSON as the body.
+func createHTTPRequest(ctx context.Context, method string, url string, v any) (*retry.Request, error) {
 	buffer, err := serializeToBuffer(v)
 	if err != nil {
 		return nil, err
 	}
 
-	req, err := retryablehttp.NewRequestWithContext(ctx, method, url, buffer)
+	req, err := retry.NewRequestWithContext(ctx, method, url, buffer)
 	if err != nil {
 		return nil, err
+	}
+	// Preserve http.NewRequestWithContext's nil-body representation for callers
+	// that inspect the request before it is sent.
+	if buffer == nil {
+		req.Body = nil
 	}
 
 	req.Header.Add("Content-Type", "application/json; charset=UTF-8")
@@ -267,42 +259,82 @@ func createHTTPRequest(ctx context.Context, method string, url string, v interfa
 	return req, nil
 }
 
-func (client *Client) sendRequest(method, url, path string, req *retryablehttp.Request) ([]byte, http.Header, error) {
+func (client *Client) sendRequest(method, url, path string, req *retry.Request) ([]byte, http.Header, error) {
 	// we need to limit size of request/response dump, because automation config request can't have over 1MB size
 	const maxDumpSize = 10000 // 1 MB
-	client.RequestLogHook = func(logger retryablehttp.Logger, request *http.Request, i int) {
+
+	// retry.Send runs the same retry loop as Client.Do but returns the last
+	// response when the retries exhaust on an error status. Client.Do drains
+	// that response and returns a generic error instead, which would hide the
+	// status that the deletion cleanup classifies.
+	ctx := req.Context()
+	checkRetry := client.CheckRetry
+	if checkRetry == nil {
+		checkRetry = retry.DefaultRetryPolicy
+	}
+	backoff := client.Backoff
+	if backoff == nil {
+		backoff = retry.DefaultBackoff
+	}
+	minDelay, maxDelay := client.RetryWaitMin, client.RetryWaitMax
+	if maxDelay < minDelay {
+		maxDelay = minDelay
+	}
+
+	cfg := retry.Config{
+		MaxRetries: client.RetryMax,
+		Policy: retry.PolicyFunc(func(err error, resp *http.Response) bool {
+			shouldRetry, _ := checkRetry(ctx, resp, err)
+			return shouldRetry
+		}),
+		// Config.Backoff numbers retries from 1, DefaultBackoff from 0.
+		Backoff: func(attempt int, _, _ time.Duration, resp *http.Response) time.Duration {
+			return backoff(minDelay, maxDelay, attempt-1, resp)
+		},
+	}
+
+	httpClient := client.HTTPClient
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+
+	attempt := 0
+	resp, err := retry.Send(ctx, req.Request, cfg, func(request *http.Request) (*http.Response, error) {
 		if client.debug {
 			dumpRequest, _ := httputil.DumpRequest(request, true)
 			if len(dumpRequest) > maxDumpSize {
 				dumpRequest = dumpRequest[:maxDumpSize]
 			}
-			zap.S().Debugf("Ops Manager request (%d): %s %s\n \n %s", i, method, path, dumpRequest)
+			zap.S().Debugf("Ops Manager request (%d): %s %s\n \n %s", attempt, method, path, dumpRequest)
 		} else {
 			zap.S().Debugf("Ops Manager request: %s %s", method, url)
 		}
-	}
+		attempt++
 
-	client.ResponseLogHook = func(logger retryablehttp.Logger, response *http.Response) {
-		if client.debug {
+		response, err := httpClient.Do(request)
+		if client.debug && response != nil {
 			dumpResponse, _ := httputil.DumpResponse(response, true)
 			if len(dumpResponse) > maxDumpSize {
 				dumpResponse = dumpResponse[:maxDumpSize]
 			}
 			zap.S().Debugf("Ops Manager response: %s %s\n \n %s", method, path, dumpResponse)
 		}
+		return response, err
+	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// A response that arrives after the context is canceled is
+		// discarded, so the caller observes the cancellation.
+		if resp != nil && resp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+			_ = resp.Body.Close()
+		}
+		return nil, nil, apierror.New(xerrors.Errorf("error sending %s request to %s: %w", method, url, ctxErr))
 	}
-
-	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, apierror.New(xerrors.Errorf("error sending %s request to %s: %w", method, url, err))
 	}
 
 	omClient.WithLabelValues(strconv.Itoa(resp.StatusCode), method, path).Inc()
-
-	// need to clear hooks, because otherwise they will be persisted for the subsequent calls
-	// resulting in logging authorizeRequest
-	client.RequestLogHook = nil
-	client.ResponseLogHook = nil
 
 	// It is required for the body to be read completely for the connection to be reused.
 	// https://stackoverflow.com/a/17953506/75928
@@ -321,7 +353,7 @@ func (client *Client) sendRequest(method, url, path string, req *retryablehttp.R
 }
 
 // serializeToBuffer takes any object and tries to serialize it to the buffer
-func serializeToBuffer(v interface{}) (io.Reader, error) {
+func serializeToBuffer(v any) (io.Reader, error) {
 	var buffer io.Reader
 	if v != nil {
 		b, err := json.Marshal(v)

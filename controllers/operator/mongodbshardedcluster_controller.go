@@ -3,12 +3,11 @@ package operator
 import (
 	"context"
 	"fmt"
-	"path"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/hashicorp/go-multierror"
 	"go.uber.org/zap"
 	"golang.org/x/xerrors"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -16,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -26,9 +24,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	stdErrors "errors"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -71,7 +69,6 @@ import (
 	pkgMigration "github.com/mongodb/mongodb-kubernetes/pkg/migration"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
-	"github.com/mongodb/mongodb-kubernetes/pkg/tls"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
@@ -96,13 +93,20 @@ type ReconcileMongoDbShardedCluster struct {
 
 	agentDebug          bool
 	agentDebugImage     string
+	mongodbProxyImage   string
+	imagePullPolicy     corev1.PullPolicy
 	backupEnableDelay   time.Duration
 	defaultArchitecture architectures.DefaultArchitecture
+	defaultImageType    architectures.ImageType
+
+	// certManagerReadiness is used to make sure the managed-certificate path fails with
+	// a clear message when certmanager is not ready, instead of trying and getting a permission error.
+	certManagerReadiness certs.CertManagerReadiness
 }
 
-func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, memberClusterMap map[string]client.Client, omFunc om.ConnectionFactory, backupEnableDelay time.Duration) *ReconcileMongoDbShardedCluster {
+func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, mongodbProxyImage string, imagePullPolicy corev1.PullPolicy, defaultArchitecture architectures.DefaultArchitecture, defaultImageType architectures.ImageType, memberClusterMap map[string]client.Client, omFunc om.ConnectionFactory, backupEnableDelay time.Duration, omMetrics OMMetricsMultiplexer, certManagerReadiness certs.CertManagerReadiness) *ReconcileMongoDbShardedCluster {
 	return &ReconcileMongoDbShardedCluster{
-		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient),
+		ReconcileCommonController: NewReconcileCommonController(ctx, kubeClient, omMetrics),
 		omConnectionFactory:       omFunc,
 		memberClustersMap:         memberClusterMap,
 		forceEnterprise:           forceEnterprise,
@@ -114,8 +118,13 @@ func newShardedClusterReconciler(ctx context.Context, kubeClient client.Client, 
 
 		agentDebug:          agentDebug,
 		agentDebugImage:     agentDebugImage,
+		mongodbProxyImage:   mongodbProxyImage,
+		imagePullPolicy:     imagePullPolicy,
 		backupEnableDelay:   backupEnableDelay,
 		defaultArchitecture: defaultArchitecture,
+		defaultImageType:    defaultImageType,
+
+		certManagerReadiness: certManagerReadiness,
 	}
 }
 
@@ -124,6 +133,8 @@ type ShardedClusterDeploymentState struct {
 	LastAchievedSpec      *mdbv1.MongoDbSpec   `json:"lastAchievedSpec"`
 	LastConfiguredRoles   []string             `json:"lastConfiguredRoles"`
 	Status                *mdbv1.MongoDbStatus `json:"status"`
+	// ShardsInRemoval are the replica sets of shards whose removal is in progress; empty once it completes.
+	ShardsInRemoval []string `json:"shardsInRemoval,omitempty"`
 }
 
 // updateStatusFromResourceStatus updates the status in the deployment state with values from the resource status with additional ensurance that no data is accidentally lost.
@@ -143,10 +154,10 @@ func (s *ShardedClusterDeploymentState) updateStatusFromResourceStatus(statusFro
 
 func NewShardedClusterDeploymentState() *ShardedClusterDeploymentState {
 	return &ShardedClusterDeploymentState{
-		CommonDeploymentState: CommonDeploymentState{ClusterMapping: map[string]int{}},
-		LastAchievedSpec:      &mdbv1.MongoDbSpec{},
-		LastConfiguredRoles:   []string{},
-		Status:                &mdbv1.MongoDbStatus{},
+		ClusterMapping:      map[string]int{},
+		LastAchievedSpec:    &mdbv1.MongoDbSpec{},
+		LastConfiguredRoles: []string{},
+		Status:              &mdbv1.MongoDbStatus{},
 	}
 }
 
@@ -304,10 +315,14 @@ func (r *ShardedClusterReconcileHelper) createShardsMemberClusterLists(shardsMap
 	return shardMemberClustersMap, allShardsMemberClusters
 }
 
+func (r *ShardedClusterReconcileHelper) maxShardCount() int {
+	return max(r.sc.Spec.ShardCount, r.deploymentState.Status.ShardCount)
+}
+
 // shardK8sNameToIndex returns a map from K8s shard StatefulSet name to shard index.
 func (r *ShardedClusterReconcileHelper) shardK8sNameToIndex() map[string]int {
 	mapping := map[string]int{}
-	for shardIdx := 0; shardIdx < max(r.sc.Spec.ShardCount, r.deploymentState.Status.ShardCount); shardIdx++ {
+	for shardIdx := 0; shardIdx < r.maxShardCount(); shardIdx++ {
 		mapping[r.sc.ShardName(shardIdx)] = shardIdx
 	}
 	return mapping
@@ -329,7 +344,7 @@ func (r *ShardedClusterReconcileHelper) prepareDesiredShardsConfiguration() map[
 	// For multiple clusters, each shard will have configuration specified for each member cluster.
 	shardComponentSpecs := map[int]*mdbv1.ShardedClusterComponentSpec{}
 
-	for shardIdx := 0; shardIdx < max(spec.ShardCount, r.deploymentState.Status.ShardCount); shardIdx++ {
+	for shardIdx := 0; shardIdx < r.maxShardCount(); shardIdx++ {
 		topLevelPersistenceOverride, topLevelPodSpecOverride := getShardTopLevelOverrides(spec, shardIdx)
 
 		shardComponentSpec := *spec.ShardSpec.DeepCopy()
@@ -406,7 +421,7 @@ func mergeOverrideClusterSpecList(shardOverride mdbv1.ShardOverride, defaultShar
 		}
 
 		if shardOverrideClusterSpecItem.Members == nil {
-			shardOverrideClusterSpecItem.Members = ptr.To(finalShardConfigurationClusterSpecItem.Members)
+			shardOverrideClusterSpecItem.Members = new(finalShardConfigurationClusterSpecItem.Members)
 		}
 
 		if shardOverrideClusterSpecItem.MemberConfig == nil {
@@ -584,8 +599,8 @@ func processClusterSpecList(
 		for j := range clusterSpecList[i].Members {
 			if j >= len(clusterSpecList[i].MemberConfig) {
 				clusterSpecList[i].MemberConfig = append(clusterSpecList[i].MemberConfig, automationconfig.MemberOptions{
-					Votes:    ptr.To(1),
-					Priority: ptr.To("1"),
+					Votes:    new(1),
+					Priority: new("1"),
 					Tags:     nil,
 				})
 			}
@@ -611,8 +626,11 @@ type ShardedClusterReconcileHelper struct {
 
 	agentDebug          bool
 	agentDebugImage     string
+	mongodbProxyImage   string
+	imagePullPolicy     corev1.PullPolicy
 	backupEnableDelay   time.Duration
 	defaultArchitecture architectures.DefaultArchitecture
+	defaultImageType    architectures.ImageType
 
 	// sc is the resource being reconciled
 	sc *mdbv1.MongoDB
@@ -638,6 +656,10 @@ type ShardedClusterReconcileHelper struct {
 
 	// This parameter helps us decide whether write operations should be conducted in the constructor.
 	readOnly bool
+
+	// certManagerReadiness is decided once at startup, see ReconcileMongoDbShardedCluster. The
+	// managed-certificate path fails with a clear message when it is not ready.
+	certManagerReadiness certs.CertManagerReadiness
 }
 
 func NewReadOnlyClusterReconcilerHelper(
@@ -648,8 +670,11 @@ func NewReadOnlyClusterReconcilerHelper(
 	log *zap.SugaredLogger,
 	backupEnableDelay time.Duration,
 ) (*ShardedClusterReconcileHelper, error) {
-	return newShardedClusterReconcilerHelper(ctx, reconciler, nil, "", "", false, false, false, "",
-		architectures.NonStatic, sc, globalMemberClustersMap, nil, log, true, backupEnableDelay)
+	// This helper only reads the deployment state, it never issues certificates, so the readiness
+	// stays not ready. It never renders a StatefulSet either, so it carries no proxy image and no
+	// pull policy.
+	return newShardedClusterReconcilerHelper(ctx, reconciler, nil, "", "", false, false, false, "", "", "",
+		architectures.NonStatic, "", sc, globalMemberClustersMap, nil, log, true, backupEnableDelay, certs.CertManagerReadiness{})
 }
 
 func NewShardedClusterReconcilerHelper(
@@ -662,15 +687,19 @@ func NewShardedClusterReconcilerHelper(
 	enableClusterMongoDBRoles bool,
 	agentDebug bool,
 	agentDebugImage string,
+	mongodbProxyImage string,
+	imagePullPolicy corev1.PullPolicy,
 	defaultArchitecture architectures.DefaultArchitecture,
+	defaultImageType architectures.ImageType,
 	sc *mdbv1.MongoDB,
 	globalMemberClustersMap map[string]client.Client,
 	omConnectionFactory om.ConnectionFactory,
 	log *zap.SugaredLogger,
 	backupEnableDelay time.Duration,
+	certManagerReadiness certs.CertManagerReadiness,
 ) (*ShardedClusterReconcileHelper, error) {
 	return newShardedClusterReconcilerHelper(ctx, reconciler, imageUrls, initDatabaseNonStaticImageVersion,
-		databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, sc, globalMemberClustersMap, omConnectionFactory, log, false, backupEnableDelay)
+		databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, sc, globalMemberClustersMap, omConnectionFactory, log, false, backupEnableDelay, certManagerReadiness)
 }
 
 func newShardedClusterReconcilerHelper(
@@ -683,13 +712,17 @@ func newShardedClusterReconcilerHelper(
 	enableClusterMongoDBRoles bool,
 	agentDebug bool,
 	agentDebugImage string,
+	mongodbProxyImage string,
+	imagePullPolicy corev1.PullPolicy,
 	defaultArchitecture architectures.DefaultArchitecture,
+	defaultImageType architectures.ImageType,
 	sc *mdbv1.MongoDB,
 	globalMemberClustersMap map[string]client.Client,
 	omConnectionFactory om.ConnectionFactory,
 	log *zap.SugaredLogger,
 	readOnly bool,
 	backupEnableDelay time.Duration,
+	certManagerReadiness certs.CertManagerReadiness,
 ) (*ShardedClusterReconcileHelper, error) {
 	// It's a workaround for single cluster topology to add there __default cluster.
 	// With the multi-cluster sharded refactor, we went so far with the multi-cluster first approach so we have very few places with conditional single/multi logic.
@@ -710,10 +743,14 @@ func newShardedClusterReconcilerHelper(
 
 		agentDebug:          agentDebug,
 		agentDebugImage:     agentDebugImage,
+		mongodbProxyImage:   mongodbProxyImage,
+		imagePullPolicy:     imagePullPolicy,
 		backupEnableDelay:   backupEnableDelay,
 		defaultArchitecture: defaultArchitecture,
+		defaultImageType:    defaultImageType,
 
-		readOnly: readOnly,
+		readOnly:             readOnly,
+		certManagerReadiness: certManagerReadiness,
 	}
 
 	helper.sc = sc
@@ -741,6 +778,8 @@ func newShardedClusterReconcilerHelper(
 		// from the deployment state.
 		// Most of the operations should mutate only deployment state, but some parts of Sharded Cluster implementation still updates the status directly in the CR.
 		// Having Status in CR synced with the deployment state allows to copy CR's Status into deployment state in updateStatus method.
+		// Warnings are computed on every reconcile, so carry the current ones into the state instead of restoring stale ones.
+		helper.deploymentState.Status.Warnings = sc.Status.Warnings
 		sc.Status = *helper.deploymentState.Status
 	}
 
@@ -800,8 +839,12 @@ func (r *ShardedClusterReconcileHelper) initializeStateStore(ctx context.Context
 				return err
 			}
 			// This will migrate the deployment state to the new structure and this branch of code won't be executed again.
-			if err := r.stateStore.WriteState(ctx, r.deploymentState, log); err != nil {
-				return err
+			// A read-only helper skips the write. Deletion uses it, and a create
+			// in a terminating namespace fails, which would keep the finalizer.
+			if !r.readOnly {
+				if err := r.stateStore.WriteState(ctx, r.deploymentState, log); err != nil {
+					return err
+				}
 			}
 		} else {
 			return err
@@ -842,13 +885,20 @@ func (r *ReconcileMongoDbShardedCluster) Reconcile(ctx context.Context, request 
 		return reconcileResult, err
 	}
 
+	if !sc.DeletionTimestamp.IsZero() {
+		return r.finalize(ctx, sc, util.MongoDBFinalizer, r, log)
+	}
+
 	if sc.IsReconciliationDisabled() {
 		log.Infof("MongoDB %s/%s reconciliation disabled by %s annotation; skipping",
 			sc.Namespace, sc.Name, util.DisableReconciliationAnnotation)
 		return reconcile.Result{}, nil
 	}
 
-	reconcilerHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.enableClusterMongoDBRoles, r.agentDebug, r.agentDebugImage, r.defaultArchitecture, sc, r.memberClustersMap, r.omConnectionFactory, log, r.backupEnableDelay)
+	// warn if managedCertificate.client is set but not really required/used by the operator
+	sc.SetWarnings(certs.UnusedClientConfigured(sc))
+
+	reconcilerHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.enableClusterMongoDBRoles, r.agentDebug, r.agentDebugImage, r.mongodbProxyImage, r.imagePullPolicy, r.defaultArchitecture, r.defaultImageType, sc, r.memberClustersMap, r.omConnectionFactory, log, r.backupEnableDelay, r.certManagerReadiness)
 	if err != nil {
 		return r.updateStatus(ctx, sc, workflow.Failed(xerrors.Errorf("Failed to initialize sharded cluster reconciler: %w", err)), log)
 	}
@@ -858,22 +908,33 @@ func (r *ReconcileMongoDbShardedCluster) Reconcile(ctx context.Context, request 
 // OnDelete tries to complete a Deletion reconciliation event
 func (r *ReconcileMongoDbShardedCluster) OnDelete(ctx context.Context, obj runtime.Object, log *zap.SugaredLogger) error {
 	sc := obj.(*mdbv1.MongoDB)
+	r.ReleaseOtelExporter(sc.Status.Link, log)
 	if sc.IsReconciliationDisabled() {
 		log.Infof("MongoDB %s/%s OnDelete skipped due to %s annotation",
 			sc.Namespace, sc.Name, util.DisableReconciliationAnnotation)
 		return nil
 	}
-	reconcilerHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.enableClusterMongoDBRoles, r.agentDebug, r.agentDebugImage, r.defaultArchitecture, sc, r.memberClustersMap, r.omConnectionFactory, log, r.backupEnableDelay)
+	// The deletion path reads the deployment state without writing it. A write
+	// would recreate the <name>-state ConfigMap. Kubernetes rejects that create
+	// in a terminating namespace and the finalizer would never complete.
+	reconcilerHelper, err := newShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, r.imageUrls, r.initDatabaseNonStaticImageVersion, r.databaseNonStaticImageVersion, r.forceEnterprise, r.enableClusterMongoDBRoles, r.agentDebug, r.agentDebugImage, r.mongodbProxyImage, r.imagePullPolicy, r.defaultArchitecture, r.defaultImageType, sc, r.memberClustersMap, r.omConnectionFactory, log, true, r.backupEnableDelay, r.certManagerReadiness)
 	if err != nil {
 		return err
 	}
-	return reconcilerHelper.OnDelete(ctx, obj, log)
+	return reconcilerHelper.OnDelete(ctx, sc, log)
 }
 
 func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.SugaredLogger) (res reconcile.Result, e error) {
 	sc := r.sc
 	if err := sc.ProcessValidationsOnReconcile(nil); err != nil {
 		return r.commonController.updateStatus(ctx, sc, workflow.Invalid("%s", err.Error()), log)
+	}
+	if err := architectures.ValidateDatabaseImageType(sc.GetAnnotations(), r.defaultArchitecture, r.defaultImageType); err != nil {
+		return r.commonController.updateStatus(ctx, sc, workflow.Invalid("%s", err.Error()), log)
+	}
+	if warning := databaseContainerImageTypeAnnotationWarning(sc.GetAnnotations(), r.defaultArchitecture); warning != "" {
+		log.Warn(warning)
+		sc.AddWarningIfNotExists(mdbstatus.Warning(warning))
 	}
 
 	log.Info("-> ShardedCluster.Reconcile")
@@ -910,6 +971,9 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 	if err != nil {
 		return r.updateStatus(ctx, sc, workflow.Failed(err), log)
 	}
+	if err := r.commonController.ensureFinalizer(ctx, sc, util.MongoDBFinalizer, log); err != nil {
+		return r.updateStatus(ctx, sc, workflow.Failed(err), log)
+	}
 
 	conn, agentAPIKey, err := connection.PrepareOpsManagerConnection(ctx, r.commonController.SecretClient, projectConfig, credsConfig, r.omConnectionFactory, sc.Namespace, true, log)
 	if err != nil {
@@ -917,13 +981,10 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 	}
 
 	if !architectures.IsRunningStaticArchitecture(sc.Annotations, r.defaultArchitecture) {
-		agents.UpgradeIfNeeded(sc, conn)
+		agents.UpgradeIfNeeded(ctx, sc, conn)
 	}
 
 	if err := r.replicateAgentKeySecret(ctx, conn, agentAPIKey, log); err != nil {
-		return r.updateStatus(ctx, sc, workflow.Failed(err), log)
-	}
-	if err := r.reconcileHostnameOverrideConfigMap(ctx, log); err != nil {
 		return r.updateStatus(ctx, sc, workflow.Failed(err), log)
 	}
 	if err := r.replicateSSLMMSCAConfigMap(ctx, projectConfig, log); err != nil {
@@ -935,7 +996,7 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 		// In case the Agent *is* overridden, its version will be merged into the StatefulSet. The merging process
 		// happens after creating the StatefulSet definition.
 		if !sc.IsAgentImageOverridden() {
-			automationAgentVersion, err = r.commonController.getAgentVersion(conn, conn.OpsManagerVersion().VersionString, false, log)
+			automationAgentVersion, err = r.commonController.getAgentVersion(ctx, conn, conn.OpsManagerVersion().VersionString, false, log)
 			if err != nil {
 				log.Errorf("Impossible to get agent version, please override the agent image by providing a pod template")
 				return r.updateStatus(ctx, sc, workflow.Failed(xerrors.Errorf("Failed to get agent version: %w", err)), log)
@@ -947,7 +1008,7 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 
 	// Connectivity dry-run: handle before any reconciliation that modifies state.
 	if sc.IsMigrationDryRun() {
-		if result := controlledfeature.ClearFeatureControls(conn, conn.OpsManagerVersion(), log); !result.IsOK() {
+		if result := controlledfeature.ClearFeatureControls(ctx, conn, conn.OpsManagerVersion(), log); !result.IsOK() {
 			result.Log(log)
 			log.Warnf("Failed to clear feature control from group: %s", conn.GroupID())
 		}
@@ -955,7 +1016,7 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 		if !imgStatus.IsOK() {
 			return r.updateStatus(ctx, sc, imgStatus, log)
 		}
-		currentAgentAuthMode, err := conn.GetAgentAuthMode()
+		currentAgentAuthMode, err := conn.GetAgentAuthMode(ctx)
 		if err != nil {
 			return r.updateStatus(ctx, sc, workflow.Failed(err), log)
 		}
@@ -976,9 +1037,10 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 		return r.updateStatus(ctx, sc, r.runConnectivityValidationDryRun(ctx, sc, opts, operatorImage, log), log)
 	}
 
-	if err := connection.EnsureTargetAutomationConfigSeeded(conn, sc.Status.ProjectId, projectConfig, credsConfig, r.omConnectionFactory, log); err != nil {
+	if err := connection.EnsureTargetAutomationConfigSeeded(ctx, conn, sc.Status.ProjectId, projectConfig, credsConfig, r.omConnectionFactory, log); err != nil {
 		return r.updateStatus(ctx, sc, workflow.Failed(err), log)
 	}
+	r.commonController.EnsureOtelExporterForDeployment(conn, agentAPIKey, sc.Status.Link, sc, log)
 
 	workflowStatus := r.doShardedClusterProcessing(ctx, sc, conn, projectConfig, log)
 	if !workflowStatus.IsOK() || workflowStatus.Phase() == mdbstatus.PhaseUnsupported || workflowStatus.Phase() == mdbstatus.PhaseConnectivityValidation {
@@ -1022,7 +1084,7 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 	}
 
 	if vault.IsVaultSecretBackend() {
-		secrets := sc.GetSecretsMountedIntoDBPod()
+		secrets := sc.GetSecretsMountedIntoDBPod(conn.GroupID())
 		vaultMap := make(map[string]string)
 		for _, s := range secrets {
 			path := fmt.Sprintf("%s/%s/%s", r.commonController.VaultClient.DatabaseSecretMetadataPath(), sc.Namespace, s)
@@ -1030,9 +1092,7 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 		}
 		path := fmt.Sprintf("%s/%s/%s", r.commonController.VaultClient.OperatorScretMetadataPath(), sc.Namespace, sc.Spec.Credentials)
 		vaultMap = merge.StringToStringMap(vaultMap, r.commonController.VaultClient.GetSecretAnnotation(path))
-		for k, val := range vaultMap {
-			annotationsToAdd[k] = val
-		}
+		maps.Copy(annotationsToAdd, vaultMap)
 	}
 
 	// Set annotation and state for previously configured roles
@@ -1057,6 +1117,23 @@ func (r *ShardedClusterReconcileHelper) Reconcile(ctx context.Context, log *zap.
 	connStringHostnames = append(connStringHostnames, extHostnames...)
 	if err := connectionstringsecret.PublishForMongoDB(ctx, r.commonController.client, sc, connStringHostnames); err != nil {
 		return r.updateStatus(ctx, sc, workflow.Failed(xerrors.Errorf("failed to publish connection string secret: %w", err)), log)
+	}
+
+	// The members are now running with the widened trust bundle (doShardedClusterProcessing
+	// published it and waited for the agents), so a leaf can safely move to a rotated self-signed
+	// CA. The gate covers OnDelete StatefulSets and every still-declared member cluster, including
+	// one the operator cannot reach right now.
+	if sc.GetSecurity().IsManagedCertificateEnabled() {
+		managedCABundleRolled, err := r.managedCABundleRolloutComplete(ctx, sc, log)
+		if err != nil {
+			log.Warnf("Deferring the managed certificate re-issue: %s", err)
+		}
+		if err != nil || !managedCABundleRolled {
+			return r.updateStatus(ctx, sc, workflow.Pending("Waiting for every declared member cluster to roll onto the managed CA bundle before re-issuing certificates"), log)
+		}
+		if err := certs.ReissueLeavesOnRotatedSelfSignedCA(ctx, r.commonController.client, sc, r.managedCertOptions(), log); err != nil {
+			log.Warnf("Failed to re-issue certificates after a self-signed CA rotation: %s", err)
+		}
 	}
 
 	log.Infof("Finished reconciliation for Sharded Cluster! %s", completionMessage(conn.BaseURL(), conn.GroupID()))
@@ -1114,9 +1191,16 @@ func (r *ShardedClusterReconcileHelper) applySearchParametersForShards(ctx conte
 
 	searchClusterIndex := searchcontroller.ResolveSingleClusterIndex(search)
 
+	// The auth-mode check applies to every internal sharded routing mode; the endpoint
+	// validation below stays unmanaged-LB-only.
+	shardedSource := searchcontroller.NewShardedInternalSearchSource(sc, search)
+	if err := searchcontroller.ValidateSearchSourceAuth(search, shardedSource); err != nil {
+		log.Warnf("MongoDBSearch auth validation failed for sharded cluster %s/%s: %v", search.Namespace, search.Name, err)
+		return nil
+	}
+
 	// Validate unmanaged LB endpoint configuration (only when unmanaged LB)
 	if search.IsShardedUnmanagedLB() {
-		shardedSource := searchcontroller.NewShardedInternalSearchSource(sc, search)
 		if err := shardedSource.Validate(); err != nil {
 			log.Warnf("MongoDBSearch validation failed for sharded cluster: %v", err)
 			return nil
@@ -1185,7 +1269,7 @@ func (r *ShardedClusterReconcileHelper) lookupCorrespondingSearchResource(ctx co
 	return search, nil
 }
 
-func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.Context, obj interface{}, conn om.Connection, projectConfig mdbv1.ProjectConfig, log *zap.SugaredLogger) workflow.Status {
+func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.Context, obj any, conn om.Connection, projectConfig mdbv1.ProjectConfig, log *zap.SugaredLogger) workflow.Status {
 	log.Info("ShardedCluster.doShardedClusterProcessing")
 	sc := obj.(*mdbv1.MongoDB)
 
@@ -1194,22 +1278,20 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 		databaseSecretPath = r.commonController.VaultClient.DatabaseSecretPath()
 	}
 
-	if workflowStatus := ensureSupportedOpsManagerVersion(conn); workflowStatus.Phase() != mdbstatus.PhaseRunning {
-		return workflowStatus
-	}
-
 	r.commonController.SetupCommonWatchers(sc, getTLSSecretNames(sc), getInternalAuthSecretNames(sc), sc.Name)
+	r.commonController.resourceWatcher.AddWatchedResourceIfNotAdded(mdbv1.AgentAPIKeySecretName(conn.GroupID()), sc.Namespace, watch.Secret, sc.ObjectKey())
+	r.commonController.watchUserClientCertificateSecrets(ctx, sc, log)
 
-	reconcileResult := checkIfHasExcessProcesses(conn, sc.GetShardedClusterName(), sc.Spec.GetExternalMemberProcessNames(), log)
+	reconcileResult := checkIfHasExcessProcessesWithShardsInRemoval(ctx, conn, sc.GetShardedClusterName(), sc.Spec.GetExternalMemberProcessNames(), r.deploymentState.ShardsInRemoval, log)
 	if !reconcileResult.IsOK() {
 		return reconcileResult
 	}
 
-	if status := checkExternalMembersDrift(conn, sc.Spec.GetExternalMembers()); !status.IsOK() {
+	if status := checkExternalMembersDrift(ctx, conn, sc.Spec.GetExternalMembers()); !status.IsOK() {
 		return status
 	}
 
-	if status := validateACForMigration(conn, sc); !status.IsOK() {
+	if status := validateACForMigration(ctx, conn, sc); !status.IsOK() {
 		return status
 	}
 
@@ -1218,12 +1300,45 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 		return workflow.Invalid("cannot have a non-tls deployment when x509 authentication is enabled")
 	}
 
-	currentAgentAuthMode, err := conn.GetAgentAuthMode()
+	currentAgentAuthMode, err := conn.GetAgentAuthMode(ctx)
 	if err != nil {
 		return workflow.Failed(err)
 	}
 
 	podEnvVars := newPodVars(conn, projectConfig, sc.Spec.LogLevel)
+
+	// When managedCertificate is enabled, issue and wait for the cert-manager Certificates for
+	// every sharded component (mongos, config server, each shard). EnsureCertificatesAndCA loops
+	// over all component Options and populates the single per-resource CA trust bundle.
+	if sc.GetSecurity().IsManagedCertificateEnabled() {
+		if !r.certManagerReadiness.Ready {
+			return workflow.Failed(xerrors.New(r.certManagerReadiness.UnavailableMessage()))
+		}
+		// make sure the operator is configured to allow the issuers the resource points at.
+		if err := r.certManagerReadiness.ValidateManagedCertificateIssuers(sc.GetSecurity(), ""); err != nil {
+			return workflow.Failed(err)
+		}
+
+		status, certsCondition, pruneApplied := certs.EnsureCertificatesAndCA(ctx, r.commonController.client, sc, r.managedCertOptions(), log)
+		sc.SetStatusCondition(certsCondition)
+		if !status.IsOK() {
+			return status
+		}
+
+		// The pods run in the member clusters, but the operator creates the CA bundles only in its own
+		// cluster, so they have to be copied over for the pods to trust the deployment's CAs.
+		if sc.Spec.IsMultiCluster() {
+			replicateStatus := certs.ReplicateManagedCABundlesToMemberClusters(
+				ctx, r.commonController.client, sc.Namespace, r.managedCABundleNames(), r.managedCABundleTargets(), certs.ManagedCertificateOwnerLabels(sc), log)
+			if !replicateStatus.IsOK() {
+				return replicateStatus
+			}
+		}
+
+		if status := r.commonController.removeFulfilledPruneAnnotation(ctx, sc, pruneApplied); !status.IsOK() {
+			return status
+		}
+	}
 
 	workflowStatus := r.ensureSSLCertificates(ctx, sc, log)
 	if !workflowStatus.IsOK() {
@@ -1235,18 +1350,17 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 		return workflow.Failed(xerrors.Errorf("Could not generate certificates for Prometheus: %w", err))
 	}
 
-	opts := deploymentOptions{
-		podEnvVars:           podEnvVars,
-		currentAgentAuthMode: currentAgentAuthMode,
-	}
-
-	if workflowStatus := validateMongoDBResource(sc, conn); !workflowStatus.IsOK() {
+	if workflowStatus := validateMongoDBResource(ctx, sc, conn); !workflowStatus.IsOK() {
 		return workflowStatus
 	}
 
-	caFilePath := sc.Spec.GetSecurity().GetTLSCAFilePath(path.Join(util.TLSCaMountPath, tls.CAConfigMapKey))
+	managedServerCABundleHash, managedClientCABundleHash, err := managedDatabaseCABundleHashes(ctx, r.commonController.client, sc.Spec.GetSecurity(), sc.Name, sc.Namespace)
+	if err != nil {
+		return workflow.Failed(err)
+	}
+	caFilePath, clusterCAFilePath := databaseCAPathsForHashes(sc.Spec.GetSecurity(), managedServerCABundleHash, managedClientCABundleHash)
 
-	if workflowStatus := controlledfeature.EnsureFeatureControls(*sc, conn, conn.OpsManagerVersion(), log); !workflowStatus.IsOK() {
+	if workflowStatus := controlledfeature.EnsureFeatureControls(ctx, *sc, conn, conn.OpsManagerVersion(), log); !workflowStatus.IsOK() {
 		return workflowStatus
 	}
 
@@ -1265,22 +1379,33 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 	agentCertHash, defaultAgentCertPath := r.commonController.agentCertHashAndPath(ctx, log, sc.Namespace, agentCertSecretName, databaseSecretPath)
 	agentCertPath := EffectiveAgentCertPEMPath(defaultAgentCertPath, sc.Spec.GetSecurity())
 
-	opts = deploymentOptions{
-		podEnvVars:           podEnvVars,
-		currentAgentAuthMode: currentAgentAuthMode,
-		caFilePath:           caFilePath,
-		agentCertPath:        agentCertPath,
-		agentCertHash:        agentCertHash,
-		prometheusCertHash:   prometheusCertHash,
+	opts := deploymentOptions{
+		podEnvVars:                podEnvVars,
+		currentAgentAuthMode:      currentAgentAuthMode,
+		caFilePath:                caFilePath,
+		clusterCAFilePath:         clusterCAFilePath,
+		agentCertPath:             agentCertPath,
+		agentCertHash:             agentCertHash,
+		prometheusCertHash:        prometheusCertHash,
+		managedServerCABundleHash: managedServerCABundleHash,
+		managedClientCABundleHash: managedClientCABundleHash,
 	}
 	allConfigs := r.getAllConfigs(ctx, *sc, opts, log)
+	order, err := anyStatefulSetNeedsToPublishStateToOM(ctx, *sc, r.deploymentState.LastAchievedSpec, allConfigs, r.defaultArchitecture, log)
+	if err != nil {
+		return workflow.Failed(err)
+	}
+	rollingBackMigration, status := r.unfinishedMigrationRollback(ctx, sc, allConfigs, log)
+	if !status.IsOK() {
+		return status
+	}
 
 	// Recovery prevents some deadlocks that can occur during reconciliation, e.g. the setting of an incorrect automation
 	// configuration and a subsequent attempt to overwrite it later, the operator would be stuck in Pending phase.
 	// See CLOUDP-189433 and CLOUDP-229222 for more details.
-	if recovery.ShouldTriggerRecovery(r.deploymentState.Status.Phase != mdbstatus.PhaseRunning, r.deploymentState.Status.LastTransition) {
+	if !isLegacyTLSAdoption(r.deploymentState.LastAchievedSpec, sc.GetSecurity()) && !order.managedCABundleChange && recovery.ShouldTriggerRecovery(r.deploymentState.Status.Phase != mdbstatus.PhaseRunning, r.deploymentState.Status.LastTransition) {
 		log.Warnf("Triggering Automatic Recovery. The MongoDB resource %s/%s is in %s state since %s", sc.Namespace, sc.Name, r.deploymentState.Status.Phase, r.deploymentState.Status.LastTransition)
-		automationConfigStatus := r.updateOmDeploymentShardedCluster(ctx, conn, sc, opts, true, log).OnErrorPrepend("Failed to create/update (Ops Manager reconciliation phase):")
+		automationConfigStatus := r.updateOmDeploymentShardedCluster(ctx, conn, sc, opts, true, true, log).OnErrorPrepend("Failed to create/update (Ops Manager reconciliation phase):")
 		deploymentStatus := r.createKubernetesResources(ctx, sc, opts, log)
 		if !deploymentStatus.IsOK() {
 			log.Errorf("Recovery failed because of deployment errors, %v", deploymentStatus)
@@ -1290,13 +1415,25 @@ func (r *ShardedClusterReconcileHelper) doShardedClusterProcessing(ctx context.C
 		}
 	}
 
-	workflowStatus = workflow.RunInGivenOrder(anyStatefulSetNeedsToPublishStateToOM(ctx, *sc, r.commonController.client, r.deploymentState.LastAchievedSpec, allConfigs, r.defaultArchitecture, log),
-		func() workflow.Status {
-			return r.updateOmDeploymentShardedCluster(ctx, conn, sc, opts, false, log).OnErrorPrepend("Failed to create/update (Ops Manager reconciliation phase):")
-		},
-		func() workflow.Status {
-			return r.createKubernetesResources(ctx, sc, opts, log).OnErrorPrepend("Failed to create/update (Kubernetes reconciliation phase):")
-		})
+	updateAutomationConfig := func(waitForReadyState bool) workflow.Status {
+		// Going back from an unfinished migration, the first update doesn't fail when the agents don't reach
+		// goal state: they may be stuck on the managed files, and only this update, which names the legacy
+		// files again, gets them going. Like recovery, it waits the usual time and then writes anyway.
+		updateOpts := opts
+		updateOpts.skipAgentWaits = rollingBackMigration && !waitForReadyState
+		return r.updateOmDeploymentShardedCluster(ctx, conn, sc, updateOpts, false, waitForReadyState, log).OnErrorPrepend("Failed to create/update (Ops Manager reconciliation phase):")
+	}
+	reconcileStatefulSets := func() workflow.Status {
+		st := r.createKubernetesResources(ctx, sc, opts, log).OnErrorPrepend("Failed to create/update (Kubernetes reconciliation phase):")
+		if !st.IsOK() {
+			r.commonController.logAgentErrors(ctx, sc, conn, log)
+		}
+		return st
+	}
+
+	// Going back from an unfinished migration takes the same steps as a managed CA change: update the
+	// automation config without waiting, roll the pods, then update it again and wait.
+	workflowStatus = reconcileDatabaseRollout(order.publishFirst, order.managedCABundleChange || rollingBackMigration, updateAutomationConfig, reconcileStatefulSets)
 
 	if !workflowStatus.IsOK() {
 		return workflowStatus
@@ -1312,20 +1449,20 @@ func (r *ShardedClusterReconcileHelper) prepareX509CertConfigurator(memberCluste
 	for shardIdx := range r.desiredShardsConfiguration {
 		for _, shardMemberCluster := range r.shardsMemberClustersMap[shardIdx] {
 			if shardMemberCluster.Name == memberCluster.Name {
-				opts = append(opts, certs.ShardConfig(*r.sc, shardIdx, r.sc.Spec.GetExternalDomain(), r.GetShardScaler(shardIdx, shardMemberCluster)))
+				opts = append(opts, certs.ShardConfig(*r.sc, shardIdx, r.sc.Spec.EffectiveExternalDomain(r.sc.Spec.ShardSpec, mdbv1.TierShard, shardMemberCluster.Name), r.GetShardScaler(shardIdx, shardMemberCluster), r.desiredShardsConfiguration[shardIdx].GetAdditionalMongodConfig()))
 			}
 		}
 	}
 
 	for _, configSrvMemberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
 		if memberCluster.Name == configSrvMemberCluster.Name {
-			opts = append(opts, certs.ConfigSrvConfig(*r.sc, r.sc.Spec.GetExternalDomain(), r.GetConfigSrvScaler(configSrvMemberCluster)))
+			opts = append(opts, certs.ConfigSrvConfig(*r.sc, r.sc.Spec.EffectiveExternalDomain(r.sc.Spec.ConfigSrvSpec, mdbv1.TierConfigSrv, configSrvMemberCluster.Name), r.GetConfigSrvScaler(configSrvMemberCluster), r.desiredConfigServerConfiguration.GetAdditionalMongodConfig()))
 		}
 	}
 
 	for _, mongosMemberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
 		if memberCluster.Name == mongosMemberCluster.Name {
-			opts = append(opts, certs.MongosConfig(*r.sc, r.sc.Spec.GetExternalDomain(), r.GetMongosScaler(mongosMemberCluster)))
+			opts = append(opts, certs.MongosConfig(*r.sc, r.sc.Spec.EffectiveExternalDomain(r.sc.Spec.MongosSpec, mdbv1.TierMongos, mongosMemberCluster.Name), r.GetMongosScaler(mongosMemberCluster), r.desiredMongosConfiguration.GetAdditionalMongodConfig()))
 		}
 	}
 
@@ -1370,31 +1507,121 @@ func getInternalAuthSecretNames(sc *mdbv1.MongoDB) func() []string {
 	}
 }
 
-// anyStatefulSetNeedsToPublishStateToOM checks to see if any stateful set
-// of the given sharded cluster needs to publish state to Ops Manager before updating Kubernetes resources
-func anyStatefulSetNeedsToPublishStateToOM(ctx context.Context, sc mdbv1.MongoDB, kubeClient kubernetesClient.Client, lastSpec *mdbv1.MongoDbSpec, configs []func(mdb mdbv1.MongoDB) construct.DatabaseStatefulSetOptions, defaultArchitecture architectures.DefaultArchitecture, log *zap.SugaredLogger) bool {
-	for _, cf := range configs {
-		if publishAutomationConfigFirst(ctx, kubeClient, sc, lastSpec, cf, defaultArchitecture, log) {
-			return true
+// shardedStatefulSetConfig pairs the options for one component StatefulSet with the client of the
+// member cluster it lives in. The trust bundle is shared by the whole resource, but each
+// StatefulSet and its pods are in a member cluster, so ordering and rollout checks must read there.
+type shardedStatefulSetConfig struct {
+	client  kubernetesClient.Client
+	options func(mdb mdbv1.MongoDB) construct.DatabaseStatefulSetOptions
+}
+
+type automationConfigOrder struct {
+	publishFirst          bool
+	managedCABundleChange bool
+}
+
+// anyStatefulSetNeedsToPublishStateToOM checks whether any StatefulSet of the sharded cluster needs
+// the automation config published before Kubernetes resources are updated. It also reports whether
+// that need comes from a managed CA bundle change, which requires a publish-without-waiting pass
+// before the pods are replaced.
+func anyStatefulSetNeedsToPublishStateToOM(ctx context.Context, sc mdbv1.MongoDB, lastSpec *mdbv1.MongoDbSpec, configs []shardedStatefulSetConfig, defaultArchitecture architectures.DefaultArchitecture, log *zap.SugaredLogger) (automationConfigOrder, error) {
+	var order automationConfigOrder
+	if isLegacyTLSAdoption(lastSpec, sc.GetSecurity()) {
+		return order, nil
+	}
+	for _, cfg := range configs {
+		opts := cfg.options(sc)
+		changed, err := managedCABundleHashChangeRequiresAutomationConfigFirst(ctx, cfg.client, sc, opts)
+		if err != nil {
+			return order, err
+		}
+		if changed {
+			return automationConfigOrder{publishFirst: true, managedCABundleChange: true}, nil
+		}
+		if !order.publishFirst && publishAutomationConfigFirst(ctx, cfg.client, sc, lastSpec, opts, defaultArchitecture, log) {
+			order.publishFirst = true
 		}
 	}
-	return false
+	return order, nil
+}
+
+// managedCABundleRolloutComplete reports whether every pod of every component in every declared
+// member cluster already carries the desired managed CA bundle hashes. It deliberately checks the
+// components in clusters the operator cannot currently reach as well: their members are still part
+// of the deployment, and a leaf must not move before they have rolled.
+func (r *ShardedClusterReconcileHelper) managedCABundleRolloutComplete(ctx context.Context, sc *mdbv1.MongoDB, log *zap.SugaredLogger) (bool, error) {
+	serverHash, clientHash, err := managedDatabaseCABundleHashes(ctx, r.commonController.client, sc.Spec.GetSecurity(), sc.Name, sc.Namespace)
+	if err != nil {
+		return false, err
+	}
+	if serverHash == "" && clientHash == "" {
+		return true, nil
+	}
+
+	check := func(memberCluster multicluster.MemberCluster, stsName string) (bool, error) {
+		if memberCluster.Replicas == 0 {
+			return true, nil
+		}
+		if !memberCluster.Healthy || memberCluster.Client == nil {
+			log.Debugf("Deferring certificate re-issue: no client for member cluster %s", memberCluster.Name)
+			return false, nil
+		}
+		rolled, err := managedCABundlePodsRolled(ctx, memberCluster.Client, sc.Namespace, stsName, serverHash, clientHash)
+		if err != nil {
+			return false, xerrors.Errorf("member cluster %s: %w", memberCluster.Name, err)
+		}
+		if !rolled {
+			log.Debugf("Deferring certificate re-issue: %s in member cluster %s has not rolled onto the managed CA bundle", stsName, memberCluster.Name)
+		}
+		return rolled, nil
+	}
+
+	for shardIdx := range r.desiredShardsConfiguration {
+		for _, memberCluster := range r.shardsMemberClustersMap[shardIdx] {
+			rolled, err := check(memberCluster, r.GetShardStsName(shardIdx, memberCluster))
+			if err != nil || !rolled {
+				return rolled, err
+			}
+		}
+	}
+	for _, memberCluster := range r.configSrvMemberClusters {
+		rolled, err := check(memberCluster, r.GetConfigSrvStsName(memberCluster))
+		if err != nil || !rolled {
+			return rolled, err
+		}
+	}
+	for _, memberCluster := range r.mongosMemberClusters {
+		rolled, err := check(memberCluster, r.GetMongosStsName(memberCluster))
+		if err != nil || !rolled {
+			return rolled, err
+		}
+	}
+	return true, nil
 }
 
 // getAllConfigs returns a list of all the configuration functions associated with the Sharded Cluster.
-// This includes the Mongos, the Config Server and all Shards
-func (r *ShardedClusterReconcileHelper) getAllConfigs(ctx context.Context, sc mdbv1.MongoDB, opts deploymentOptions, log *zap.SugaredLogger) []func(mdb mdbv1.MongoDB) construct.DatabaseStatefulSetOptions {
-	allConfigs := make([]func(mdb mdbv1.MongoDB) construct.DatabaseStatefulSetOptions, 0)
+// This includes the Mongos, the Config Server and all Shards, paired with the member cluster client.
+func (r *ShardedClusterReconcileHelper) getAllConfigs(ctx context.Context, sc mdbv1.MongoDB, opts deploymentOptions, log *zap.SugaredLogger) []shardedStatefulSetConfig {
+	allConfigs := make([]shardedStatefulSetConfig, 0)
 	for shardIdx := range r.desiredShardsConfiguration {
 		for _, memberCluster := range getHealthyMemberClusters(r.shardsMemberClustersMap[shardIdx]) {
-			allConfigs = append(allConfigs, r.getShardOptions(ctx, sc, shardIdx, opts, log, memberCluster))
+			allConfigs = append(allConfigs, shardedStatefulSetConfig{
+				client:  memberCluster.Client,
+				options: r.getShardOptions(ctx, sc, shardIdx, opts, log, memberCluster),
+			})
 		}
 	}
 	for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
-		allConfigs = append(allConfigs, r.getConfigServerOptions(ctx, sc, opts, log, memberCluster))
+		allConfigs = append(allConfigs, shardedStatefulSetConfig{
+			client:  memberCluster.Client,
+			options: r.getConfigServerOptions(ctx, sc, opts, log, memberCluster),
+		})
 	}
 	for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
-		allConfigs = append(allConfigs, r.getMongosOptions(ctx, sc, opts, log, memberCluster))
+		allConfigs = append(allConfigs, shardedStatefulSetConfig{
+			client:  memberCluster.Client,
+			options: r.getMongosOptions(ctx, sc, opts, log, memberCluster),
+		})
 	}
 	return allConfigs
 }
@@ -1429,6 +1656,82 @@ func (r *ShardedClusterReconcileHelper) removeUnusedStatefulsets(ctx context.Con
 	}
 }
 
+// unfinishedMigrationRollback reports whether the customer removed managedCertificate before the
+// migration from legacy TLS reached Running, which is the case when any component's StatefulSet still
+// mounts operator-managed certificates. If so, it makes sure it is safe to go back in every component
+// and member cluster.
+func (r *ShardedClusterReconcileHelper) unfinishedMigrationRollback(ctx context.Context, sc *mdbv1.MongoDB, configs []shardedStatefulSetConfig, log *zap.SugaredLogger) (bool, workflow.Status) {
+	lastSpec := r.deploymentState.LastAchievedSpec
+	if lastSpec == nil {
+		return false, workflow.OK()
+	}
+	rollingBack := false
+	for _, cfg := range configs {
+		sts, err := cfg.client.GetStatefulSet(ctx, kube.ObjectKey(sc.Namespace, cfg.options(*sc).GetStatefulSetName()))
+		if errors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return false, workflow.Failed(err)
+		}
+		if isUnfinishedMigrationRollback(lastSpec.GetSecurity(), sc.GetSecurity(), sts) {
+			rollingBack = true
+			break
+		}
+	}
+	if !rollingBack {
+		return false, workflow.OK()
+	}
+
+	log.Info("managedCertificate was removed before the migration finished: going back to the legacy certificates, updating the automation config before the pods")
+	verify := func(memberClusters []multicluster.MemberCluster, stsName string) error {
+		for _, memberCluster := range getHealthyMemberClusters(memberClusters) {
+			if err := certs.VerifyManagedPEMSecretsKeepLegacy(ctx, memberCluster.SecretClient, sc.Namespace, stsName, sc.Name, sc.GetSecurity()); err != nil {
+				return xerrors.Errorf("member cluster %s: %w", memberCluster.Name, err)
+			}
+		}
+		return nil
+	}
+	if err := verify(r.mongosMemberClusters, sc.MongosRsName()); err != nil {
+		return true, workflow.Failed(err)
+	}
+	if err := verify(r.configSrvMemberClusters, sc.ConfigRsName()); err != nil {
+		return true, workflow.Failed(err)
+	}
+	for i := 0; i < sc.Spec.ShardCount; i++ {
+		if err := verify(r.shardsMemberClustersMap[i], sc.ShardName(i)); err != nil {
+			return true, workflow.Failed(err)
+		}
+	}
+	return true, workflow.OK()
+}
+
+// seedManagedPEMSecretsFromLegacy keeps the legacy certificate files of every component in its new
+// -pem secrets, before they are created, so the restarted pods still have the files the automation
+// config names until it is updated. It runs in every member cluster that holds the component, because
+// that is where the -pem secrets are.
+func (r *ShardedClusterReconcileHelper) seedManagedPEMSecretsFromLegacy(ctx context.Context, s *mdbv1.MongoDB, lastAchieved *mdbv1.Security, log *zap.SugaredLogger) error {
+	seed := func(memberClusters []multicluster.MemberCluster, stsName string) error {
+		for _, memberCluster := range getHealthyMemberClusters(memberClusters) {
+			if err := certs.SeedManagedPEMSecretsFromLegacy(ctx, memberCluster.SecretClient, s.Namespace, stsName, s.Name, lastAchieved, s.GetSecurity(), log); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := seed(r.mongosMemberClusters, s.MongosRsName()); err != nil {
+		return err
+	}
+	if err := seed(r.configSrvMemberClusters, s.ConfigRsName()); err != nil {
+		return err
+	}
+	for i := 0; i < s.Spec.ShardCount; i++ {
+		if err := seed(r.shardsMemberClustersMap[i], s.ShardName(i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *ShardedClusterReconcileHelper) ensureSSLCertificates(ctx context.Context, s *mdbv1.MongoDB, log *zap.SugaredLogger) workflow.Status {
 	tlsConfig := s.Spec.GetTLSConfig()
 
@@ -1440,22 +1743,45 @@ func (r *ShardedClusterReconcileHelper) ensureSSLCertificates(ctx context.Contex
 		return workflow.Failed(err)
 	}
 
+	// When migrating to managed certificates from legacy TLS management, keep the legacy certificate files in the new -pem secrets,
+	// so the restarted pods still have the files the automation config (old) names until it is updated.
+	if lastSpec := r.deploymentState.LastAchievedSpec; lastSpec != nil && mdbv1.IsMigratingToManagedCertificate(lastSpec.GetSecurity(), s.GetSecurity()) {
+		// Refuse a migration that would change the subjects MongoDB uses to identify the deployment. All
+		// components carry the same membership subject, so checking one of them is enough.
+		if status := certs.VerifyMigrationSubjects(ctx, r.commonController.client, s, lastSpec.GetSecurity(), s.ConfigRsName(), log); !status.IsOK() {
+			return status
+		}
+		// Refuse a migration that would leave the CA the deployment trusts today out of the trust
+		// bundle, which would make its members reject each other while they restart.
+		// Each component has its own certificates, so all of them are checked.
+		components := []string{s.MongosRsName(), s.ConfigRsName()}
+		for i := 0; i < s.Spec.ShardCount; i++ {
+			components = append(components, s.ShardName(i))
+		}
+		if status := certs.VerifyMigrationTrustsLegacyCA(ctx, r.commonController.client, s, lastSpec.GetSecurity(), components, log); !status.IsOK() {
+			return status
+		}
+		if err := r.seedManagedPEMSecretsFromLegacy(ctx, s, lastSpec.GetSecurity(), log); err != nil {
+			return workflow.Failed(err)
+		}
+	}
+
 	var workflowStatus workflow.Status = workflow.OK()
 	for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
-		mongosCert := certs.MongosConfig(*s, r.sc.Spec.GetExternalDomain(), r.GetMongosScaler(memberCluster))
+		mongosCert := certs.MongosConfig(*s, r.sc.Spec.EffectiveExternalDomain(r.sc.Spec.MongosSpec, mdbv1.TierMongos, memberCluster.Name), r.GetMongosScaler(memberCluster), r.desiredMongosConfiguration.GetAdditionalMongodConfig())
 		tStatus := certs.EnsureSSLCertsForStatefulSet(ctx, r.commonController.SecretClient, memberCluster.SecretClient, *s.Spec.Security, mongosCert, log)
 		workflowStatus = workflowStatus.Merge(tStatus)
 	}
 
 	for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
-		configSrvCert := certs.ConfigSrvConfig(*s, r.sc.Spec.DbCommonSpec.GetExternalDomain(), r.GetConfigSrvScaler(memberCluster))
+		configSrvCert := certs.ConfigSrvConfig(*s, r.sc.Spec.EffectiveExternalDomain(r.sc.Spec.ConfigSrvSpec, mdbv1.TierConfigSrv, memberCluster.Name), r.GetConfigSrvScaler(memberCluster), r.desiredConfigServerConfiguration.GetAdditionalMongodConfig())
 		tStatus := certs.EnsureSSLCertsForStatefulSet(ctx, r.commonController.SecretClient, memberCluster.SecretClient, *s.Spec.Security, configSrvCert, log)
 		workflowStatus = workflowStatus.Merge(tStatus)
 	}
 
 	for i := 0; i < s.Spec.ShardCount; i++ {
 		for _, memberCluster := range getHealthyMemberClusters(r.shardsMemberClustersMap[i]) {
-			shardCert := certs.ShardConfig(*s, i, r.sc.Spec.DbCommonSpec.GetExternalDomain(), r.GetShardScaler(i, memberCluster))
+			shardCert := certs.ShardConfig(*s, i, r.sc.Spec.EffectiveExternalDomain(r.sc.Spec.ShardSpec, mdbv1.TierShard, memberCluster.Name), r.GetShardScaler(i, memberCluster), r.desiredShardsConfiguration[i].GetAdditionalMongodConfig())
 			tStatus := certs.EnsureSSLCertsForStatefulSet(ctx, r.commonController.SecretClient, memberCluster.SecretClient, *s.Spec.Security, shardCert, log)
 			workflowStatus = workflowStatus.Merge(tStatus)
 		}
@@ -1524,10 +1850,16 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateMongos(ctx context.Context
 
 	var workflowStatus workflow.Status = workflow.OK()
 	for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
-		mongosOpts := r.getMongosOptions(ctx, *s, opts, log, memberCluster)
-		mongosSts := construct.DatabaseStatefulSet(*s, mongosOpts, log)
+		secretClient := memberCluster.SecretClient.WithVaultClient(r.commonController.VaultClient)
+		credentialHash, err := create.AgentCredentialHash(ctx, secretClient, s.Namespace, construct.ShardedAgentSettingsSource(r.desiredMongosConfiguration, memberCluster.Name), opts.podEnvVars.BaseURL, opts.podEnvVars.ProjectID)
+		if err != nil {
+			return create.AgentCredentialStatus(err, "Failed to prepare Mongos Stateful Set")
+		}
+		opts.agentCredentialHash = credentialHash
+		mongosOpts := r.getMongosOptions(ctx, *s, opts, log, memberCluster)(*s)
+		mongosSts := construct.DatabaseStatefulSetFromOptions(*s, mongosOpts, log)
 
-		mutatedSts, err := create.DatabaseInKubernetes(ctx, memberCluster.Client, *s, mongosSts, mongosOpts, log)
+		mutatedSts, err := create.DatabaseInKubernetes(ctx, memberCluster.Client, secretClient, *s, mongosSts, mongosOpts, log)
 		if err != nil {
 			return workflow.Failed(xerrors.Errorf("Failed to create Mongos Stateful Set: %w", err))
 		}
@@ -1566,14 +1898,20 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateShards(ctx context.Context
 			// in single cluster sts name == shard name
 			// in multi cluster sts name contains cluster index, but shard name does not (it's a replicaset name)
 			shardsNames[shardIdx] = s.ShardName(shardIdx)
-			shardOpts := r.getShardOptions(ctx, *s, shardIdx, opts, log, memberCluster)
-			shardSts := construct.DatabaseStatefulSet(*s, shardOpts, log)
+			secretClient := memberCluster.SecretClient.WithVaultClient(r.commonController.VaultClient)
+			credentialHash, err := create.AgentCredentialHash(ctx, secretClient, s.Namespace, construct.ShardedAgentSettingsSource(r.desiredShardsConfiguration[shardIdx], memberCluster.Name), opts.podEnvVars.BaseURL, opts.podEnvVars.ProjectID)
+			if err != nil {
+				return create.AgentCredentialStatus(err, fmt.Sprintf("Failed to prepare StatefulSet for shard %d", shardIdx))
+			}
+			opts.agentCredentialHash = credentialHash
+			shardOpts := r.getShardOptions(ctx, *s, shardIdx, opts, log, memberCluster)(*s)
+			shardSts := construct.DatabaseStatefulSetFromOptions(*s, shardOpts, log)
 
 			if pvcStatus := r.handlePVCResize(ctx, memberCluster, &shardSts, log); !pvcStatus.IsOK() {
 				return pvcStatus
 			}
 
-			mutatedSts, err := create.DatabaseInKubernetes(ctx, memberCluster.Client, *s, shardSts, shardOpts, log)
+			mutatedSts, err := create.DatabaseInKubernetes(ctx, memberCluster.Client, secretClient, *s, shardSts, shardOpts, log)
 			if err != nil {
 				return workflow.Failed(xerrors.Errorf("Failed to create StatefulSet for shard %s: %w", shardSts.Name, err))
 			}
@@ -1614,14 +1952,20 @@ func (r *ShardedClusterReconcileHelper) createOrUpdateConfigServers(ctx context.
 
 	var workflowStatus workflow.Status = workflow.OK()
 	for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
-		configSrvOpts := r.getConfigServerOptions(ctx, *s, opts, log, memberCluster)
-		configSrvSts := construct.DatabaseStatefulSet(*s, configSrvOpts, log)
+		secretClient := memberCluster.SecretClient.WithVaultClient(r.commonController.VaultClient)
+		credentialHash, err := create.AgentCredentialHash(ctx, secretClient, s.Namespace, construct.ShardedAgentSettingsSource(r.desiredConfigServerConfiguration, memberCluster.Name), opts.podEnvVars.BaseURL, opts.podEnvVars.ProjectID)
+		if err != nil {
+			return create.AgentCredentialStatus(err, "Failed to prepare Config Server Stateful Set")
+		}
+		opts.agentCredentialHash = credentialHash
+		configSrvOpts := r.getConfigServerOptions(ctx, *s, opts, log, memberCluster)(*s)
+		configSrvSts := construct.DatabaseStatefulSetFromOptions(*s, configSrvOpts, log)
 
 		if pvcStatus := r.handlePVCResize(ctx, memberCluster, &configSrvSts, log); !pvcStatus.IsOK() {
 			return pvcStatus
 		}
 
-		mutatedSts, err := create.DatabaseInKubernetes(ctx, memberCluster.Client, *s, configSrvSts, configSrvOpts, log)
+		mutatedSts, err := create.DatabaseInKubernetes(ctx, memberCluster.Client, secretClient, *s, configSrvSts, configSrvOpts, log)
 		if err != nil {
 			return workflow.Failed(xerrors.Errorf("Failed to create Config Server Stateful Set: %w", err))
 		}
@@ -1740,8 +2084,13 @@ func (r *ShardedClusterReconcileHelper) OnDelete(ctx context.Context, obj runtim
 	sc := obj.(*mdbv1.MongoDB)
 
 	var errs error
+
 	if err := r.cleanOpsManagerState(ctx, sc, log); err != nil {
-		errs = multierror.Append(errs, err)
+		errs = stdErrors.Join(errs, err)
+	}
+
+	if err := r.commonController.deleteManagedCertificateObjects(ctx, sc, log); err != nil {
+		errs = stdErrors.Join(errs, err)
 	}
 
 	// Delete resources explicitly only in multi-cluster mode where we can't set owner references cross cluster.
@@ -1751,7 +2100,12 @@ func (r *ShardedClusterReconcileHelper) OnDelete(ctx context.Context, obj runtim
 			clusterClient := item.Client
 			clusterName := item.Name
 			if err := r.commonController.deleteClusterResources(ctx, clusterClient, clusterName, sc, log); err != nil {
-				errs = multierror.Append(errs, xerrors.Errorf("failed deleting dependant resources in cluster %s: %w", clusterName, err))
+				errs = stdErrors.Join(errs, xerrors.Errorf("failed deleting dependant resources in cluster %s: %w", clusterName, err))
+			}
+			// After the StatefulSets are gone, because it removes the secrets their pods mount: the -pem
+			// secrets and the copies of the CA bundles, which carry no owner reference in a member cluster.
+			if err := deleteManagedCertificateObjectsInCluster(ctx, clusterClient, clusterName, sc, log); err != nil {
+				errs = stdErrors.Join(errs, err)
 			}
 		}
 	}
@@ -1762,14 +2116,13 @@ func (r *ShardedClusterReconcileHelper) OnDelete(ctx context.Context, obj runtim
 }
 
 func (r *ShardedClusterReconcileHelper) cleanOpsManagerState(ctx context.Context, sc *mdbv1.MongoDB, log *zap.SugaredLogger) error {
-	projectConfig, credsConfig, err := project.ReadConfigAndCredentials(ctx, r.commonController.client, r.commonController.SecretClient, sc, log)
+	conn, err := connection.PrepareCleanupConnection(ctx, r.commonController.client, r.commonController.SecretClient, sc, r.omConnectionFactory, log)
 	if err != nil {
 		return err
 	}
-
-	conn, _, err := connection.PrepareOpsManagerConnection(ctx, r.commonController.SecretClient, projectConfig, credsConfig, r.omConnectionFactory, sc.Namespace, true, log)
-	if err != nil {
-		return err
+	if conn == nil {
+		log.Debugf("Skipping Ops Manager cleanup for %s: no connection", sc.Name)
+		return nil
 	}
 
 	// A resource that still declares externalMembers is mid-migration from VMs: the sharded cluster in
@@ -1781,19 +2134,21 @@ func (r *ShardedClusterReconcileHelper) cleanOpsManagerState(ctx context.Context
 		log.Infow("Resource has external members, skipping Ops Manager cleanup on deletion",
 			"externalMembers", len(sc.Spec.GetExternalMembers()))
 		log.Infow("Clear feature control for group", "groupID", conn.GroupID())
-		if result := controlledfeature.ClearFeatureControls(conn, conn.OpsManagerVersion(), log); !result.IsOK() {
+		if result := controlledfeature.ClearFeatureControls(ctx, conn, conn.OpsManagerVersion(), log); !result.IsOK() {
 			result.Log(log)
 			log.Warnf("Failed to clear feature control from group: %s", conn.GroupID())
 		}
 		return nil
 	}
 
+	keepBackup := sc.Spec.Backup != nil && !sc.Spec.Backup.AutoTerminateOnDeletion
+
 	// Read before removing for legacy naming detection. Deletion is a single attempt with no retry,
 	// so a failed read only skips the wait for ready state instead of aborting the cleanup.
-	preCleanupDeployment, preCleanupReadErr := conn.ReadDeployment()
+	preCleanupDeployment, preCleanupReadErr := conn.ReadDeployment(ctx)
 
 	processNames := make([]string, 0)
-	err = conn.ReadUpdateDeployment(
+	err = conn.ReadUpdateDeployment(ctx,
 		func(d om.Deployment) error {
 			processNames = d.GetProcessNames(om.ShardedCluster{}, sc.GetShardedClusterName())
 			if e := d.RemoveShardedClusterByName(sc.GetShardedClusterName(), log); e != nil {
@@ -1801,8 +2156,7 @@ func (r *ShardedClusterReconcileHelper) cleanOpsManagerState(ctx context.Context
 			}
 			return nil
 		},
-		log,
-	)
+		log)
 	if err != nil {
 		return err
 	}
@@ -1812,35 +2166,41 @@ func (r *ShardedClusterReconcileHelper) cleanOpsManagerState(ctx context.Context
 	var errs error
 
 	if preCleanupReadErr != nil {
-		errs = multierror.Append(errs, xerrors.Errorf("failed to read deployment before cleanup. Skipping the wait for ready state and continuing with cleanup: %w", preCleanupReadErr))
+		errs = stdErrors.Join(errs, xerrors.Errorf("failed to read deployment before cleanup. Skipping the wait for ready state and continuing with cleanup: %w", preCleanupReadErr))
 	} else {
 		healthyProcessNames := r.getHealthyProcessNamesToWaitForReadyState(ctx, preCleanupDeployment, conn, log)
 		logDiffOfProcessNames(processNames, healthyProcessNames, log.With("ctx", "cleanOpsManagerState"))
-		if err := om.WaitForReadyState(conn, healthyProcessNames, false, log); err != nil {
-			errs = multierror.Append(errs, xerrors.Errorf("failed to wait for ready state. Continuing with cleanup: %w", err))
+		if err := om.WaitForReadyState(ctx, conn, healthyProcessNames, false, log); err != nil {
+			errs = stdErrors.Join(errs, xerrors.Errorf("failed to wait for ready state. Continuing with cleanup: %w", err))
 		}
 	}
 
 	if sc.Spec.Backup != nil && sc.Spec.Backup.AutoTerminateOnDeletion {
-		if err := backup.StopBackupIfEnabled(conn, conn, sc.GetShardedClusterName(), backup.ShardedClusterType, log); err != nil {
-			errs = multierror.Append(errs, xerrors.Errorf("failed to stop backup. Continuing with cleanup: %w", err))
+		if err := backup.StopBackupIfEnabled(ctx, conn, conn, sc.GetShardedClusterName(), backup.ShardedClusterType, log); err != nil {
+			errs = stdErrors.Join(errs, xerrors.Errorf("failed to stop backup. Continuing with cleanup: %w", err))
 		}
 	}
 
-	hostsToRemove := r.getAllHostnames(false)
+	hostsToRemove := r.getAllHosts(false)
 	log.Infow("Stop monitoring removed hosts in Ops Manager", "hostsToBeRemoved", hostsToRemove)
 
-	if err := host.StopMonitoring(conn, hostsToRemove, log); err != nil {
+	maxRemainingHosts := 0
+	if keepBackup {
+		// Ops Manager keeps the last host of every replica set: the config
+		// servers and every shard.
+		maxRemainingHosts = 1 + r.maxShardCount()
+	}
+	if err := host.StopMonitoring(ctx, conn, hostsToRemove, maxRemainingHosts, log); err != nil {
 		// StopMonitoring may fail with 401 if hosts are already removed or auth is misconfigured.
-		errs = multierror.Append(errs, xerrors.Errorf("failed to stop monitoring for hosts %v. Continuing with cleanup: %w", hostsToRemove, err))
+		errs = stdErrors.Join(errs, xerrors.Errorf("failed to stop monitoring for hosts %v. Continuing with cleanup: %w", hostsToRemove, err))
 	}
 
 	if err := r.commonController.clearProjectAuthenticationSettings(ctx, conn, sc, processNames, log); err != nil {
-		errs = multierror.Append(errs, xerrors.Errorf("failed to clear project authentication settings. Continuing with cleanup: %w", err))
+		errs = stdErrors.Join(errs, xerrors.Errorf("failed to clear project authentication settings. Continuing with cleanup: %w", err))
 	}
 
 	log.Infow("Clear feature control for group: %s", "groupID", conn.GroupID())
-	if result := controlledfeature.ClearFeatureControls(conn, conn.OpsManagerVersion(), log); !result.IsOK() {
+	if result := controlledfeature.ClearFeatureControls(ctx, conn, conn.OpsManagerVersion(), log); !result.IsOK() {
 		result.Log(log)
 		log.Warnf("Failed to clear feature control from group: %s", conn.GroupID())
 	}
@@ -1859,9 +2219,31 @@ func logDiffOfProcessNames(acProcesses []string, healthyProcesses []string, log 
 	}
 }
 
-func AddShardedClusterController(ctx context.Context, mgr manager.Manager, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, forceEnterprise, enableClusterMongoDBRoles, agentDebug bool, agentDebugImage string, defaultArchitecture architectures.DefaultArchitecture, memberClustersMap map[string]cluster.Cluster, backupEnableDelay time.Duration) error {
+func AddShardedClusterController(
+	ctx context.Context,
+	mgr manager.Manager,
+	imageUrls images.ImageUrls,
+	initDatabaseNonStaticImageVersion,
+	databaseNonStaticImageVersion string,
+	forceEnterprise,
+	enableClusterMongoDBRoles,
+	agentDebug bool,
+	agentDebugImage string,
+	mongodbProxyImage string,
+	imagePullPolicy corev1.PullPolicy,
+	defaultArchitecture architectures.DefaultArchitecture,
+	defaultImageType architectures.ImageType,
+	memberClustersMap map[string]cluster.Cluster,
+	backupEnableDelay time.Duration,
+	omMetrics OMMetricsMultiplexer,
+	allowedIssuers certs.AllowedIssuers,
+) error {
 	// Create a new controller
-	reconciler := newShardedClusterReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, defaultArchitecture, multicluster.ClustersMapToClientMap(memberClustersMap), om.NewOpsManagerConnection, backupEnableDelay)
+	// Make sure cert-manager is installed and the operator has the RBAC the managed-certificate
+	// feature needs. It is checked once here, at startup, and the reconcile path fails with a clear
+	// message when it is false.
+	certManagerReadiness := certs.CertManagerReady(ctx, kubernetesClient.NewClient(mgr.GetClient()), mgr.GetRESTMapper(), GetWatchedNamespace(), allowedIssuers)
+	reconciler := newShardedClusterReconciler(ctx, mgr.GetClient(), imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, enableClusterMongoDBRoles, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, multicluster.ClustersMapToClientMap(memberClustersMap), om.NewOpsManagerConnection, backupEnableDelay, omMetrics, certManagerReadiness)
 	options := controller.Options{Reconciler: reconciler, MaxConcurrentReconciles: env.ReadIntOrDefault(util.MaxConcurrentReconcilesEnv, 1)} // nolint:forbidigo
 	c, err := controller.New(util.MongoDbShardedClusterController, mgr, options)
 	if err != nil {
@@ -1869,8 +2251,7 @@ func AddShardedClusterController(ctx context.Context, mgr manager.Manager, image
 	}
 
 	// watch for changes to sharded cluster MongoDB resources
-	eventHandler := ResourceEventHandler{deleter: reconciler}
-	err = c.Watch(source.Kind[client.Object](mgr.GetCache(), &mdbv1.MongoDB{}, &eventHandler, watch.PredicatesForMongoDB(mdbv1.ShardedCluster)))
+	err = c.Watch(source.Kind[client.Object](mgr.GetCache(), &mdbv1.MongoDB{}, &handler.EnqueueRequestForObject{}, watch.PredicatesForMongoDB(mdbv1.ShardedCluster)))
 	if err != nil {
 		return err
 	}
@@ -1891,6 +2272,16 @@ func AddShardedClusterController(ctx context.Context, mgr manager.Manager, image
 	if err != nil {
 		return err
 	}
+
+	// Watch operator-owned cert-manager Certificates so a Ready-status transition of certificate resources re-triggers
+	// reconcile of the owning MongoDB. This is mainly helpful when the renewal of the certificate fails becausae in that
+	//  case only certificate's status is changed.
+	if certManagerReadiness.Ready {
+		if err := watch.MongoDBCertificates(mgr, c, mdbv1.ShardedCluster); err != nil {
+			return err
+		}
+	}
+
 	// if vault secret backend is enabled watch for Vault secret change and  reconcile
 	if vault.IsVaultSecretBackend() {
 		eventChannel := make(chan event.GenericEvent)
@@ -1929,7 +2320,7 @@ func AddShardedClusterController(ctx context.Context, mgr manager.Manager, image
 			if mdb.Spec.ResourceType != mdbv1.ShardedCluster {
 				return []reconcile.Request{}
 			}
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: sourceRef.Namespace, Name: sourceRef.Name}}}
+			return []reconcile.Request{{Namespace: sourceRef.Namespace, Name: sourceRef.Name}}
 		})))
 	if err != nil {
 		return err
@@ -1939,6 +2330,10 @@ func AddShardedClusterController(ctx context.Context, mgr manager.Manager, image
 		err = c.Watch(source.Kind[client.Object](memberCluster.GetCache(), &appsv1.StatefulSet{}, &khandler.EnqueueRequestForOwnerMultiCluster{}, watch.PredicatesForMultiStatefulSet()))
 		if err != nil {
 			return xerrors.Errorf("failed to set StatefulSet watch on member cluster %s: %w", clusterName, err)
+		}
+		err = c.Watch(source.Kind[client.Object](memberCluster.GetCache(), &corev1.Secret{}, &watch.ResourcesHandler{ResourceType: watch.Secret, ResourceWatcher: reconciler.resourceWatcher}))
+		if err != nil {
+			return xerrors.Errorf("failed to set Secret watch on member cluster %s: %w", clusterName, err)
 		}
 	}
 
@@ -1953,6 +2348,111 @@ func AddShardedClusterController(ctx context.Context, mgr manager.Manager, image
 	zap.S().Infof("Registered controller %s", util.MongoDbShardedClusterController)
 
 	return nil
+}
+
+// managedCertOptions returns the certificate Options for every sharded component: mongos, the
+// config server, and each shard.
+//
+// In a single cluster sharded cluster every component lives in the one cluster, so each component
+// gets its own Options. In a multi-cluster sharded cluster one component runs in several member
+// clusters and all of them share that component's certificate, so the component gets a single
+// Options carrying every member cluster it runs in. That makes the certificate's names the union
+// across those clusters, instead of one cluster's certificate overwriting another's.
+func (r *ShardedClusterReconcileHelper) managedCertOptions() []certs.Options {
+	if !r.sc.Spec.IsMultiCluster() {
+		// One member cluster, the operator's own. Each component gets its own certificate for it.
+		var opts []certs.Options
+		for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
+			opts = append(opts, certs.MongosConfig(*r.sc, r.sc.Spec.EffectiveExternalDomain(r.sc.Spec.MongosSpec, mdbv1.TierMongos, memberCluster.Name), r.GetMongosScaler(memberCluster), r.desiredMongosConfiguration.GetAdditionalMongodConfig()))
+		}
+		for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
+			opts = append(opts, certs.ConfigSrvConfig(*r.sc, r.sc.Spec.EffectiveExternalDomain(r.sc.Spec.ConfigSrvSpec, mdbv1.TierConfigSrv, memberCluster.Name), r.GetConfigSrvScaler(memberCluster), r.desiredConfigServerConfiguration.GetAdditionalMongodConfig()))
+		}
+		for shardIdx := 0; shardIdx < r.sc.Spec.ShardCount; shardIdx++ {
+			for _, memberCluster := range getHealthyMemberClusters(r.shardsMemberClustersMap[shardIdx]) {
+				opts = append(opts, certs.ShardConfig(*r.sc, shardIdx, r.sc.Spec.EffectiveExternalDomain(r.sc.Spec.ShardSpec, mdbv1.TierShard, memberCluster.Name), r.GetShardScaler(shardIdx, memberCluster), r.desiredShardsConfiguration[shardIdx].GetAdditionalMongodConfig()))
+			}
+		}
+		return opts
+	}
+
+	opts := []certs.Options{
+		certs.MultiShardedComponentManagedCertConfig(
+			*r.sc,
+			r.sc.MongosRsName(),
+			r.managedMemberClusters(r.sc.Spec.MongosSpec, mdbv1.TierMongos, r.mongosMemberClusters, r.GetMongosScaler),
+			r.desiredMongosConfiguration.GetAdditionalMongodConfig(),
+		),
+		certs.MultiShardedComponentManagedCertConfig(
+			*r.sc,
+			r.sc.ConfigRsName(),
+			r.managedMemberClusters(r.sc.Spec.ConfigSrvSpec, mdbv1.TierConfigSrv, r.configSrvMemberClusters, r.GetConfigSrvScaler),
+			r.desiredConfigServerConfiguration.GetAdditionalMongodConfig(),
+		),
+	}
+	for shardIdx := 0; shardIdx < r.sc.Spec.ShardCount; shardIdx++ {
+		opts = append(opts, certs.MultiShardedComponentManagedCertConfig(
+			*r.sc,
+			r.sc.ShardName(shardIdx),
+			r.managedMemberClusters(r.sc.Spec.ShardSpec, mdbv1.TierShard, r.shardsMemberClustersMap[shardIdx], func(memberCluster multicluster.MemberCluster) interfaces.MultiClusterReplicaSetScaler {
+				return r.GetShardScaler(shardIdx, memberCluster)
+			}),
+			r.desiredShardsConfiguration[shardIdx].GetAdditionalMongodConfig()),
+		)
+	}
+	return opts
+}
+
+// managedCABundleNames returns the CA bundle ConfigMaps the operator creates for a sharded cluster.
+// The server bundle is always created, the client bundle only when the deployment uses x509 client
+// certificates.
+func (r *ShardedClusterReconcileHelper) managedCABundleNames() []string {
+	names := []string{certs.ManagedServerCABundleConfigMapName(r.sc.Name)}
+	if r.sc.Spec.GetSecurity().RequiresX509ClientCerts() {
+		names = append(names, certs.ManagedClientCABundleConfigMapName(r.sc.Name))
+	}
+	return names
+}
+
+// managedCABundleTargets returns the member clusters the CA bundles are copied to, the clusters that
+// are up, because a cluster the operator cannot reach cannot be written to.
+func (r *ShardedClusterReconcileHelper) managedCABundleTargets() []certs.MemberClusterTarget {
+	healthy := getHealthyMemberClusters(r.allMemberClusters)
+	targets := make([]certs.MemberClusterTarget, 0, len(healthy))
+	for _, memberCluster := range healthy {
+		targets = append(targets, certs.MemberClusterTarget{Name: memberCluster.Name, Client: memberCluster.Client})
+	}
+	return targets
+}
+
+// managedMemberClusters turns the member clusters that run one component into the list the
+// certificate builder needs.
+//
+// It uses every member cluster, not only the healthy ones. The certificate's never-shrink
+// annotation only remembers the clusters that are in the list, so leaving an unreachable cluster
+// out would drop its names from the certificate and issue it twice, once when the cluster goes away
+// and once when it comes back.
+//
+// For each cluster it covers the larger of the members that are there now and the members the spec
+// asks for, so a scale up covers the target in one go and the certificate is issued once rather
+// than once per member.
+func (r *ShardedClusterReconcileHelper) managedMemberClusters(
+	component *mdbv1.ShardedClusterComponentSpec,
+	tier mdbv1.ShardedClusterTier,
+	memberClusters []multicluster.MemberCluster,
+	scaler func(multicluster.MemberCluster) interfaces.MultiClusterReplicaSetScaler,
+) []certs.MemberCluster {
+	out := make([]certs.MemberCluster, 0, len(memberClusters))
+	for _, memberCluster := range memberClusters {
+		s := scaler(memberCluster)
+		out = append(out, certs.MemberCluster{
+			ClusterNum:     memberCluster.Index,
+			ClusterName:    memberCluster.Name,
+			Members:        max(s.CurrentReplicas(), s.TargetReplicas()),
+			ExternalDomain: r.sc.Spec.EffectiveExternalDomain(component, tier, memberCluster.Name),
+		})
+	}
+	return out
 }
 
 func (r *ShardedClusterReconcileHelper) getConfigSrvHostnames(memberCluster multicluster.MemberCluster, replicas int) ([]string, []string) {
@@ -1991,12 +2491,22 @@ type deploymentOptions struct {
 	podEnvVars           *env.PodEnvVars
 	currentAgentAuthMode string
 	caFilePath           string
+	clusterCAFilePath    string
 	agentCertPath        string
 	agentCertHash        string
+	agentCredentialHash  string
+	// managedServerCABundleHash and managedClientCABundleHash are the hashes of the managed CA
+	// bundles the members mount, empty when managed certificates are off.
+	managedServerCABundleHash string
+	managedClientCABundleHash string
 
 	finalizing         bool
 	processNames       []string
 	prometheusCertHash string
+	// skipAgentWaits makes the authentication update go on when the agents don't reach goal state,
+	// without ignoring errors the way isRecovering does. Only the first automation config update of a
+	// rollback from an unfinished migration sets it.
+	skipAgentWaits bool
 	// externalAgentVersion is set from OM when spec.externalMembers is non-empty (see updateOmDeploymentShardedCluster).
 	externalAgentVersion string
 }
@@ -2009,23 +2519,24 @@ type deploymentOptions struct {
 // phase 2: remove the "junk" replica sets and their processes, wait for agents to reach the goal.
 // The logic is designed to be idempotent: if the reconciliation is retried the controller will never skip the phase 1
 // until the agents have performed draining
-func (r *ShardedClusterReconcileHelper) updateOmDeploymentShardedCluster(ctx context.Context, conn om.Connection, sc *mdbv1.MongoDB, opts deploymentOptions, isRecovering bool, log *zap.SugaredLogger) workflow.Status {
-	err := r.waitForAgentsToRegister(ctx, sc, conn, log)
-	if err != nil {
-		if !isRecovering {
-			return workflow.Failed(err)
+func (r *ShardedClusterReconcileHelper) updateOmDeploymentShardedCluster(ctx context.Context, conn om.Connection, sc *mdbv1.MongoDB, opts deploymentOptions, isRecovering bool, waitForReadyState bool, log *zap.SugaredLogger) workflow.Status {
+	if waitForReadyState {
+		if err := r.waitForAgentsToRegister(ctx, sc, conn, log); err != nil {
+			if !isRecovering {
+				return workflow.Failed(err)
+			}
+			logWarnIgnoredDueToRecovery(log, err)
 		}
-		logWarnIgnoredDueToRecovery(log, err)
 	}
 
-	dep, err := conn.ReadDeployment()
+	dep, err := conn.ReadDeployment(ctx)
 	if err != nil {
 		if !isRecovering {
 			return workflow.Failed(err)
 		}
 		logWarnIgnoredDueToRecovery(log, err)
 	} else if len(sc.Spec.GetExternalMembers()) > 0 {
-		opts.externalAgentVersion, err = agentVersionManagement.GetAgentVersionFromOpsManager(conn)
+		opts.externalAgentVersion, err = agentVersionManagement.GetAgentVersionFromOpsManager(ctx, conn)
 		if err != nil {
 			return workflow.Failed(xerrors.Errorf("Failed to retrieve agent version from Ops Manager: %w", err))
 		}
@@ -2034,7 +2545,7 @@ func (r *ShardedClusterReconcileHelper) updateOmDeploymentShardedCluster(ctx con
 	opts.finalizing = false
 	opts.processNames = dep.GetProcessNames(om.ShardedCluster{}, sc.GetShardedClusterName())
 
-	processNames, shardsRemoving, workflowStatus := r.publishDeployment(ctx, conn, sc, opts, isRecovering, log)
+	processNames, shardsRemoving, workflowStatus := r.publishDeployment(ctx, conn, sc, opts, isRecovering, waitForReadyState, log)
 
 	if !workflowStatus.IsOK() {
 		if !isRecovering {
@@ -2045,21 +2556,28 @@ func (r *ShardedClusterReconcileHelper) updateOmDeploymentShardedCluster(ctx con
 
 	healthyProcessesToWaitForReadyState := r.getHealthyProcessNamesToWaitForReadyState(ctx, dep, conn, log)
 	logDiffOfProcessNames(processNames, healthyProcessesToWaitForReadyState, log.With("ctx", "updateOmDeploymentShardedCluster"))
-	if err = om.WaitForReadyState(conn, healthyProcessesToWaitForReadyState, isRecovering, log); err != nil {
-		if !isRecovering {
-			if shardsRemoving {
-				return workflow.Pending("automation agents haven't reached READY state: shards removal in progress: %v", err)
+	if shardsRemoving {
+		// Publishing was enough for the pre-rollout pass, but a shard removal must converge before
+		// StatefulSets are touched, so keep the regular waiting/finalization path for this pass.
+		waitForReadyState = true
+	}
+	if waitForReadyState {
+		if err = om.WaitForReadyState(ctx, conn, healthyProcessesToWaitForReadyState, isRecovering, log); err != nil {
+			if !isRecovering {
+				if shardsRemoving {
+					return workflow.Pending("automation agents haven't reached READY state: shards removal in progress: %v", err)
+				}
+				return workflow.Failed(err)
 			}
-			return workflow.Failed(err)
+			logWarnIgnoredDueToRecovery(log, err)
 		}
-		logWarnIgnoredDueToRecovery(log, err)
 	}
 
 	if shardsRemoving {
 		opts.finalizing = true
 
 		log.Infof("Some shards were removed from the sharded cluster, we need to remove them from the deployment completely")
-		processNames, _, workflowStatus := r.publishDeployment(ctx, conn, sc, opts, isRecovering, log)
+		processNames, _, workflowStatus := r.publishDeployment(ctx, conn, sc, opts, isRecovering, waitForReadyState, log)
 		if !workflowStatus.IsOK() {
 			if !isRecovering {
 				return workflowStatus
@@ -2069,18 +2587,20 @@ func (r *ShardedClusterReconcileHelper) updateOmDeploymentShardedCluster(ctx con
 
 		healthyProcessesToWaitForReadyState := r.getHealthyProcessNamesToWaitForReadyState(ctx, dep, conn, log)
 		logDiffOfProcessNames(processNames, healthyProcessesToWaitForReadyState, log.With("ctx", "shardsRemoving"))
-		if err = om.WaitForReadyState(conn, healthyProcessesToWaitForReadyState, isRecovering, log); err != nil {
-			if !isRecovering {
-				return workflow.Failed(xerrors.Errorf("automation agents haven't reached READY state while cleaning replica set and processes: %w", err))
+		if waitForReadyState {
+			if err = om.WaitForReadyState(ctx, conn, healthyProcessesToWaitForReadyState, isRecovering, log); err != nil {
+				if !isRecovering {
+					return workflow.Failed(xerrors.Errorf("automation agents haven't reached READY state while cleaning replica set and processes: %w", err))
+				}
+				logWarnIgnoredDueToRecovery(log, err)
 			}
-			logWarnIgnoredDueToRecovery(log, err)
 		}
 	}
 
-	currentHosts := r.getAllHostnames(false)
-	wantedHosts := r.getAllHostnames(true)
+	hostsBefore := r.getAllHosts(false)
+	hostsAfter := r.getAllHosts(true)
 
-	if err = host.CalculateDiffAndStopMonitoring(conn, currentHosts, wantedHosts, log); err != nil {
+	if err = host.CalculateDiffAndStopMonitoring(ctx, conn, hostsBefore, hostsAfter, log); err != nil {
 		if !isRecovering {
 			return workflow.Failed(err)
 		}
@@ -2098,7 +2618,7 @@ func (r *ShardedClusterReconcileHelper) updateOmDeploymentShardedCluster(ctx con
 	return workflow.OK()
 }
 
-func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, conn om.Connection, sc *mdbv1.MongoDB, opts deploymentOptions, isRecovering bool, log *zap.SugaredLogger) ([]string, bool, workflow.Status) {
+func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, conn om.Connection, sc *mdbv1.MongoDB, opts deploymentOptions, isRecovering bool, waitForReadyState bool, log *zap.SugaredLogger) ([]string, bool, workflow.Status) {
 	// Mongos
 	var mongosProcesses []om.Process
 	// We take here the first cluster arbitrarily because the options are used for irrelevant stuff below, same for
@@ -2123,7 +2643,7 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 		configSrvMemberCertPath = util.PEMKeyFilePathInContainer
 	}
 
-	existingDeployment, err := conn.ReadDeployment()
+	existingDeployment, err := conn.ReadDeployment(ctx)
 	if err != nil {
 		return nil, false, workflow.Failed(err)
 	}
@@ -2147,7 +2667,7 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 
 	// updateOmAuthentication normally takes care of the certfile rotation code, but since sharded-cluster is special pertaining multiple clusterfiles, we code this part here for now.
 	// We can look into unifying this into updateOmAuthentication at a later stage.
-	if err := conn.ReadUpdateDeployment(func(d om.Deployment) error {
+	if err := conn.ReadUpdateDeployment(ctx, func(d om.Deployment) error {
 		setInternalAuthClusterFileIfItHasChanged(d, sc.GetSecurity().GetInternalClusterAuthenticationMode(), sc.GetShardedClusterName(), configSrvInternalClusterPath, mongosInternalClusterPath, sc.ShardACRsNames(), shardInternalClusterPaths, isRecovering)
 		return nil
 	}, log); err != nil {
@@ -2158,7 +2678,7 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 
 	logDiffOfProcessNames(opts.processNames, healthyProcessesToWaitForReadyState, log.With("ctx", "updateOmAuthentication"))
 
-	workflowStatus, additionalReconciliationRequired := r.commonController.updateOmAuthentication(ctx, conn, healthyProcessesToWaitForReadyState, sc, opts.agentCertPath, opts.caFilePath, "", sc.Spec.GetDownloadBase(), isRecovering, log)
+	workflowStatus, additionalReconciliationRequired := r.commonController.updateOmAuthentication(ctx, conn, healthyProcessesToWaitForReadyState, sc, opts.agentCertPath, opts.caFilePath, "", sc.Spec.GetDownloadBase(), isRecovering || opts.skipAgentWaits, log)
 	if !workflowStatus.IsOK() {
 		if !isRecovering {
 			return nil, false, workflowStatus
@@ -2167,15 +2687,16 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 	}
 
 	var finalProcesses []string
+	var drainingShards []string
 	shardsRemoving := false
-	err = conn.ReadUpdateDeployment(
+	err = conn.ReadUpdateDeployment(ctx,
 		func(d om.Deployment) error {
 			allProcesses := getAllProcesses(shards, configRs, mongosProcesses)
-			// it is not possible to disable internal cluster authentication once enabled
+
 			if sc.Spec.Security.GetInternalClusterAuthenticationMode() == "" && d.ExistingProcessesHaveInternalClusterAuthentication(allProcesses) {
 				return xerrors.Errorf("cannot disable x509 internal cluster authentication")
 			}
-			numberOfOtherMembers := d.GetNumberOfExcessProcesses(sc.GetShardedClusterName(), sc.Spec.GetExternalMemberProcessNames())
+			numberOfOtherMembers := d.GetNumberOfExcessProcessesWithShardsInRemoval(sc.GetShardedClusterName(), sc.Spec.GetExternalMemberProcessNames(), r.deploymentState.ShardsInRemoval)
 			if numberOfOtherMembers > 0 {
 				return xerrors.Errorf("cannot have more than 1 MongoDB Cluster per project (see https://docs.mongodb.com/kubernetes-operator/stable/tutorial/migrate-to-single-resource/)")
 			}
@@ -2207,11 +2728,9 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 				ShardAdditionalOptionsDesired:        sc.Spec.ShardSpec.AdditionalMongodConfig.ToMap(),
 				MongosAdditionalOptionsPrev:          lastMongosServerConf.ToMap(),
 				MongosAdditionalOptionsDesired:       sc.Spec.MongosSpec.AdditionalMongodConfig.ToMap(),
-				// ExternalCluster carries the automation config shard _id for each shard, which may differ from the
-				// rs name during VM-to-Kubernetes migration when ShardNameOverrides are set.
-				// ConfigServerMembers, ShardMembers, and MongosMembers preserve
-				// VM-managed processes in the automation config during the same migration.
+
 				ExternalCluster: buildExternalShardedCluster(sc),
+				ShardsInRemoval: r.deploymentState.ShardsInRemoval,
 			}
 
 			if shardsRemoving, err = d.MergeShardedCluster(mergeOpts); err != nil {
@@ -2219,7 +2738,7 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 			}
 
 			d.ConfigureMonitoringAndBackup(log, sc.Spec.GetSecurity().IsTLSEnabled(), opts.caFilePath)
-			d.ConfigureTLS(sc.Spec.GetSecurity(), opts.caFilePath)
+			d.ConfigureTLS(sc.Spec.GetSecurity(), opts.caFilePath, opts.clusterCAFilePath)
 
 			d.SetDownloadBase(sc.Spec.GetDownloadBase())
 
@@ -2228,26 +2747,32 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 
 			_ = UpdatePrometheus(ctx, &d, conn, sc.GetPrometheus(), r.commonController.SecretClient, sc.GetNamespace(), opts.prometheusCertHash, log)
 
+			drainingShards = d.GetDrainingShards(sc.GetShardedClusterName())
 			finalProcesses = d.GetProcessNames(om.ShardedCluster{}, sc.GetShardedClusterName())
 
 			return nil
 		},
-		log,
-	)
+		log)
 	if err != nil {
+		return nil, shardsRemoving, workflow.Failed(err)
+	}
+
+	if err := r.trackShardsInRemoval(ctx, opts.finalizing, drainingShards, log); err != nil {
 		return nil, shardsRemoving, workflow.Failed(err)
 	}
 
 	// Here we only support sc.Spec.Agent on purpose because logRotation for the agents and all processes
 	// are configured the same way, its unrelated what type of process it is.
-	if reconcileResult, _ := ReconcileLogRotateSetting(conn, sc.Spec.Agent, log); !reconcileResult.IsOK() {
+	if reconcileResult, _ := ReconcileLogRotateSetting(ctx, conn, sc.Spec.Agent, log); !reconcileResult.IsOK() {
 		return nil, shardsRemoving, reconcileResult
 	}
 
 	healthyProcessesToWaitForReadyState = r.getHealthyProcessNamesToWaitForReadyState(ctx, existingDeployment, conn, log)
 	logDiffOfProcessNames(opts.processNames, healthyProcessesToWaitForReadyState, log.With("ctx", "publishDeployment"))
-	if err := om.WaitForReadyState(conn, healthyProcessesToWaitForReadyState, isRecovering, log); err != nil {
-		return nil, shardsRemoving, workflow.Failed(err)
+	if waitForReadyState {
+		if err := om.WaitForReadyState(ctx, conn, healthyProcessesToWaitForReadyState, isRecovering, log); err != nil {
+			return nil, shardsRemoving, workflow.Failed(err)
+		}
 	}
 
 	if additionalReconciliationRequired {
@@ -2255,6 +2780,22 @@ func (r *ShardedClusterReconcileHelper) publishDeployment(ctx context.Context, c
 	}
 
 	return finalProcesses, shardsRemoving, workflow.OK()
+}
+
+// trackShardsInRemoval persists the shards in removal until the finalizing pass deletes them.
+func (r *ShardedClusterReconcileHelper) trackShardsInRemoval(ctx context.Context, finalizing bool, drainingShards []string, log *zap.SugaredLogger) error {
+	var updated []string
+	if !finalizing {
+		updated = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(r.deploymentState.ShardsInRemoval), drainingShards...))))
+	}
+	if slices.Equal(updated, r.deploymentState.ShardsInRemoval) {
+		return nil
+	}
+	r.deploymentState.ShardsInRemoval = updated
+	if err := r.stateStore.WriteState(ctx, r.deploymentState, log); err != nil {
+		return xerrors.Errorf("failed to write the removed shards to the deployment state: %w", err)
+	}
+	return nil
 }
 
 func logWarnIgnoredDueToRecovery(log *zap.SugaredLogger, err any) {
@@ -2327,10 +2868,10 @@ func (r *ShardedClusterReconcileHelper) waitForAgentsToRegister(ctx context.Cont
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) getAllHostnames(desiredReplicas bool) []string {
+func (r *ShardedClusterReconcileHelper) getAllHosts(desiredReplicas bool) []string {
 	configSrvHostnames, _ := r.getAllConfigSrvHostnamesAndPodNames(desiredReplicas)
 	mongosHostnames, _ := r.getAllMongosHostnamesAndPodNames(desiredReplicas)
-	shardHostnames, _ := r.getAllShardHostnamesAndPodNames(desiredReplicas)
+	shardHostnames, _ := r.getShardsHostnamesAndPodNames(desiredReplicas)
 
 	var hostnames []string
 	hostnames = append(hostnames, configSrvHostnames...)
@@ -2355,11 +2896,16 @@ func (r *ShardedClusterReconcileHelper) getAllConfigSrvHostnamesAndPodNames(desi
 	return configSrvHostnames, configSrvPodNames
 }
 
-func (r *ShardedClusterReconcileHelper) getAllShardHostnamesAndPodNames(desiredReplicas bool) ([]string, []string) {
+func (r *ShardedClusterReconcileHelper) getShardsHostnamesAndPodNames(desiredReplicas bool) ([]string, []string) {
+	shardCount := r.sc.Spec.ShardCount
+	if !desiredReplicas {
+		shardCount = r.maxShardCount()
+	}
+
 	var shardHostnames []string
 	var shardPodNames []string
-	for shardIdx, memberClusterMap := range r.shardsMemberClustersMap {
-		for _, memberCluster := range memberClusterMap {
+	for shardIdx := range shardCount {
+		for _, memberCluster := range r.shardsMemberClustersMap[shardIdx] {
 			replicas := memberCluster.Replicas
 			if desiredReplicas {
 				replicas = scale.ReplicasThisReconciliation(r.GetShardScaler(shardIdx, memberCluster))
@@ -2561,9 +3107,11 @@ func (r *ShardedClusterReconcileHelper) getConfigServerOptions(ctx context.Conte
 
 	var vaultConfig vault.VaultConfiguration
 	var databaseSecretPath string
+	vaultInjectsAgentAPIKey := false
 	if r.commonController.VaultClient != nil {
 		vaultConfig = r.commonController.VaultClient.VaultConfig
 		databaseSecretPath = r.commonController.VaultClient.DatabaseSecretPath()
+		vaultInjectsAgentAPIKey = true
 	}
 
 	opts2 := []func(*construct.DatabaseStatefulSetOptions){
@@ -2571,11 +3119,15 @@ func (r *ShardedClusterReconcileHelper) getConfigServerOptions(ctx context.Conte
 		StatefulSetNameOverride(r.GetConfigSrvStsName(memberCluster)),
 		ServiceName(r.GetConfigSrvServiceName(memberCluster)),
 		PodEnvVars(opts.podEnvVars),
+		WithVaultInjectedAgentAPIKey(vaultInjectsAgentAPIKey),
 		CurrentAgentAuthMechanism(opts.currentAgentAuthMode),
 		CertificateHash(enterprisepem.ReadHashFromSecret(ctx, r.commonController.SecretClient, sc.Namespace, certSecretName, databaseSecretPath, log)),
 		AgentCertHash(opts.agentCertHash),
+		WithAgentCredentialHash(opts.agentCredentialHash),
 		InternalClusterHash(enterprisepem.ReadHashFromSecret(ctx, r.commonController.SecretClient, sc.Namespace, internalClusterSecretName, databaseSecretPath, log)),
 		PrometheusTLSCertHash(opts.prometheusCertHash),
+		ManagedServerCABundleHash(opts.managedServerCABundleHash),
+		ManagedClientCABundleHash(opts.managedClientCABundleHash),
 		WithVaultConfig(vaultConfig),
 		WithAdditionalMongodConfig(r.desiredConfigServerConfiguration.GetAdditionalMongodConfig()),
 		WithDefaultConfigSrvStorageSize(),
@@ -2585,9 +3137,11 @@ func (r *ShardedClusterReconcileHelper) getConfigServerOptions(ctx context.Conte
 		WithAgentImage(images.ContainerImage(r.imageUrls, util.AgentImageUrlEnv, r.automationAgentVersion)),
 		WithCustomAgentURL(r.commonController.customAgentURL),
 
-		WithMongodbImage(images.GetOfficialImage(r.imageUrls, sc.Spec.Version, sc.GetAnnotations(), r.defaultArchitecture)),
+		WithMongodbImage(images.GetOfficialImage(r.imageUrls, sc.Spec.Version, sc.GetAnnotations(), r.defaultArchitecture, r.defaultImageType)),
 		WithAgentDebug(r.agentDebug),
 		WithAgentDebugImage(r.agentDebugImage),
+		WithMongodbProxyImage(r.mongodbProxyImage),
+		WithImagePullPolicy(r.imagePullPolicy),
 		WithDefaultArchitecture(r.defaultArchitecture),
 		WithExternalAgentVersion(opts.externalAgentVersion),
 		WithAgentCertPath(opts.agentCertPath),
@@ -2604,19 +3158,25 @@ func (r *ShardedClusterReconcileHelper) getMongosOptions(ctx context.Context, sc
 	internalClusterSecretName := sc.GetSecurity().InternalClusterAuthSecretName(sc.MongosRsName())
 
 	var vaultConfig vault.VaultConfiguration
+	vaultInjectsAgentAPIKey := false
 	if r.commonController.VaultClient != nil {
 		vaultConfig = r.commonController.VaultClient.VaultConfig
+		vaultInjectsAgentAPIKey = true
 	}
 
 	opts2 := []func(*construct.DatabaseStatefulSetOptions){
 		Replicas(scale.ReplicasThisReconciliation(r.GetMongosScaler(memberCluster))),
 		StatefulSetNameOverride(r.GetMongosStsName(memberCluster)),
 		PodEnvVars(opts.podEnvVars),
+		WithVaultInjectedAgentAPIKey(vaultInjectsAgentAPIKey),
 		CurrentAgentAuthMechanism(opts.currentAgentAuthMode),
 		CertificateHash(enterprisepem.ReadHashFromSecret(ctx, r.commonController.SecretClient, sc.Namespace, certSecretName, vaultConfig.DatabaseSecretPath, log)),
 		AgentCertHash(opts.agentCertHash),
+		WithAgentCredentialHash(opts.agentCredentialHash),
 		InternalClusterHash(enterprisepem.ReadHashFromSecret(ctx, r.commonController.SecretClient, sc.Namespace, internalClusterSecretName, vaultConfig.DatabaseSecretPath, log)),
 		PrometheusTLSCertHash(opts.prometheusCertHash),
+		ManagedServerCABundleHash(opts.managedServerCABundleHash),
+		ManagedClientCABundleHash(opts.managedClientCABundleHash),
 		WithVaultConfig(vaultConfig),
 		WithAdditionalMongodConfig(r.desiredMongosConfiguration.GetAdditionalMongodConfig()),
 		WithStsLabels(r.statefulsetLabels()),
@@ -2625,9 +3185,11 @@ func (r *ShardedClusterReconcileHelper) getMongosOptions(ctx context.Context, sc
 		WithAgentImage(images.ContainerImage(r.imageUrls, util.AgentImageUrlEnv, r.automationAgentVersion)),
 		WithCustomAgentURL(r.commonController.customAgentURL),
 
-		WithMongodbImage(images.GetOfficialImage(r.imageUrls, sc.Spec.Version, sc.GetAnnotations(), r.defaultArchitecture)),
+		WithMongodbImage(images.GetOfficialImage(r.imageUrls, sc.Spec.Version, sc.GetAnnotations(), r.defaultArchitecture, r.defaultImageType)),
 		WithAgentDebug(r.agentDebug),
 		WithAgentDebugImage(r.agentDebugImage),
+		WithMongodbProxyImage(r.mongodbProxyImage),
+		WithImagePullPolicy(r.imagePullPolicy),
 		WithDefaultArchitecture(r.defaultArchitecture),
 		WithExternalAgentVersion(opts.externalAgentVersion),
 		WithAgentCertPath(opts.agentCertPath),
@@ -2645,20 +3207,26 @@ func (r *ShardedClusterReconcileHelper) getShardOptions(ctx context.Context, sc 
 
 	var vaultConfig vault.VaultConfiguration
 	var databaseSecretPath string
+	vaultInjectsAgentAPIKey := false
 	if r.commonController.VaultClient != nil {
 		vaultConfig = r.commonController.VaultClient.VaultConfig
 		databaseSecretPath = r.commonController.VaultClient.DatabaseSecretPath()
+		vaultInjectsAgentAPIKey = true
 	}
 
 	opts2 := []func(*construct.DatabaseStatefulSetOptions){
 		Replicas(scale.ReplicasThisReconciliation(r.GetShardScaler(shardNum, memberCluster))),
 		StatefulSetNameOverride(r.GetShardStsName(shardNum, memberCluster)),
 		PodEnvVars(opts.podEnvVars),
+		WithVaultInjectedAgentAPIKey(vaultInjectsAgentAPIKey),
 		CurrentAgentAuthMechanism(opts.currentAgentAuthMode),
 		CertificateHash(enterprisepem.ReadHashFromSecret(ctx, r.commonController.SecretClient, sc.Namespace, certSecretName, databaseSecretPath, log)),
 		AgentCertHash(opts.agentCertHash),
+		WithAgentCredentialHash(opts.agentCredentialHash),
 		InternalClusterHash(enterprisepem.ReadHashFromSecret(ctx, r.commonController.SecretClient, sc.Namespace, internalClusterSecretName, databaseSecretPath, log)),
 		PrometheusTLSCertHash(opts.prometheusCertHash),
+		ManagedServerCABundleHash(opts.managedServerCABundleHash),
+		ManagedClientCABundleHash(opts.managedClientCABundleHash),
 		WithVaultConfig(vaultConfig),
 		WithAdditionalMongodConfig(r.desiredShardsConfiguration[shardNum].GetAdditionalMongodConfig()),
 		WithStsLabels(r.statefulsetLabels()),
@@ -2667,9 +3235,11 @@ func (r *ShardedClusterReconcileHelper) getShardOptions(ctx context.Context, sc 
 		WithAgentImage(images.ContainerImage(r.imageUrls, util.AgentImageUrlEnv, r.automationAgentVersion)),
 		WithCustomAgentURL(r.commonController.customAgentURL),
 
-		WithMongodbImage(images.GetOfficialImage(r.imageUrls, sc.Spec.Version, sc.GetAnnotations(), r.defaultArchitecture)),
+		WithMongodbImage(images.GetOfficialImage(r.imageUrls, sc.Spec.Version, sc.GetAnnotations(), r.defaultArchitecture, r.defaultImageType)),
 		WithAgentDebug(r.agentDebug),
 		WithAgentDebugImage(r.agentDebugImage),
+		WithMongodbProxyImage(r.mongodbProxyImage),
+		WithImagePullPolicy(r.imagePullPolicy),
 		WithDefaultArchitecture(r.defaultArchitecture),
 		WithExternalAgentVersion(opts.externalAgentVersion),
 		WithAgentCertPath(opts.agentCertPath),
@@ -2803,16 +3373,25 @@ func (r *ShardedClusterReconcileHelper) GetMongosStsName(memberCluster multiclus
 	}
 }
 
+// hasExternalMembers reports whether the sharded cluster is being migrated from VMs. It is
+// deliberately global across components — config server, shards and mongos alike: a migration
+// always covers the whole deployment (there is no config-server-only migration), and one-by-one
+// scaling during migration matches the normal scale-up behavior, so a per-component flag would
+// add complexity without changing behavior.
+func (r *ShardedClusterReconcileHelper) hasExternalMembers() bool {
+	return len(r.sc.Spec.GetExternalMembers()) > 0
+}
+
 func (r *ShardedClusterReconcileHelper) GetConfigSrvScaler(memberCluster multicluster.MemberCluster) interfaces.MultiClusterReplicaSetScaler {
-	return scalers.NewMultiClusterReplicaSetScaler("configSrv", r.desiredConfigServerConfiguration.ClusterSpecList, memberCluster.Name, memberCluster.Index, r.configSrvMemberClusters)
+	return scalers.NewMultiClusterReplicaSetScaler("configSrv", r.desiredConfigServerConfiguration.ClusterSpecList, memberCluster.Name, memberCluster.Index, r.configSrvMemberClusters, r.hasExternalMembers())
 }
 
 func (r *ShardedClusterReconcileHelper) GetMongosScaler(memberCluster multicluster.MemberCluster) interfaces.MultiClusterReplicaSetScaler {
-	return scalers.NewMultiClusterReplicaSetScaler("mongos", r.desiredMongosConfiguration.ClusterSpecList, memberCluster.Name, memberCluster.Index, r.mongosMemberClusters)
+	return scalers.NewMultiClusterReplicaSetScaler("mongos", r.desiredMongosConfiguration.ClusterSpecList, memberCluster.Name, memberCluster.Index, r.mongosMemberClusters, r.hasExternalMembers())
 }
 
 func (r *ShardedClusterReconcileHelper) GetShardScaler(shardIdx int, memberCluster multicluster.MemberCluster) interfaces.MultiClusterReplicaSetScaler {
-	return scalers.NewMultiClusterReplicaSetScaler(fmt.Sprintf("shard idx %d", shardIdx), r.desiredShardsConfiguration[shardIdx].ClusterSpecList, memberCluster.Name, memberCluster.Index, r.shardsMemberClustersMap[shardIdx])
+	return scalers.NewMultiClusterReplicaSetScaler(fmt.Sprintf("shard idx %d", shardIdx), r.desiredShardsConfiguration[shardIdx].ClusterSpecList, memberCluster.Name, memberCluster.Index, r.shardsMemberClustersMap[shardIdx], r.hasExternalMembers())
 }
 
 func (r *ShardedClusterReconcileHelper) getAllScalers() []interfaces.MultiClusterReplicaSetScaler {
@@ -2856,130 +3435,27 @@ func (r *ShardedClusterReconcileHelper) replicateAgentKeySecret(ctx context.Cont
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) createHostnameOverrideConfigMap() corev1.ConfigMap {
-	data := r.createHostnameOverrideConfigMapData()
-
-	cm := corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-hostname-override", r.sc.Name),
-			Namespace: r.sc.Namespace,
-			Labels:    r.sc.GetOwnerLabels(),
-		},
-		Data: data,
-	}
-	return cm
-}
-
-func (r *ShardedClusterReconcileHelper) createHostnameOverrideConfigMapData() map[string]string {
-	data := make(map[string]string)
-
-	for _, memberCluster := range r.mongosMemberClusters {
-		mongosScaler := r.GetMongosScaler(memberCluster)
-		mongosHostnames, mongosPodNames := r.getMongosHostnames(memberCluster, max(mongosScaler.CurrentReplicas(), mongosScaler.DesiredReplicas()))
-		for i := range mongosPodNames {
-			data[mongosPodNames[i]] = mongosHostnames[i]
-		}
-	}
-
-	for _, memberCluster := range r.configSrvMemberClusters {
-		configSrvScaler := r.GetConfigSrvScaler(memberCluster)
-		configSrvHostnames, configSrvPodNames := r.getConfigSrvHostnames(memberCluster, max(configSrvScaler.CurrentReplicas(), configSrvScaler.DesiredReplicas()))
-		for i := range configSrvPodNames {
-			data[configSrvPodNames[i]] = configSrvHostnames[i]
-		}
-	}
-
-	for shardIdx := 0; shardIdx < max(r.sc.Spec.ShardCount, r.deploymentState.Status.ShardCount); shardIdx++ {
-		for _, memberCluster := range r.shardsMemberClustersMap[shardIdx] {
-			shardScaler := r.GetShardScaler(shardIdx, memberCluster)
-			shardHostnames, shardPodNames := r.getShardHostnames(shardIdx, memberCluster, max(shardScaler.CurrentReplicas(), shardScaler.DesiredReplicas()))
-			for i := range shardPodNames {
-				data[shardPodNames[i]] = shardHostnames[i]
-			}
-		}
-	}
-	return data
-}
-
-// anyTierHasExternalDomain reports whether any tier of a single-cluster deployment resolves to an
-// external domain. The StatefulSets mount the hostname-override ConfigMap per tier (see
-// construct.baseOptions), so gating its creation on the top-level spec.externalAccess alone would
-// leave pods stuck on a missing ConfigMap when only spec.<tier>.externalAccess is set.
-func (r *ShardedClusterReconcileHelper) anyTierHasExternalDomain() bool {
-	for _, memberCluster := range r.allMemberClusters {
-		tiers := []struct {
-			component *mdbv1.ShardedClusterComponentSpec
-			tier      mdbv1.ShardedClusterTier
-		}{
-			{r.sc.Spec.MongosSpec, mdbv1.TierMongos},
-			{r.sc.Spec.ConfigSrvSpec, mdbv1.TierConfigSrv},
-			{r.sc.Spec.ShardSpec, mdbv1.TierShard},
-		}
-		for _, t := range tiers {
-			if r.sc.Spec.EffectiveExternalDomain(t.component, t.tier, memberCluster.Name) != nil {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-func (r *ShardedClusterReconcileHelper) reconcileHostnameOverrideConfigMap(ctx context.Context, log *zap.SugaredLogger) error {
-	if !r.sc.Spec.IsMultiCluster() {
-		if !r.anyTierHasExternalDomain() {
-			log.Debugf("Skipping creating hostname override config map in SingleCluster topology (with external domain unspecified)")
-			return nil
-		}
-	}
-
-	cm := r.createHostnameOverrideConfigMap()
-	for _, memberCluster := range getHealthyMemberClusters(r.allMemberClusters) {
-		err := configmap.CreateOrUpdate(ctx, memberCluster.Client, cm)
-		if err != nil && !errors.IsAlreadyExists(err) {
-			return xerrors.Errorf("failed to create configmap: %s/%s in cluster: %s, err: %w", r.sc.Namespace, cm.Name, memberCluster.Name, err)
-		}
-		log.Debugf("Successfully ensured configmap: %s/%s in cluster: %s", r.sc.Namespace, cm.Name, memberCluster.Name)
-	}
-
-	return nil
-}
-
 // reconcileServices creates both internal and external Services.
 //
 // This method assumes that all overrides have been expanded and are present in the ClusterSpecList. Other fields
 // are not taken into consideration. Please ensure you expended and processed them earlier.
 func (r *ShardedClusterReconcileHelper) reconcileServices(ctx context.Context, log *zap.SugaredLogger) error {
-	var allServices []*corev1.Service
 	for _, memberCluster := range getHealthyMemberClusters(r.mongosMemberClusters) {
-		if err := r.reconcileMongosServices(ctx, log, memberCluster, allServices); err != nil {
+		if err := r.reconcileMongosServices(ctx, log, memberCluster); err != nil {
 			return err
 		}
 	}
 
 	for _, memberCluster := range getHealthyMemberClusters(r.configSrvMemberClusters) {
-		if err := r.reconcileConfigServerServices(ctx, log, memberCluster, allServices); err != nil {
+		if err := r.reconcileConfigServerServices(ctx, log, memberCluster); err != nil {
 			return err
 		}
 	}
 
 	for shardIdx := 0; shardIdx < r.sc.Spec.ShardCount; shardIdx++ {
 		for _, memberCluster := range getHealthyMemberClusters(r.shardsMemberClustersMap[shardIdx]) {
-			if err := r.reconcileShardServices(ctx, log, shardIdx, memberCluster, allServices); err != nil {
+			if err := r.reconcileShardServices(ctx, log, shardIdx, memberCluster); err != nil {
 				return err
-			}
-		}
-	}
-
-	if r.sc.Spec.DuplicateServiceObjects != nil && *r.sc.Spec.DuplicateServiceObjects {
-		for _, memberCluster := range getHealthyMemberClusters(r.allMemberClusters) {
-			// the pod services created in their respective clusters will be updated twice here, but this way the code is cleaner
-			for _, svc := range allServices {
-				log.Debugf("creating duplicated services for %s in cluster: %s", svc.Name, memberCluster.Name)
-				err := service.CreateOrUpdateService(ctx, memberCluster.Client, *svc)
-				if err != nil {
-					return xerrors.Errorf("failed to create (duplicate) pod service %s in cluster: %s, err: %w", svc.Name, memberCluster.Name, err)
-				}
 			}
 		}
 	}
@@ -2987,7 +3463,7 @@ func (r *ShardedClusterReconcileHelper) reconcileServices(ctx context.Context, l
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster, allServices []*corev1.Service) error {
+func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster) error {
 	portOrDefault := r.desiredConfigServerConfiguration.AdditionalMongodConfig.GetPortOrDefault()
 	scaler := r.GetConfigSrvScaler(memberCluster)
 
@@ -3017,7 +3493,6 @@ func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx contex
 			if err := service.CreateOrUpdateService(ctx, memberCluster.Client, svc); err != nil && !errors.IsAlreadyExists(err) {
 				return xerrors.Errorf("failed to create pod service %s in cluster: %s, err: %w", svc.Name, memberCluster.Name, err)
 			}
-			_ = append(allServices, &svc)
 		}
 	}
 	if err := r.createHeadlessServiceForStatefulSet(ctx, r.sc.ConfigRsName(), portOrDefault, memberCluster); err != nil {
@@ -3026,7 +3501,7 @@ func (r *ShardedClusterReconcileHelper) reconcileConfigServerServices(ctx contex
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Context, log *zap.SugaredLogger, shardIdx int, memberCluster multicluster.MemberCluster, allServices []*corev1.Service) error {
+func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Context, log *zap.SugaredLogger, shardIdx int, memberCluster multicluster.MemberCluster) error {
 	// Same resolution as getShardHostnames, so the services created here and the hostnames published to
 	// the automation config can never disagree.
 	shardsExternalAccess := r.sc.Spec.EffectiveExternalAccessConfiguration(r.desiredShardsConfiguration[shardIdx], mdbv1.TierShard, memberCluster.Name)
@@ -3057,8 +3532,6 @@ func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Conte
 			if err := service.CreateOrUpdateService(ctx, memberCluster.Client, svc); err != nil {
 				return xerrors.Errorf("failed to create pod service %s in cluster: %s, err: %w", svc.Name, memberCluster.Name, err)
 			}
-
-			_ = append(allServices, &svc)
 		}
 	}
 
@@ -3068,7 +3541,7 @@ func (r *ShardedClusterReconcileHelper) reconcileShardServices(ctx context.Conte
 	return nil
 }
 
-func (r *ShardedClusterReconcileHelper) reconcileMongosServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster, allServices []*corev1.Service) error {
+func (r *ShardedClusterReconcileHelper) reconcileMongosServices(ctx context.Context, log *zap.SugaredLogger, memberCluster multicluster.MemberCluster) error {
 	scaler := r.GetMongosScaler(memberCluster)
 	portOrDefault := r.desiredMongosConfiguration.AdditionalMongodConfig.GetPortOrDefault()
 	for podNum := 0; podNum < scaler.DesiredReplicas(); podNum++ {
@@ -3095,8 +3568,6 @@ func (r *ShardedClusterReconcileHelper) reconcileMongosServices(ctx context.Cont
 			if err := service.CreateOrUpdateService(ctx, memberCluster.Client, svc); err != nil && !errors.IsAlreadyExists(err) {
 				return xerrors.Errorf("failed to create pod service %s in cluster: %s, err: %w", svc.Name, memberCluster.Name, err)
 			}
-
-			_ = append(allServices, &svc)
 		}
 
 		if err := r.createHeadlessServiceForStatefulSet(ctx, r.sc.MongosRsName(), portOrDefault, memberCluster); err != nil {
@@ -3114,7 +3585,7 @@ func (r *ShardedClusterReconcileHelper) createHeadlessServiceForStatefulSet(ctx 
 
 	headlessServiceName := dns.GetMultiHeadlessServiceName(stsName, memberCluster.Index)
 	nameSpacedName := kube.ObjectKey(r.sc.Namespace, headlessServiceName)
-	headlessService := create.BuildService(nameSpacedName, r.sc, ptr.To(headlessServiceName), nil, port, omv1.MongoDBOpsManagerServiceDefinition{Type: corev1.ServiceTypeClusterIP})
+	headlessService := create.BuildService(nameSpacedName, r.sc, new(headlessServiceName), nil, port, omv1.MongoDBOpsManagerServiceDefinition{Type: corev1.ServiceTypeClusterIP})
 	headlessService.OwnerReferences = r.sc.OwnerReferenceForMemberCluster()
 
 	if err := service.CreateOrUpdateService(ctx, memberCluster.Client, headlessService); err != nil && !errors.IsAlreadyExists(err) {
@@ -3268,26 +3739,6 @@ func (r *ShardedClusterReconcileHelper) statefulsetLabels() map[string]string {
 	return merge.StringToStringMap(r.sc.Labels, r.sc.GetOwnerLabels())
 }
 
-func (r *ShardedClusterReconcileHelper) ShardsMemberClustersMap() map[int][]multicluster.MemberCluster {
-	return r.shardsMemberClustersMap
-}
-
-func (r *ShardedClusterReconcileHelper) ConfigSrvMemberClusters() []multicluster.MemberCluster {
-	return r.configSrvMemberClusters
-}
-
-func (r *ShardedClusterReconcileHelper) MongosMemberClusters() []multicluster.MemberCluster {
-	return r.mongosMemberClusters
-}
-
-func (r *ShardedClusterReconcileHelper) AllShardsMemberClusters() []multicluster.MemberCluster {
-	return r.allShardsMemberClusters
-}
-
-func (r *ShardedClusterReconcileHelper) AllMemberClusters() []multicluster.MemberCluster {
-	return r.allMemberClusters
-}
-
 func (r *ShardedClusterReconcileHelper) getHealthyProcessNames(existingDeployment om.Deployment) []string {
 	_, mongosProcessNames := r.getHealthyMongosProcesses(existingDeployment)
 	_, configSrvProcessNames := r.getHealthyConfigSrvProcesses(existingDeployment)
@@ -3435,12 +3886,7 @@ func checkForMongosDeadlock(clusterState agents.MongoDBClusterStateInOM, mongosR
 	}
 
 	allDeadlockedMongos := slices.DeleteFunc(slices.Clone(allHealthyMongosNotInGoalState), func(processState agents.ProcessState) bool {
-		for _, agentMove := range processState.Plan {
-			if agentMove == agents.RollingChangeArgs {
-				return false
-			} // TODO make a constant
-		}
-		return true
+		return !slices.Contains(processState.Plan, agents.RollingChangeArgs)
 	})
 
 	if len(allDeadlockedMongos) > 0 {

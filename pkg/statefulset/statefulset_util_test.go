@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "k8s.io/api/apps/v1"
@@ -86,7 +85,8 @@ func TestIsStatefulSetUpdatableTo(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equalf(t, tt.want, isStatefulSetEqualOnForbiddenFields(tt.existing, tt.desired), "isStatefulSetEqualOnForbiddenFields(%v, %v)", tt.existing, tt.desired)
+			actual, _ := isStatefulSetEqualOnForbiddenFields(tt.existing, tt.desired)
+			assert.Equalf(t, tt.want, actual, "isStatefulSetEqualOnForbiddenFields(%v, %v)", tt.existing, tt.desired)
 		})
 	}
 }
@@ -241,10 +241,47 @@ func TestIsVolumeClaimUpdatableTo(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "VolumeAttributesClassName: equal",
+			existing: corev1.PersistentVolumeClaim{
+				Spec: corev1.PersistentVolumeClaimSpec{VolumeAttributesClassName: new("gold")},
+			},
+			desired: corev1.PersistentVolumeClaim{
+				Spec: corev1.PersistentVolumeClaimSpec{VolumeAttributesClassName: new("gold")},
+			},
+			want: true,
+		},
+		{
+			name: "VolumeAttributesClassName: unequal",
+			existing: corev1.PersistentVolumeClaim{
+				Spec: corev1.PersistentVolumeClaimSpec{VolumeAttributesClassName: new("silver")},
+			},
+			desired: corev1.PersistentVolumeClaim{
+				Spec: corev1.PersistentVolumeClaimSpec{VolumeAttributesClassName: new("gold")},
+			},
+			want: false,
+		},
+		{
+			name:     "VolumeAttributesClassName: added",
+			existing: corev1.PersistentVolumeClaim{},
+			desired: corev1.PersistentVolumeClaim{
+				Spec: corev1.PersistentVolumeClaimSpec{VolumeAttributesClassName: new("gold")},
+			},
+			want: false,
+		},
+		{
+			name: "VolumeAttributesClassName: removed",
+			existing: corev1.PersistentVolumeClaim{
+				Spec: corev1.PersistentVolumeClaimSpec{VolumeAttributesClassName: new("gold")},
+			},
+			desired: corev1.PersistentVolumeClaim{},
+			want:    false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equalf(t, tt.want, isVolumeClaimEqualOnForbiddenFields(tt.existing, tt.desired), "isVolumeClaimEqualOnForbiddenFields(%v, %v)", tt.existing, tt.desired)
+			actual, _ := isVolumeClaimEqualOnForbiddenFields(tt.existing, tt.desired)
+			assert.Equalf(t, tt.want, actual, "isVolumeClaimEqualOnForbiddenFields(%v, %v)", tt.existing, tt.desired)
 		})
 	}
 }
@@ -319,13 +356,11 @@ func TestGetStatefulSetStatus(t *testing.T) {
 // createStatefulSet creates a StatefulSet with specific generation and status for testing purposes
 func createStatefulSet(name, namespace string, generation int64, observedGeneration int64, replicas int32, readyReplicas int32, updatedReplicas int32) *v1.StatefulSet {
 	return &v1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       name,
-			Namespace:  namespace,
-			Generation: generation,
-		},
+		Name:       name,
+		Namespace:  namespace,
+		Generation: generation,
 		Spec: v1.StatefulSetSpec{
-			Replicas: ptr.To(replicas),
+			Replicas: new(replicas),
 		},
 		Status: v1.StatefulSetStatus{
 			ObservedGeneration: observedGeneration,

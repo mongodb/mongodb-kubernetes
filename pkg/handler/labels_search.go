@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -52,7 +51,7 @@ func MapMemberClusterObjectToSearch(obj client.Object) reconcile.Request {
 	if name == "" || ns == "" {
 		return reconcile.Request{}
 	}
-	return reconcile.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: ns}}
+	return reconcile.Request{Name: name, Namespace: ns}
 }
 
 // EnqueueMemberClusterObjectToSearch is the handler.MapFunc wrapper around

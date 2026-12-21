@@ -2,8 +2,7 @@ package process
 
 import (
 	"fmt"
-
-	appsv1 "k8s.io/api/apps/v1"
+	"strings"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	mdbmultiv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
@@ -11,17 +10,6 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/dns"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/architectures"
 )
-
-func CreateMongodProcessesWithLimit(mongoDBImage string, forceEnterprise bool, set appsv1.StatefulSet, dbSpec mdbv1.DbSpec, limit int, fcv string, tlsCertPath string, defaultArchitecture architectures.DefaultArchitecture) []om.Process {
-	hostnames, names := dns.GetDnsForStatefulSetReplicasSpecified(set, dbSpec.GetClusterDomain(), limit, dbSpec.GetExternalDomain())
-	processes := make([]om.Process, len(hostnames))
-
-	for idx, hostname := range hostnames {
-		processes[idx] = om.NewMongodProcess(names[idx], hostname, mongoDBImage, forceEnterprise, dbSpec.GetAdditionalMongodConfig(), dbSpec, tlsCertPath, set.Annotations, fcv, defaultArchitecture)
-	}
-
-	return processes
-}
 
 // CreateMongodProcessesFromMongoDB creates mongod processes directly from MongoDB resource without StatefulSet
 func CreateMongodProcessesFromMongoDB(mongoDBImage string, forceEnterprise bool, mdb *mdbv1.MongoDB, limit int, fcv string, tlsCertPath string, defaultArchitecture architectures.DefaultArchitecture, useLegacyNames bool) []om.Process {
@@ -52,7 +40,7 @@ func CreateMongodProcessesWithLimitMulti(mongoDBImage string, forceEnterprise bo
 	for _, spec := range clusterSpecList {
 		agentHostNames := dns.GetMultiClusterProcessHostnames(mrs.Name, mrs.Namespace, mrs.ClusterNum(spec.ClusterName), spec.Members, mrs.Spec.GetClusterDomain(), mrs.Spec.GetExternalDomainForMemberCluster(spec.ClusterName))
 		hostnames = append(hostnames, agentHostNames...)
-		for i := 0; i < len(agentHostNames); i++ {
+		for i := range agentHostNames {
 			clusterNums = append(clusterNums, mrs.ClusterNum(spec.ClusterName))
 			podNum = append(podNum, i)
 		}
@@ -73,4 +61,16 @@ func CreateMongodProcessesWithLimitMulti(mongoDBImage string, forceEnterprise bo
 // PodNameToProcessName returns the process name with the "k8s/<namespace>/" prefix added to the legacy name
 func PodNameToProcessName(legacyName, namespace string) string {
 	return fmt.Sprintf("k8s/%s/%s", namespace, legacyName)
+}
+
+// IsResourceProcess returns true for the names of the processes of the resource, with or without the k8s/<namespace>/ prefix:
+// its Pods (<name>-<suffix>) and a process named exactly like the resource.
+func IsResourceProcess(processName, resourceName, resourceNamespace string) bool {
+	canonicalProcessName := strings.TrimPrefix(processName, PodNameToProcessName("", resourceNamespace))
+	rest, ok := strings.CutPrefix(canonicalProcessName, resourceName)
+	if ok {
+		return rest == "" || (strings.HasPrefix(rest, "-") && len(rest) > 1)
+	}
+
+	return false
 }

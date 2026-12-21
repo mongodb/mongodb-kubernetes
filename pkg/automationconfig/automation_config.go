@@ -203,14 +203,12 @@ func ConvertCrdLogRotateToAC(lr *CrdLogRotate) *AcLogRotate {
 	}
 
 	return &AcLogRotate{
-		LogRotate: LogRotate{
-			TimeThresholdHrs:                lr.TimeThresholdHrs,
-			NumUncompressed:                 lr.NumUncompressed,
-			NumTotal:                        lr.NumTotal,
-			IncludeAuditLogsWithMongoDBLogs: lr.IncludeAuditLogsWithMongoDBLogs,
-		},
-		SizeThresholdMB:    cast.ToFloat64(lr.SizeThresholdMB),
-		PercentOfDiskspace: cast.ToFloat64(lr.PercentOfDiskspace),
+		TimeThresholdHrs:                lr.TimeThresholdHrs,
+		NumUncompressed:                 lr.NumUncompressed,
+		NumTotal:                        lr.NumTotal,
+		IncludeAuditLogsWithMongoDBLogs: lr.IncludeAuditLogsWithMongoDBLogs,
+		SizeThresholdMB:                 cast.ToFloat64(lr.SizeThresholdMB),
+		PercentOfDiskspace:              cast.ToFloat64(lr.PercentOfDiskspace),
 	}
 }
 
@@ -235,7 +233,7 @@ func (p *Process) SetWiredTigerCache(cacheSizeGb *float32) *Process {
 
 // SetArgs26Field should be used whenever any args26 field needs to be set. It ensures
 // that the args26 map is non nil and assigns the given value.
-func (p *Process) SetArgs26Field(fieldName string, value interface{}) *Process {
+func (p *Process) SetArgs26Field(fieldName string, value any) *Process {
 	p.ensureArgs26()
 	p.Args26.Set(fieldName, value)
 	return p
@@ -243,7 +241,7 @@ func (p *Process) SetArgs26Field(fieldName string, value interface{}) *Process {
 
 func (p *Process) ensureArgs26() {
 	if p.Args26 == nil {
-		p.Args26 = objx.New(map[string]interface{}{})
+		p.Args26 = objx.New(map[string]any{})
 	}
 }
 
@@ -287,12 +285,12 @@ type ReplSetForceConfig struct {
 }
 
 type ReplicaSet struct {
-	Id              string                 `json:"_id"`
-	Members         []ReplicaSetMember     `json:"members"`
-	ProtocolVersion string                 `json:"protocolVersion"`
-	NumberArbiters  int                    `json:"numberArbiters"`
-	Force           *ReplSetForceConfig    `json:"force,omitempty"`
-	Settings        map[string]interface{} `json:"settings,omitempty"`
+	Id              string              `json:"_id"`
+	Members         []ReplicaSetMember  `json:"members"`
+	ProtocolVersion string              `json:"protocolVersion"`
+	NumberArbiters  int                 `json:"numberArbiters"`
+	Force           *ReplSetForceConfig `json:"force,omitempty"`
+	Settings        map[string]any      `json:"settings,omitempty"`
 }
 
 type ReplicaSetMember struct {

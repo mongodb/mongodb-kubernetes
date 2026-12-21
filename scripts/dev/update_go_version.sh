@@ -2,7 +2,7 @@
 # Updates Go version across all files in the codebase.
 # Source of truth: go.mod in the root directory.
 #
-# Usage: ./scripts/update-go-version.sh
+# Usage: ./scripts/dev/update_go_version.sh
 #
 # When adding new files that reference Go version, add them to the
 # appropriate array below.
@@ -30,6 +30,7 @@ DOCKERFILE_FILES=(
     "docker/mongodb-enterprise-ops-manager/Dockerfile"
     "docker/mongodb-kubernetes-init-database/Dockerfile"
     "docker/mongodb-kubernetes-init-ops-manager/Dockerfile"
+    "docker/mongodb-kubernetes-mongodb-proxy/Dockerfile"
     "docker/mongodb-kubernetes-operator/Dockerfile"
     "docker/mongodb-kubernetes-readinessprobe/Dockerfile"
     "docker/mongodb-kubernetes-upgrade-hook/Dockerfile"
@@ -37,13 +38,17 @@ DOCKERFILE_FILES=(
 
 # Dev scripts use minor version in path (e.g., "/opt/golang/go1.24")
 DEV_SCRIPT_FILES=(
-    "scripts/dev/prepare_local_e2e_run.sh"
     "scripts/dev/contexts/root-context"
     "scripts/dev/contexts/evg-private-context"
 )
 
+# The devcontainer installs this exact Go and sets GOTOOLCHAIN=local, so a go.mod that is newer breaks `go mod download`
+DEVCONTAINER_FILES=(
+    ".devcontainer/devcontainer.json"
+)
+
 # Hook version
-DEV_SCRIPT_FILES=(
+HOOK_CONFIG_FILES=(
     ".pre-commit-config.yaml"
 )
 
@@ -83,7 +88,12 @@ update_files "^go .*" "go ${FULL_VERSION}" "${GO_MOD_FILES[@]}"
 update_files "^golang .*" "golang ${FULL_VERSION}" "${TOOL_VERSION_FILES[@]}"
 update_files "golang:[0-9.]*" "golang:${MINOR_VERSION}" "${DOCKERFILE_FILES[@]}"
 update_files "/opt/golang/go[0-9.]*" "/opt/golang/go${MINOR_VERSION}" "${DEV_SCRIPT_FILES[@]}"
-update_files "language_version:.*" "language_version: ${FULL_VERSION}" "${DEV_SCRIPT_FILES[@]}"
+# The trailing "// go-version" marker keeps this sed off the other features' "version" keys.
+update_files "\"version\": \"[0-9.]*\" // go-version" "\"version\": \"${FULL_VERSION}\" // go-version" "${DEVCONTAINER_FILES[@]}"
+# Only the golangci-lint hooks pin a Go toolchain via language_version; the
+# trailing "# go-version" marker keeps this sed away from Python hooks
+# (black/isort), which pin their own Python interpreter the same way.
+update_files "language_version: .* # go-version" "language_version: ${FULL_VERSION} # go-version" "${HOOK_CONFIG_FILES[@]}"
 
 echo ""
 echo "Done. Run 'git diff' to review changes."

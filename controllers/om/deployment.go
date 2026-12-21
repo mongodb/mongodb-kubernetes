@@ -1,13 +1,14 @@
 package om
 
 import (
-	"encoding/gob"
 	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/blang/semver"
+	"github.com/mitchellh/copystructure"
 	"github.com/spf13/cast"
 	"go.uber.org/zap"
 	"golang.org/x/xerrors"
@@ -16,7 +17,6 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	"github.com/mongodb/mongodb-kubernetes/pkg/fcv"
-	"github.com/mongodb/mongodb-kubernetes/pkg/tls"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/maputil"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/stringutil"
@@ -36,35 +36,6 @@ const (
 	ListenAddress = "0.0.0.0"
 )
 
-func init() {
-	// gob is used to implement a deep copy internally. If a data type is part of
-	// a deep copy performed using util.MapDeepCopy—which includes anything used
-	// as part of a "process" object embedded within a deployment—then it must be
-	// registered below as otherwise the operator will successfully compile and
-	// run but be completely broken.
-	// TODO should we move this to main.go?
-	gob.Register(map[string]interface{}{})
-	gob.Register([]interface{}{})
-	gob.Register(map[string]int{})
-	gob.Register(map[string]string{})
-	gob.Register([]interface{}{})
-	gob.Register([]Process{})
-	gob.Register([]ReplicaSet{})
-	gob.Register([]ReplicaSetMember{})
-	gob.Register([]ShardedCluster{})
-	gob.Register([]MongoDbVersionConfig{})
-	gob.Register([]Shard{})
-	gob.Register(ProcessTypeMongos)
-	gob.Register(mdbv1.MongoDBHorizonConfig{})
-
-	gob.Register(tls.Require)
-	gob.Register(tls.Prefer)
-	gob.Register(tls.Allow)
-	gob.Register(tls.Disabled)
-	gob.Register([]mdbv1.MongoDBRole{})
-	gob.Register([]automationconfig.MemberOptions{})
-}
-
 // Deployment is a map representing the automation agent's cluster configuration.
 // For more information see the following documentation:
 // https://docs.opsmanager.mongodb.com/current/reference/cluster-configuration/
@@ -75,7 +46,7 @@ func init() {
 // Also, we don't want to override any configuration provided by OM by accident.
 // The Operator only sets the configuration it "owns" but
 // keeps the other one that was set by the user in Ops Manager if any
-type Deployment map[string]interface{}
+type Deployment map[string]any
 
 func BuildDeploymentFromBytes(jsonBytes []byte) (Deployment, error) {
 	deployment := Deployment{}
@@ -88,13 +59,13 @@ func NewDeployment() Deployment {
 	ans.setProcesses(make([]Process, 0))
 	ans.setReplicaSets(make([]ReplicaSet, 0))
 	ans.setShardedClusters(make([]ShardedCluster, 0))
-	ans.setMonitoringVersions(make([]interface{}, 0))
-	ans.setBackupVersions(make([]interface{}, 0))
+	ans.setMonitoringVersions(make([]any, 0))
+	ans.setBackupVersions(make([]any, 0))
 
 	// these keys are required to exist for mergo to merge
 	// correctly
-	ans["auth"] = make(map[string]interface{})
-	ans["tls"] = map[string]interface{}{
+	ans["auth"] = make(map[string]any)
+	ans["tls"] = map[string]any{
 		"clientCertificateMode": util.OptionalClientCertficates,
 		"CAFilePath":            util.CAFilePathInContainer,
 	}
@@ -103,7 +74,7 @@ func NewDeployment() Deployment {
 
 // ConfigureTLS configures the deployment's TLS settings from the security
 // specification provided by the user in the mongodb resource.
-func (d Deployment) ConfigureTLS(security *mdbv1.Security, caFilePath string) {
+func (d Deployment) ConfigureTLS(security *mdbv1.Security, caFilePath, clusterCAFilePath string) {
 	if !security.IsTLSEnabled() {
 		d["tls"] = map[string]any{"clientCertificateMode": string(automationconfig.ClientCertificateModeOptional)}
 		return
@@ -118,11 +89,25 @@ func (d Deployment) ConfigureTLS(security *mdbv1.Security, caFilePath string) {
 	// sslConfig["AutoPEMKeyFilePath"] = util.PEMKeyFilePathInContainer
 
 	tlsConfig["CAFilePath"] = caFilePath
+
+	if clusterCAFilePath != "" {
+		tlsConfig["clusterCAFilePath"] = clusterCAFilePath
+		return
+	}
+	// No managed client CA path was passed, so remove the clusterCAFilePath the operator wrote
+	// earlier. This happens when the deployment stops using the operator-managed client CA, for
+	// example when managedCertificate is removed to go back to legacy TLS. Its pods no longer mount
+	// that CA, and mongod would fail to start if the path stayed. Only a path in the operator's
+	// client CA directory is removed, because that is the only place the operator writes it.
+	// Any other path was set outside the operator, so it is left alone.
+	if existing, ok := tlsConfig["clusterCAFilePath"].(string); ok && strings.HasPrefix(existing, util.TLSClusterCaMountPath+"/") {
+		delete(tlsConfig, "clusterCAFilePath")
+	}
 }
 
 // MergeStandalone merges "operator" standalone ('standaloneMongo') to "OM" deployment ('d'). If we found the process
 // with the same name - update some fields there. Otherwise, add the new one
-func (d Deployment) MergeStandalone(standaloneMongo Process, specArgs26, prevArgs26 map[string]interface{}, l *zap.SugaredLogger) {
+func (d Deployment) MergeStandalone(standaloneMongo Process, specArgs26, prevArgs26 map[string]any, l *zap.SugaredLogger) {
 	if l == nil {
 		l = zap.S()
 	}
@@ -142,7 +127,7 @@ func (d Deployment) MergeStandalone(standaloneMongo Process, specArgs26, prevArg
 
 // MergeReplicaSet merges the "operator" replica set and its members to the "OM" deployment ("d"). If "alien" RS members are
 // removed after merge - corresponding processes are removed as well.
-func (d Deployment) MergeReplicaSet(operatorRs ReplicaSetWithProcesses, specArgs26, prevArgs26 map[string]interface{}, externalMembers []string, l *zap.SugaredLogger) {
+func (d Deployment) MergeReplicaSet(operatorRs ReplicaSetWithProcesses, specArgs26, prevArgs26 map[string]any, externalMembers []string, l *zap.SugaredLogger) {
 	log := l.With("replicaSet", operatorRs.Rs.Name())
 
 	r := d.getReplicaSetByName(operatorRs.Rs.Name())
@@ -269,13 +254,15 @@ type DeploymentShardedClusterMergeOptions struct {
 	ConfigServerRs                       ReplicaSetWithProcesses
 	Shards                               []ReplicaSetWithProcesses
 	Finalizing                           bool
-	ConfigServerAdditionalOptionsDesired map[string]interface{}
-	MongosAdditionalOptionsDesired       map[string]interface{}
-	ShardAdditionalOptionsDesired        map[string]interface{}
-	ConfigServerAdditionalOptionsPrev    map[string]interface{}
-	MongosAdditionalOptionsPrev          map[string]interface{}
-	ShardAdditionalOptionsPrev           map[string]interface{}
+	ConfigServerAdditionalOptionsDesired map[string]any
+	MongosAdditionalOptionsDesired       map[string]any
+	ShardAdditionalOptionsDesired        map[string]any
+	ConfigServerAdditionalOptionsPrev    map[string]any
+	MongosAdditionalOptionsPrev          map[string]any
+	ShardAdditionalOptionsPrev           map[string]any
 	ExternalCluster                      ExternalShardedCluster
+	// ShardsInRemoval are the replica sets of shards whose removal is in progress; empty once it completes.
+	ShardsInRemoval []string
 }
 
 // MergeShardedCluster merges "operator" sharded cluster into "OM" deployment ("d"). Mongos, config servers and all shards
@@ -330,12 +317,12 @@ func (d Deployment) ConfigureMonitoring(log *zap.SugaredLogger, tls bool, caFile
 		hostname := p.HostName()
 		pemKeyFile := p.EnsureTLSConfig()["PEMKeyFile"]
 
-		foundIdx := slices.IndexFunc(monitoringVersions, func(m interface{}) bool {
-			return m.(map[string]interface{})["hostname"] == hostname
+		foundIdx := slices.IndexFunc(monitoringVersions, func(m any) bool {
+			return m.(map[string]any)["hostname"] == hostname
 		})
 
 		if foundIdx == -1 {
-			mv := map[string]interface{}{
+			mv := map[string]any{
 				"hostname": hostname,
 				"name":     MonitoringAgentDefaultVersion,
 			}
@@ -345,7 +332,7 @@ func (d Deployment) ConfigureMonitoring(log *zap.SugaredLogger, tls bool, caFile
 			log.Debugw("Added monitoring agent configuration", "host", hostname, "tls", tls)
 			monitoringVersions = append(monitoringVersions, mv)
 		} else {
-			mv := monitoringVersions[foundIdx].(map[string]interface{})
+			mv := monitoringVersions[foundIdx].(map[string]any)
 			if tls {
 				mv["additionalParams"] = NewTLSParams(caFilePath, pemKeyFile)
 			} else {
@@ -375,17 +362,17 @@ func (d Deployment) MarkRsMembersUnvoted(rsName string, rsMembers []string) erro
 		return xerrors.New("Failed to find Replica Set " + rsName)
 	}
 
-	failedMembers := ""
+	var failedMembers strings.Builder
 	for _, m := range rsMembers {
 		rsMember := rs.findMemberByName(m)
 		if rsMember == nil {
-			failedMembers += m
+			failedMembers.WriteString(m)
 		} else {
 			rsMember.setVotes(0).setPriority(0)
 		}
 	}
-	if failedMembers != "" {
-		return xerrors.Errorf("failed to find the following members of Replica Set %s: %v", rsName, failedMembers)
+	if failedMembers.String() != "" {
+		return xerrors.Errorf("failed to find the following members of Replica Set %s: %v", rsName, failedMembers.String())
 	}
 	return nil
 }
@@ -471,7 +458,7 @@ func (d Deployment) RemoveShardedClusterByName(clusterName string, log *zap.Suga
 // GetProcessNames returns an array of all the process names relevant to the given deployment
 // these processes are the only ones checked for goal state when updating the
 // deployment
-func (d Deployment) GetProcessNames(kind interface{}, name string) []string {
+func (d Deployment) GetProcessNames(kind any, name string) []string {
 	switch kind.(type) {
 	case ShardedCluster:
 		return d.getShardedClusterProcessNames(name)
@@ -631,6 +618,12 @@ func (d Deployment) ProcessBelongsToResource(processName, resourceName string) b
 
 // GetNumberOfExcessProcesses calculates how many processes do not belong to this resource.
 func (d Deployment) GetNumberOfExcessProcesses(resourceName string, externalMembers []string) int {
+	return d.GetNumberOfExcessProcessesWithShardsInRemoval(resourceName, externalMembers, nil)
+}
+
+// GetNumberOfExcessProcessesWithShardsInRemoval is GetNumberOfExcessProcesses that also counts the processes of
+// shardsInRemoval as belonging to the resource.
+func (d Deployment) GetNumberOfExcessProcessesWithShardsInRemoval(resourceName string, externalMembers []string, shardsInRemoval []string) int {
 	processNames := d.GetAllProcessNames()
 	excessProcesses := len(processNames)
 	externalMembersSet := stringutil.ToSet(externalMembers)
@@ -644,7 +637,7 @@ func (d Deployment) GetNumberOfExcessProcesses(resourceName string, externalMemb
 	// Edge case: for sharded cluster it's ok to have junk replica sets during scale down - we consider them as
 	// belonging to sharded cluster
 	if d.getShardedClusterByName(resourceName) != nil {
-		for _, r := range d.findReplicaSetsRemovedFromShardedCluster(resourceName) {
+		for _, r := range d.findReplicaSetsRemovedFromShardedCluster(resourceName, shardsInRemoval) {
 			excessProcesses -= len(d.GetProcessNames(ReplicaSet{}, r))
 		}
 	}
@@ -668,13 +661,7 @@ func (d Deployment) CheckProcessFields(processName, expectedHostName, expectedTy
 	}
 
 	processNames := d.getReplicaSetProcessNames(replicaSetName)
-	for _, p := range processNames {
-		if p == processName {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(processNames, processName)
 }
 
 func (d Deployment) SetRoles(roles []mdbv1.MongoDBRole) {
@@ -727,32 +714,12 @@ func (d Deployment) SetDownloadBase(downloadBase string) {
 	if downloadBase == "" || downloadBase == util.DefaultPvcMmsMountPath {
 		return
 	}
-	d["options"] = map[string]interface{}{"downloadBase": downloadBase}
+	d["options"] = map[string]any{"downloadBase": downloadBase}
 }
 
 // ProcessesCopy returns the COPY of processes in the deployment.
 func (d Deployment) ProcessesCopy() []Process {
 	return d.deepCopy().GetProcesses()
-}
-
-// ReplicaSetsCopy returns the COPY of replicasets in the deployment.
-func (d Deployment) ReplicaSetsCopy() []ReplicaSet {
-	return d.deepCopy().GetReplicaSets()
-}
-
-// ShardedClustersCopy returns the COPY of sharded clusters in the deployment.
-func (d Deployment) ShardedClustersCopy() []ShardedCluster {
-	return d.deepCopy().getShardedClusters()
-}
-
-// MonitoringVersionsCopy returns the COPY of monitoring versions in the deployment.
-func (d Deployment) MonitoringVersionsCopy() []interface{} {
-	return d.deepCopy().getMonitoringVersions()
-}
-
-// BackupVersionsCopy returns the COPY of backup versions in the deployment.
-func (d Deployment) BackupVersionsCopy() []interface{} {
-	return d.deepCopy().getBackupVersions()
 }
 
 // ***************************************** Private methods ***********************************************************
@@ -909,7 +876,7 @@ func (d Deployment) mergeShards(opts DeploymentShardedClusterMergeOptions, log *
 			removedShardRsNames := s.mergeFrom(cluster)
 			log.Debug("Merged sharded cluster into existing one")
 
-			return d.handleShardsRemoval(opts.Finalizing, s, removedShardRsNames, log)
+			return d.handleShardsRemoval(opts.Finalizing, s, removedShardRsNames, opts.ShardsInRemoval, log)
 		}
 	}
 	// Adding the new sharded cluster
@@ -929,11 +896,11 @@ func (d Deployment) mergeShards(opts DeploymentShardedClusterMergeOptions, log *
 // - if 'finalizing' == true - this means that this is the 2nd phase of the process - when the shards were removed
 // from the sharded cluster and their data was rebalanced to the rest of the shards. Now we can remove the replica sets
 // and their processes and clean the 'draining' array.
-func (d Deployment) handleShardsRemoval(finalizing bool, s ShardedCluster, removedShardRsNames []string, log *zap.SugaredLogger) bool {
+func (d Deployment) handleShardsRemoval(finalizing bool, s ShardedCluster, removedShardRsNames []string, shardsInRemoval []string, log *zap.SugaredLogger) bool {
 	// Removed shard lifecycle (mergeFrom reports it once, draining carries it between reconciles):
 	//   phase 1 (!finalizing): mergeFrom -> seeding loop -> junkReplicaSets -> addToDraining
-	//   phase 2 (finalizing):  draining  -> findReplicaSetsRemovedFromShardedCluster -> removeReplicaSets
-	junkReplicaSets := d.findReplicaSetsRemovedFromShardedCluster(s.Name())
+	//   phase 2 (finalizing):  draining or the operator's own record -> findReplicaSetsRemovedFromShardedCluster -> removeReplicaSets
+	junkReplicaSets := d.findReplicaSetsRemovedFromShardedCluster(s.Name(), shardsInRemoval)
 
 	// findReplicaSetsRemovedFromShardedCluster only returns shards already recorded in the draining list.
 	// Shards removed by this merge are not there yet, so seed them when their replica set still exists,
@@ -994,7 +961,7 @@ func (d Deployment) getProcesses() []Process {
 	switch v := d["processes"].(type) {
 	case []Process:
 		return v
-	case []interface{}:
+	case []any:
 		// seems we cannot directly cast the array of interfaces to array of Processes - have to manually copy references
 		ans := make([]Process, len(v))
 		for i, val := range v {
@@ -1091,7 +1058,7 @@ func (d Deployment) GetReplicaSets() []ReplicaSet {
 	switch v := d["replicaSets"].(type) {
 	case []ReplicaSet:
 		return v
-	case []interface{}:
+	case []any:
 		ans := make([]ReplicaSet, len(v))
 		for i, val := range v {
 			ans[i] = NewReplicaSetFromInterface(val)
@@ -1119,7 +1086,7 @@ func (d Deployment) getShardedClusters() []ShardedCluster {
 	switch v := d["sharding"].(type) {
 	case []ShardedCluster:
 		return v
-	case []interface{}:
+	case []any:
 		ans := make([]ShardedCluster, len(v))
 		for i, val := range v {
 			ans[i] = NewShardedClusterFromInterface(val)
@@ -1138,43 +1105,52 @@ func (d Deployment) addShardedCluster(shardedCluster ShardedCluster) {
 	d.setShardedClusters(append(d.getShardedClusters(), shardedCluster))
 }
 
-func (d Deployment) getMonitoringVersions() []interface{} {
-	return d["monitoringVersions"].([]interface{})
+func (d Deployment) getMonitoringVersions() []any {
+	return d["monitoringVersions"].([]any)
 }
 
-func (d Deployment) getBackupVersions() []interface{} {
-	return d["backupVersions"].([]interface{})
+func (d Deployment) getBackupVersions() []any {
+	return d["backupVersions"].([]any)
 }
 
-func (d Deployment) setMonitoringVersions(monitoring []interface{}) {
+func (d Deployment) setMonitoringVersions(monitoring []any) {
 	d["monitoringVersions"] = monitoring
 }
 
-func (d Deployment) setBackupVersions(backup []interface{}) {
+func (d Deployment) setBackupVersions(backup []any) {
 	d["backupVersions"] = backup
 }
 
-func (d Deployment) getTLS() map[string]interface{} {
+func (d Deployment) getTLS() map[string]any {
 	return util.ReadOrCreateMap(d, "tls")
 }
 
-// findReplicaSetsRemovedFromShardedCluster returns the replica sets recorded in the draining array of the
-// sharded cluster which still exist in the deployment. The draining array is the authoritative record of
-// shards scheduled for removal. It is written by handleShardsRemoval when shards leave the sharding section
-// and cleared once the replica sets and their processes are physically removed. Replica sets are matched by
-// exact name only, ownership is never guessed from name patterns.
-func (d Deployment) findReplicaSetsRemovedFromShardedCluster(clusterName string) []string {
+// findReplicaSetsRemovedFromShardedCluster returns the existing replica sets being removed from the sharded cluster:
+// those in its draining array or in shardsInRemoval (Ops Manager may clear draining early). Matched by exact name.
+func (d Deployment) findReplicaSetsRemovedFromShardedCluster(clusterName string, shardsInRemoval []string) []string {
 	shardedCluster := d.getShardedClusterByName(clusterName)
 	clusterReplicaSets := shardedCluster.getAllReplicaSets()
 	draining := shardedCluster.draining()
 	var ans []string
 
 	for _, v := range d.GetReplicaSets() {
-		if !stringutil.Contains(clusterReplicaSets, v.Name()) && stringutil.Contains(draining, v.Name()) {
+		if stringutil.Contains(clusterReplicaSets, v.Name()) {
+			continue
+		}
+		if stringutil.Contains(draining, v.Name()) || stringutil.Contains(shardsInRemoval, v.Name()) {
 			ans = append(ans, v.Name())
 		}
 	}
 	return ans
+}
+
+// GetDrainingShards returns the replica sets listed in the draining array of the sharded cluster.
+func (d Deployment) GetDrainingShards(clusterName string) []string {
+	shardedCluster := d.getShardedClusterByName(clusterName)
+	if shardedCluster == nil {
+		return nil
+	}
+	return shardedCluster.draining()
 }
 
 // removeMonitoring removes the monitoring agent configuration that match any of processes hosts 'processNames' parameter
@@ -1184,10 +1160,10 @@ func (d Deployment) findReplicaSetsRemovedFromShardedCluster(clusterName string)
 // which doesn't have a monitoring agents (one monitoring agent per cluster)
 func (d Deployment) removeMonitoring(processNames []string) {
 	monitoringVersions := d.getMonitoringVersions()
-	updatedMonitoringVersions := make([]interface{}, 0)
+	updatedMonitoringVersions := make([]any, 0)
 	hostNames := d.getProcessesHostNames(processNames)
 	for _, m := range monitoringVersions {
-		monitoring := m.(map[string]interface{})
+		monitoring := m.(map[string]any)
 		hostname := monitoring["hostname"].(string)
 		if !stringutil.Contains(hostNames, hostname) {
 			updatedMonitoringVersions = append(updatedMonitoringVersions, m)
@@ -1204,9 +1180,9 @@ func (d Deployment) ConfigureBackup(log *zap.SugaredLogger) {
 	backupVersions := d.getBackupVersions()
 	for _, p := range d.GetProcesses() {
 		found := false
-		var backupVersion map[string]interface{}
+		var backupVersion map[string]any
 		for _, b := range backupVersions {
-			backupVersion = b.(map[string]interface{})
+			backupVersion = b.(map[string]any)
 			if backupVersion["hostname"] == p.HostName() {
 				found = true
 				break
@@ -1214,7 +1190,7 @@ func (d Deployment) ConfigureBackup(log *zap.SugaredLogger) {
 		}
 
 		if !found {
-			backupVersion = map[string]interface{}{"hostname": p.HostName(), "name": BackupAgentDefaultVersion}
+			backupVersion = map[string]any{"hostname": p.HostName(), "name": BackupAgentDefaultVersion}
 			backupVersions = append(backupVersions, backupVersion)
 			log.Debugw("Added backup agent configuration", "host", p.HostName())
 		}
@@ -1225,11 +1201,11 @@ func (d Deployment) ConfigureBackup(log *zap.SugaredLogger) {
 // removeBackup removes the backup versions from Deployment that are in 'hosts' array parameter
 func (d Deployment) removeBackup(processNames []string, log *zap.SugaredLogger) {
 	backupVersions := d.getBackupVersions()
-	updatedBackupVersions := make([]interface{}, 0)
+	updatedBackupVersions := make([]any, 0)
 	initialLength := len(processNames)
 	hostNames := d.getProcessesHostNames(processNames)
 	for _, b := range backupVersions {
-		backup := b.(map[string]interface{})
+		backup := b.(map[string]any)
 		hostname := backup["hostname"].(string)
 		if !stringutil.Contains(hostNames, hostname) {
 			updatedBackupVersions = append(updatedBackupVersions, b)
@@ -1338,11 +1314,5 @@ func (d Deployment) limitVotingMembers(rsName string, externalMembers []string) 
 }
 
 func (d Deployment) deepCopy() Deployment {
-	var depCopy Deployment
-
-	depCopy, err := util.MapDeepCopy(d)
-	if err != nil {
-		panic(err)
-	}
-	return depCopy
+	return copystructure.Must(copystructure.Copy(d)).(Deployment)
 }

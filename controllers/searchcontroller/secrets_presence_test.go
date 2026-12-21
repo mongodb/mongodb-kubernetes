@@ -7,12 +7,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
@@ -34,7 +32,7 @@ func newSecretsPresenceScheme(t *testing.T) *runtime.Scheme {
 
 func newSecretObj(name, namespace string) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 	}
 }
 
@@ -49,7 +47,7 @@ func newClientWithSecrets(t *testing.T, secrets ...*corev1.Secret) kubernetesCli
 
 func newSearchWithExternalSource(name, namespace string) *searchv1.MongoDBSearch {
 	return &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Name: name, Namespace: namespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
@@ -93,6 +91,46 @@ func TestCheckSecretsPresence_MissingSecret(t *testing.T) {
 	assert.Equal(t, []string{"search-sync-password"}, got[0].Missing)
 }
 
+// newSearchWithOIDCSource returns a search resource authenticating to its source with
+// OIDC, with the passwordSecretRef cleared (mutually exclusive with OIDC on the wire).
+func newSearchWithOIDCSource(name, namespace string) *searchv1.MongoDBSearch {
+	s := newSearchWithExternalSource(name, namespace)
+	s.Spec.Source.PasswordSecretRef = nil
+	s.Spec.Source.OIDC = &searchv1.OIDCAuth{
+		TokenEndpoint:     "https://idp.example.com/token",
+		ClientID:          "mongot-client",
+		ClientSecretRef:   userv1.SecretKeyRef{Name: "oidc-client-secret", Key: "clientSecret"},
+		IdPCAConfigMapRef: corev1.LocalObjectReference{Name: "oidc-idp-ca"},
+	}
+	return s
+}
+
+// TestCheckSecretsPresence_OIDCExpectsClientSecretNotPassword verifies that under OIDC
+// auth the client secret is the expected cluster-invariant secret and the (defaulted)
+// SCRAM password secret is not.
+func TestCheckSecretsPresence_OIDCExpectsClientSecretNotPassword(t *testing.T) {
+	search := newSearchWithOIDCSource("s", "ns")
+
+	t.Run("client secret present → no gaps (password secret absent but not expected)", func(t *testing.T) {
+		central := newClientWithSecrets(t, newSecretObj("oidc-client-secret", "ns"))
+		east := newClientWithSecrets(t, newSecretObj("oidc-client-secret", "ns"))
+		members := map[string]kubernetesClient.Client{"east": east}
+
+		got := CheckSecretsPresence(context.Background(), search, central, members)
+
+		assert.Empty(t, got, "only the OIDC client secret is expected under OIDC auth")
+	})
+
+	t.Run("client secret missing → reported", func(t *testing.T) {
+		central := newClientWithSecrets(t)
+
+		got := CheckSecretsPresence(context.Background(), search, central, nil)
+
+		assert.Len(t, got, 1)
+		assert.Equal(t, []string{"oidc-client-secret"}, got[0].Missing)
+	})
+}
+
 func mcShardedTLSSearch(t *testing.T, name, ns string, shardNames ...string) *searchv1.MongoDBSearch {
 	t.Helper()
 	shards := make([]searchv1.ExternalShardConfig, 0, len(shardNames))
@@ -114,7 +152,7 @@ func mcShardedTLSSearch(t *testing.T, name, ns string, shardNames ...string) *se
 func pinClusters(s *searchv1.MongoDBSearch, indexByCluster map[string]int32) {
 	clusters := make([]searchv1.ClusterSpec, 0, len(indexByCluster))
 	for name, idx := range indexByCluster {
-		clusters = append(clusters, searchv1.ClusterSpec{Name: name, Index: ptr.To(idx)})
+		clusters = append(clusters, searchv1.ClusterSpec{Name: name, Index: new(idx)})
 	}
 	s.Spec.Clusters = clusters
 }
@@ -221,7 +259,7 @@ func TestCheckSecretsPresence_SingleClusterSharded_CentralIncludesPerShardCerts(
 func TestCheckSecretsPresence_OperatorPerCluster_UsesPinnedIndex(t *testing.T) {
 	newPinnedSearch := func() *searchv1.MongoDBSearch {
 		s := mcShardedTLSSearch(t, "s", "ns", "shard-0")
-		s.Spec.Clusters = []searchv1.ClusterSpec{{Name: "cluster-b", Index: ptr.To(int32(7))}}
+		s.Spec.Clusters = []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}
 		return s
 	}
 
@@ -304,7 +342,22 @@ func TestExpectedSecretNamesForCluster_Table(t *testing.T) {
 				}
 				return s
 			},
-			wantKeys: []string{"search-sync-password", "x509-client"},
+			// An x509 search has no password secret to expect: it authenticates with the cert.
+			wantKeys: []string{"x509-client"},
+		},
+		{
+			name: "oidc auth",
+			build: func() *searchv1.MongoDBSearch {
+				s := newSearchWithExternalSource("s", "ns")
+				s.Spec.Source.OIDC = &searchv1.OIDCAuth{
+					TokenEndpoint:     "https://idp.example.com/token",
+					ClientID:          "mongot-client",
+					ClientSecretRef:   userv1.SecretKeyRef{Name: "oidc-client-secret", Key: "clientSecret"},
+					IdPCAConfigMapRef: corev1.LocalObjectReference{Name: "oidc-idp-ca"},
+				}
+				return s
+			},
+			wantKeys: []string{"oidc-client-secret"},
 		},
 		{
 			name: "external CA",

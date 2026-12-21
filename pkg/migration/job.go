@@ -7,10 +7,10 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/authentication"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
@@ -115,13 +115,10 @@ func volumesAndMountsFromStatefulSet(sts *appsv1.StatefulSet, excluded map[strin
 // agentCertHash is the hash key of the agent cert PEM file (path becomes AgentCertMountPath/hash).
 // subjectDN is the automation agent X.509 subject (RFC 4514) for MONGODB-X509; empty for SCRAM.
 func BuildJobFromStatefulSet(rs *mdbv1.MongoDB, sts *appsv1.StatefulSet, operatorImage, connectionString string, externalMembers []string, currentAgentAuthMode, agentCertHash, subjectDN string) *batchv1.Job {
-	// The hostname-override ConfigMap is excluded on purpose. The validator takes its hostnames
-	// from the CONNECTION_STRING and EXTERNAL_MEMBERS env vars and never reads /opt/scripts/config,
-	// and inheriting the mount breaks the non-static architecture: there database-scripts is mounted
-	// read-only, and only the StatefulSet's init container creates the nested /opt/scripts/config
-	// mountpoint. A Job has no init container, so the container fails to start with exit code 128.
 	volumes, volumeMounts := volumesAndMountsFromStatefulSet(sts, map[string]struct{}{
-		rs.GetHostNameOverrideConfigmapName(): {},
+		// The validator is not an agent, and the settings ConfigMap and override key Secret may not exist yet.
+		util.AgentSettingsVolume:        {},
+		construct.AgentAPIKeyVolumeName: {},
 	})
 
 	security := rs.GetSecurity()
@@ -177,10 +174,8 @@ func BuildJobFromStatefulSet(rs *mdbv1.MongoDB, sts *appsv1.StatefulSet, operato
 	backoffLimit := int32(0)
 	ttlSecondsAfterFinished := int32(DefaultTTLSecondsAfterFinished)
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      rs.Name + "-connectivity-check",
-			Namespace: rs.Namespace,
-		},
+		Name:      rs.Name + "-connectivity-check",
+		Namespace: rs.Namespace,
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            &backoffLimit,
 			TTLSecondsAfterFinished: &ttlSecondsAfterFinished,

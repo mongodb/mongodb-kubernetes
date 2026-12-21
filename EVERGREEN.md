@@ -1,10 +1,11 @@
 # Evergreen CI/CD Configuration Guide
 
 Each variant needs to be tagged with one or more tags referencing related build scenario:
- - pr_patch: for patches created by GitHub PRs
- - staging: for builds triggered when merging to master or release branch
- - deprecated-release: legacy release process (rebuilds/retests everything), triggered by "old-X.Y.Z" git tags. To be removed soon — see .evergreen-release.yml.
- - release-publish: new release process (publish-only, no rebuild/retest), triggered by "new-X.Y.Z" git tags. See .evergreen-release-publish.yml.
+
+- pr_patch: for patches created by GitHub PRs
+- staging: for builds triggered when merging to master or release branch
+- release-publish: publish-only release process (no rebuild/retest), triggered by matching version tags without
+  annotation-prefix selection. See .evergreen-release-publish.yml.
 
 For variants that are **only** triggered manually (patch) or by PCT we should use "manual_patch" tag.
 Examples: `migrate_all_agents`, `e2e_operator_perf` or `publish_om80_images`.
@@ -37,27 +38,31 @@ evergreen patch -p mongodb-kubernetes -a pr_patch -d "Test PR patch build" -f -y
 evergreen patch -p mongodb-kubernetes -a staging -d "Test staging build" -f -y -u --path .evergreen.yml --param BUILD_SCENARIO=staging
 ```
 
-### Legacy release scenario (deprecated, to be removed soon):
+### Release-publish scenario:
 
-Rebuilds and retests every image before publishing. Triggered when the tag annotation does NOT start with "[new]"; the CLI patch below runs the same variants. See .evergreen-release.yml.
-
-```shell
-evergreen patch -p mongodb-kubernetes -a deprecated-release -d "Test release build" -f -y -u --path .evergreen.yml --param BUILD_SCENARIO=release --param OPERATOR_VERSION=1.3.0-rc
-```
-
-### New release-publish scenario:
-
-Publishes already-promoted images straight to production — no rebuild, no retest. Triggered when the tag annotation starts with "[new]"; the CLI patch below runs the same variants. See .evergreen-release-publish.yml.
+Publishes already-promoted images straight to production — no rebuild, no retest. Matching version tags trigger this
+process without annotation-prefix selection; the CLI patch below runs the same variants. See .evergreen-release-publish.yml.
 
 ```shell
 evergreen patch -p mongodb-kubernetes -a release-publish -d "Test release-publish build" -f -y -u --path .evergreen.yml --param BUILD_SCENARIO=release --param OPERATOR_VERSION=1.3.0-rc
 ```
 
+### Evergreen project isolation for major releases
+
+Each Evergreen project tracks a different GitHub branch. Before the first release of a new major version, bump the
+tracking project's `git_tag` major-version regex in `.evergreen.yml` on the soon-to-be-next-major branch (for example,
+from `^1\.\d+\.\d+$` to `^2\.\d+\.\d+$`). This prevents the previous-major and next-major projects from both
+triggering on the same release tags. Also add the corresponding release-branch selector and full Evergreen project
+mapping to `.github/workflows/release.yml` so the release workflow targets the matching project. Make these updates on
+every major version bump.
+
 ### Release-style preflight only (no image push, no Pyxis submit)
 
-Runs the same **`preflight_release_operator_images_task_group`** as a real tag release, but **does not** run **`release_images`** (nothing is built/pushed) and sets **`preflight_submit: false`** (check only).
+Runs the same **`preflight_release_operator_images_task_group`** as a real tag release, using existing published images
+without building or pushing images, and sets **`preflight_submit: false`** (check only).
 
-You must pass versions for tags that **already exist on Quay** (typically match **`release.json`** on your branch: **`mongodbOperator`**, readiness hook versions, etc.).
+You must pass versions for tags that **already exist on Quay** (typically match **`release.json`** on your branch: *
+*`mongodbOperator`**, readiness hook versions, etc.).
 
 ```shell
 evergreen patch -p mongodb-kubernetes -a preflight_release_test \
@@ -66,45 +71,168 @@ evergreen patch -p mongodb-kubernetes -a preflight_release_test \
   --param OPERATOR_VERSION=1.8.0
 ```
 
-Adjust probe/hook params to match **`release.json`** if your project does not set them by default on patches. **`mongodb-enterprise-server`** preflight still enumerates Quay tags (same as release).
+Adjust probe/hook params to match **`release.json`** if your project does not set them by default on patches. *
+*`mongodb-enterprise-server`** preflight still enumerates Quay tags (same as release).
 
 ### Custom agent URL
 
-Pass `mdb_custom_agent_url` to override the agent version in all e2e variants (static and non-static). The URL must point to a `.tar.gz` agent tarball; the version is extracted from the filename. No `release.json` changes are needed.
+Pass `mdb_custom_agent_url` to override the agent version in all e2e variants (static and non-static). The URL must
+point to a `.tar.gz` agent tarball; the version is extracted from the filename. No `release.json` changes are needed.
 
 ```shell
 evergreen patch -p mongodb-kubernetes -a pr_patch -d "Test custom agent" -f -y -u --path .evergreen.yml \
   --param mdb_custom_agent_url=https://example.com/mongodb-mms-automation-agent-108.0.26.9047-1.rhel8_x86_64.tar.gz
 ```
 
-## E2E Test Path Filtering on PRs
+### Custom Ops Manager image
 
-Evergreen uses two levels of file-based filtering on PRs:
+Build an Ops Manager image from a custom tarball, for example from an Ops Manager patch build.
 
-- **Project-level `ignore:`** (top of `.evergreen.yml`): files that never trigger any build (e.g. `*.md`, `.github/**`, `changelog/**`). Add entries here for files that are purely non-functional.
-- **Variant-level `paths:`** (`production_code_paths` anchor in `.evergreen.yml`): controls which variants run. E2e variants use a denylist (`**` minus `ci/**` and the release config) so they skip CI-only changes but run for everything else.
-
-If your PR only touches ignored files, Evergreen sends a synthetic green status with no builds. If it touches non-ignored files that don't match the e2e `paths:`, static/lint variants still run but e2e is skipped.
-
-To trigger e2e manually on a PR:
+**1. Build the Ops Manager tarball.** From the Ops Manager repository, run the `PACKAGE_OPS_MANAGER` task of the
+`package_rpm` variant in the `ops-manager-main` project:
 
 ```shell
-evergreen patch -p mongodb-kubernetes -a pr_patch_e2e -d "Manual e2e run" -f -y -u
+evergreen patch -p ops-manager-main -v package_rpm -t PACKAGE_OPS_MANAGER -d "OM tarball for testing" -f -y
 ```
 
-To add a new file type that should never trigger any build, add it to `ignore:` in `.evergreen.yml`. To make it skip e2e but still run lint/static, add a negation to `production_code_paths` instead.
+When the task finishes, open it in Spruce, go to the **Files** tab and copy the link of the
+`mongodb-mms-<version>.tar.gz` artifact.
+
+**2. Build the image.** Pass `om_download_url` and `om_version` to the `build_om_images` task; `om_version` is the image
+tag and must be passed together with the URL.
+
+```shell
+evergreen patch -p mongodb-kubernetes -v build_om90_images -t build_om_images -d "OM image from custom tarball" -f -y \
+  --param om_download_url=https://mciuploads.s3.amazonaws.com/ops-manager-main/.../mongodb-mms-10.0.0-alpha0.489.20261106T1228Z.tar.gz \
+  --param om_version=10.0.0-alpha0.489.20261106T1228Z
+```
+
+The image is pushed to `268558157000.dkr.ecr.us-east-1.amazonaws.com/dev/mongodb-enterprise-ops-manager-ubi:<om_version>`.
+
+- Pass `--param BUILD_SCENARIO=staging` to push to the `staging` registry instead, with the same tag.
+- An existing tag in the registry is skipped (`skip-if-exists`), so pass a new `om_version` when rebuilding with a different
+  tarball.
+- `om_version` without a URL rebuilds the image of that released OM version, for example after a Dockerfile-only change.
+
+### Unreleased Ops Manager build
+
+The `build_om_dev_images` and `e2e_om_dev_kind_ubi` variants build the Ops Manager image from an unreleased
+Ops Manager build and run the licensing tests against it on every merge to master. PR patches run them with the
+`evergreen:e2e-license` label. To run them on a branch without a PR, use the patch below. The build task builds the image for the Ops Manager
+line in `OM_DEV_RELEASE_LINE` (`scripts/dev/contexts/variables/om_dev`), from the latest build of its release branch with the dev EA environment compiled in, which the
+`PACKAGE_OPS_MANAGER_EA` task publishes to the private `evg-mms-testing2` bucket. The image is tagged
+`<major>.0.0-dev-<OPERATOR_VERSION>`, the evergreen id of the run, for example `9.0.0-dev-<version_id>` in a patch. The
+`om_dev` context exports that tag as `CUSTOM_OM_VERSION` for `single_e2e.sh`.
+
+```shell
+evergreen patch -p mongodb-kubernetes -d "Test unreleased Ops Manager" -f -y -u --path .evergreen.yml \
+  -v build_om_dev_images -v e2e_om_dev_kind_ubi
+```
+
+The licensing tests are split in two tasks. `e2e_om_ops_manager_license` runs against one connected Ops
+Manager, and `e2e_om_ops_manager_license_air_gapped` runs against an Ops Manager whose proxy cannot reach EA.
+The two tasks need the Evergreen project expansions `ea_license_secret_role_arn`, `om_dev_tarball_role_arn` and
+`ea_license_gsa_secret_arn` to be set on the project, their setup steps fail without them.
+
+To test a different build, point `OPS_MANAGER_DEV_TARBALL_KEY` at the commit keyed object
+`ea/<branch>/<revision>/mongodb-mms-<version>-ea-dev.tar.gz` of that build.
+
+## PR Labels
+
+Automatic PR checks are gated by GitHub PR labels via `required_labels` on the `github_pr_aliases` entries
+in
+`.evergreen.yml` ([Evergreen docs](https://docs.devprod.prod.corp.mongodb.com/evergreen/Project-Configuration/Project-and-Distro-Settings#label-based-pr-testing)).
+The always-on checks (unit tests, pre-commit, and the OCP version drift check) run on every PR. A required GitHub
+check fails unless the PR has one of `evergreen:e2e-skip`, `evergreen:e2e-all`, `evergreen:e2e-default`,
+`evergreen:e2e-medium` or `evergreen:e2e-light`.
+
+| Label                      | Variant tag(s)       | What runs                                                                                                      |
+|----------------------------|----------------------|----------------------------------------------------------------------------------------------------------------|
+| `evergreen:e2e-skip`       | none                 | No e2e tasks; It **MUST** only be applied manually by a human engineer (see "Choosing a label") |
+| `evergreen:e2e-all`        | `e2e_test_suite`     | ~1320 tasks, every e2e variant; It **MUST** only be applied manually by a human engineer because it's extremely expensive (see "Choosing a label") |
+| `evergreen:e2e-default`    | `e2e_test_suite`     | ~540 tasks, e2e suite minus static, OM7 and race variants; close to the former default PR set                  |
+| `evergreen:e2e-medium`     | `e2e_test_suite`     | ~320 tasks tagged `e2e_medium` across static/non-static, OM 7/8/9, multi-cluster                               |
+| `evergreen:e2e-light`      | `e2e_test_suite`     | ~170 tasks tagged `e2e_light`: smallest subset (strict subset of `e2e-medium`) for most PRs                    |
+| `evergreen:e2e-static`     | `static`             | Full static matrix. Seldom used: `evergreen:e2e-static-light` is almost always the better choice; apply it only when deliberately chosen |
+| `evergreen:e2e-static-light` | `static_light`       | ~230 tasks: one static run per scenario (MDB, OM9, operator, OLM, custom domain, multi-cluster) + shared init/build; the default static choice for PRs |
+| `evergreen:e2e-non-static` | `non_static`         | Non-static e2e variants + shared init/build                                                                    |
+| `evergreen:multi-cluster`  | `multi_cluster`      | Non-static multi-cluster variants only (kind, 2 clusters, OM AppDB, OM70 upgrade, OM80 search, operator-not-in-mesh) |
+| `evergreen:e2e-cloudqa`    | `cloudqa`            | Cloud QA variants (excluding OpenShift)                                                                        |
+| `evergreen:e2e-community`  | `e2e_mco_test_suite` | Community suites (`e2e_mdb_community`, `e2e_mco_tests`)                                                        |
+| `evergreen:e2e-voyage`     | `e2e_voyage_test_suite` | Voyage tests (`e2e_voyage_kind`), without MongoDB, Ops Manager or GPU                                      |
+| `evergreen:om7`            | `om7`                | Ops Manager 7.0 variants                                                                                       |
+| `evergreen:om9`            | `om9`                | Ops Manager 9.0 variants                                                                                       |
+| `evergreen:race`           | `race`               | Race detector variant + shared init/build                                                                      |
+| `evergreen:e2e-search-images` | `e2e_test_suite !static !om7 !om9 !race !cloudqa` | 9 Envoy/OTel Search tasks tagged `e2e_search_images`; added automatically to the Search image bump PR |
+| `evergreen:e2e-license`    | `ops_manager_license` | The licensing tests against an unreleased Ops Manager build (`build_om_dev_images`, `e2e_om_dev_kind_ubi`)     |
+| `evergreen:devcontainer`   | `devcontainer`       | Devcontainer worktrees variant `e2e_mck_devcontainer_local_kind`: the `wt-ctl` tests and two markers              |
+
+Task counts are rounded PR patch sizes: the tasks selected by the label, their dependencies and the always-on checks.
+They change as tasks are added or removed.
+
+OpenShift variants (`e2e_openshift_test_suite`) are not selected by any PR label; they run on master commits and via
+the `staging` alias.
+
+`evergreen:e2e-static-light` selects the `static_light` tag and is the default static choice for a PR. `evergreen:e2e-static`
+selects the full `static` tag set. Use it only when you deliberately need every static variant: it is seldom used, and
+`evergreen:e2e-static-light` is almost always the better choice. Master runs the full set through `staging`, and
+`--alias static` runs it on demand.
+
+Labels are evaluated when the PR patch is created; adding one afterwards injects the newly-satisfied tasks into the
+existing patch in place. Removing a label is a no-op and never cancels running tasks. Variant `paths:` filtering still
+applies on top — a labeled variant whose paths don't match the PR's changed files is skipped.
+
+### Choosing a label
+
+Start with `evergreen:e2e-light` and add `e2e-medium`, `e2e-default` or a dimension label (`e2e-static-light`, `om7`, `om9`,
+`race`, ...) only when the change touches that area. For static coverage use `evergreen:e2e-static-light`. Apply
+`evergreen:e2e-static` only when you deliberately need the full static matrix: it is seldom used, and the light set is
+almost always the better choice.
+
+**Do not use `evergreen:e2e-all`.** It MUST only be applied manually by a human engineer: it schedules ~1370 tasks
+(about 2.5x `e2e-default`), runs again on every push while the label is on, and master already runs the full suite on
+every merge (plus variants `e2e-all` does not select: OpenShift, multi-arch smoke, release). AI agents and automation
+must never apply it. A human who needs the full result before merge (for example for core reconcile logic or a shared
+library used by every resource type) applies it by hand and removes it once the run has finished, so later pushes do
+not schedule the whole set again.
+
+**`evergreen:e2e-skip`** is for PRs that need no e2e run (docs, CI, tooling, etc.). It has no `.evergreen.yml` alias
+and only satisfies the required e2e label check. It MUST only be applied manually by a human engineer who has decided
+the change needs no e2e coverage. AI agents and automation must never apply it; they should ask a human to add it
+instead.
 
 ## Manual Variant Aliases
 
-Some CI variants are excluded from automatic PR runs to save compute time. These variants only run automatically on master commits but can be triggered manually when needed.
+Some CI variants are excluded from the default PR run to save compute time. These variants run on master commits and
+can be triggered manually via CLI aliases; most can also be pulled into a PR via the labels above.
 
-### Available Aliases
+### Test Suites
 
-| Alias | Description | Runs on PRs | Variants Included |
-|-------|-------------|-------------|-------------------|
-| `static` | Static container variants | Yes | `e2e_static_mdb_kind_ubi_cloudqa`, `e2e_static_multi_cluster_*`, etc. |
-| `om7` | Ops Manager 7.0 variants | **No** | `e2e_om70_kind_ubi`, `e2e_static_om70_kind_ubi`, `build_om70_images` |
-| `race` | Race detector variant | **No** | `e2e_operator_race_ubi_with_telemetry` |
+| Alias        | Description                                                   | Runs on PRs                           |
+|--------------|---------------------------------------------------------------|---------------------------------------|
+| `static_light` | Light static set: one run per scenario + shared init/build   | With `evergreen:e2e-static-light` label (default) |
+| `static`       | Full static matrix (`e2e_static_*`, shared init/build)        | With `evergreen:e2e-static` label (seldom used) |
+| `non_static` | Non-static container variants (shared init/build)             | With `evergreen:e2e-non-static` label |
+| `om7`        | Ops Manager 7.0 variants (static and non-static)              | With `evergreen:om7` label            |
+| `om9`        | Ops Manager 9.0 variants                                      | With `evergreen:om9` label            |
+| `race`       | Race detector variant                                         | With `evergreen:race` label           |
+| `voyage`     | Voyage tests variant (`e2e_voyage_kind`)                       | With `evergreen:e2e-voyage` label     |
+| `smoke_test` | Smoke e2e suite (`patch-run` tasks)                           | No                                    |
+| `cloudqa`    | Cloud QA non-static variants                                  | With `evergreen:e2e-cloudqa` label    |
+| `devcontainer` | Devcontainer worktrees variant (`e2e_mck_devcontainer_local_kind`) | With `evergreen:devcontainer` label |
+
+### Release & Housekeeping
+
+| Alias                             | Description                                                     |
+|-----------------------------------|-----------------------------------------------------------------|
+| `staging`                         | Full master-merge (staging) scenario                            |
+| `preflight_release_test`          | Release-style preflight only (no image push, no Pyxis submit)   |
+| `release-publish`                 | Publish-only release process (publishes already-promoted images) |
+| `release_specific_agent_manually` | Release a specific agent version manually                       |
+| `release_all_agents_manually`     | Release all agent versions manually                             |
+| `release_current_agents_manually` | Release the current agent versions manually                     |
+| `public_docs_snippets`            | Public docs snippets refresh (generation + PR creation)         |
+| `periodic_teardowns`              | Periodic teardown variants                                      |
 
 ### Usage
 
@@ -117,13 +245,14 @@ evergreen patch --alias om7
 # Run race detector variant
 evergreen patch --alias race
 
-# Run all static container variants (convenience alias, already runs on PRs)
+# Run all static container variants
 evergreen patch --alias static
 ```
 
 ### When to Use
 
 - **om7**: Changes affecting Ops Manager 7.0 compatibility
+- **om9**: Changes affecting Ops Manager 9.0 compatibility
 - **race**: Changes to concurrent code, goroutines, or shared state
 
 ## Quarantined Tests
@@ -141,42 +270,3 @@ ticket.
 Because of `patchable: false`, these tasks cannot be force-run in a patch — the only way to
 check whether the upstream issue is fixed is to look at the task's result on master, or
 temporarily flip `patchable: true` in a throwaway branch.
-
-## CVE Image Scanning (trivy)
-
-Every build-and-publish task runs a `trivy_scan` step (function in `.evergreen-functions.yml`)
-right after the image is pushed. The step invokes `scripts/release/trivy_scan.sh`, which
-resolves the image repository/tag the same way the build pipeline does (from `build_info.json`
-and the version env vars) and scans it with
-[trivy](https://github.com/aquasecurity/trivy) (pinned in `scripts/evergreen/setup_trivy.sh`).
-
-Where scans run:
-
-- **Staging builds** (`init_test_run` build tasks, `build_om*_images`, `release_om_and_agents`)
-  after each image is pushed by the `pipeline` function on master merges.
-- **New release process** (`release_publish` variant): after `mckci_release_publish_images`
-  publishes the promoted image set to production, each published image is scanned at its
-  production ref with a fresh vulnerability DB. Skipped when `IS_DRYRUN=true`, since dry runs
-  publish to an override registry.
-- **Legacy release process** (`release_images` variant, deprecated): after each `release_*`
-  rebuild task.
-
-PR/patch builds skip the scan by default (only `staging`/`release` build scenarios are
-scanned). To force a scan on a regular PR patch (e.g. to test a trivy/pipeline change), add
-`--param TRIVY_SCAN_FORCE=true`:
-
-```shell
-evergreen patch -p mongodb-kubernetes -a pr_patch -d "test trivy scan" -u -y --param TRIVY_SCAN_FORCE=true
-```
-
-Raw trivy JSON reports are written to `trivy-reports/` in the task working directory and
-uploaded to S3 (bucket `operator-e2e-artifacts`, same bucket/pattern as `upload_e2e_logs`) at
-`trivy-reports/${task_id}/${execution}/`, so findings remain inspectable even for tasks that
-didn't trigger a Slack notification. The upload link is available on the task page in the
-Evergreen UI (Files tab). To run a scan locally:
-
-```bash
-scripts/evergreen/setup_trivy.sh
-scripts/dev/run_python.sh scripts/release/trivy_scan.py operator --build-scenario release \
-  --version 1.5.0 --platform linux/amd64 --dry-run
-```

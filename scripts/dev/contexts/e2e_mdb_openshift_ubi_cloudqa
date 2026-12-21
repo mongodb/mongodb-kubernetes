@@ -11,6 +11,11 @@ export KUBE_ENVIRONMENT_NAME=openshift_4
 export CLUSTER_TYPE="openshift"
 export ecr_registry_needs_auth=ecr-registry
 export MANAGED_SECURITY_CONTEXT="true"
+
+# Four OpenShift variants share one cluster, so every concurrent test's
+# operator pod competes for the same CPU. The request is a scheduling
+# reservation only; the chart limit stays at 1100m.
+export MDB_OPERATOR_CPU_REQUEST=100m
 export ALWAYS_REMOVE_TESTING_NAMESPACE="true"
 export ops_manager_version="cloud_qa"
 export MDB_OPERATOR_TELEMETRY_INSTALL_CLUSTER_ROLE_INSTALLATION="false"

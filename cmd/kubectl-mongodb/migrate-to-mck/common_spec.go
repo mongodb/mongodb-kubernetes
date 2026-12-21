@@ -85,8 +85,8 @@ func buildAuthenticationConfig(ac *om.AutomationConfig, certsSecretPrefix, resou
 		}
 		if ac.Ldap.CaFileContents != "" {
 			cr.CAConfigMapRef = &corev1.ConfigMapKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: LdapCAConfigMapName},
-				Key:                  LdapCAKey,
+				Name: LdapCAConfigMapName,
+				Key:  LdapCAKey,
 			}
 		}
 		authConfig.Ldap = cr
@@ -106,8 +106,8 @@ func buildAuthenticationConfig(ac *om.AutomationConfig, certsSecretPrefix, resou
 	// LDAP agents authenticate with an external password; reference the Secret generated for it.
 	if authConfig.Agents.Mode == util.LDAP && auth.AutoPwd != "" {
 		authConfig.Agents.AutomationPasswordSecretRef = corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: LdapAgentPasswordSecretName},
-			Key:                  passwordSecretDataKey,
+			Name: LdapAgentPasswordSecretName,
+			Key:  passwordSecretDataKey,
 		}
 	}
 

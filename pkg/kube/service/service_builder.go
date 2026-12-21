@@ -85,13 +85,11 @@ func (b *builder) SetOwnerReferences(ownerReferences []metav1.OwnerReference) *b
 
 func (b *builder) Build() corev1.Service {
 	return corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            b.name,
-			Namespace:       b.namespace,
-			Labels:          b.labels,
-			OwnerReferences: b.ownerReferences,
-			Annotations:     b.annotations,
-		},
+		Name:            b.name,
+		Namespace:       b.namespace,
+		Labels:          b.labels,
+		OwnerReferences: b.ownerReferences,
+		Annotations:     b.annotations,
 		Spec: corev1.ServiceSpec{
 			PublishNotReadyAddresses: b.publishNotReady,
 			ExternalTrafficPolicy:    b.externalTrafficPolicy,

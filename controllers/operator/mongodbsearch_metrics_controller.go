@@ -15,11 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/blang/semver"
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -39,7 +37,6 @@ import (
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	omapi "github.com/mongodb/mongodb-kubernetes/controllers/om/api"
-	"github.com/mongodb/mongodb-kubernetes/controllers/operator/agents"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/project"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/secrets"
@@ -69,11 +66,6 @@ const (
 	metricsForwarderConfigHashAnnotation = "mongodb.com/metrics-forwarder-config-hash"
 	metricsForwarderLabelName            = "search-metrics-forwarder"
 
-	// metricsForwarderMinOpsManagerVersion is the minimum supported self-hosted Ops Manager version.
-	// 8.0.24 exposes the ingest endpoint too, but registering mongot hosts on it triggers a bug
-	// that prevents Ops Manager from restarting; 8.0.25 fixes it.
-	metricsForwarderMinOpsManagerVersion = "8.0.25"
-
 	// how long to wait before re-checking whether removed mongot
 	// pods have terminated so their Ops Manager hosts can be safely deregistered.
 	mongotPodTerminationRequeueIntervalSeconds = 15
@@ -102,6 +94,7 @@ type MongoDBSearchMetricsForwarderReconciler struct {
 	secretClient        secrets.SecretClient
 	watch               *watch.ResourceWatcher
 	defaultImage        string
+	imagePullPolicy     corev1.PullPolicy
 	omRequester         omAgentRequester
 	otelConfigTemplate  searchcontroller.MetricsForwarderOTelConfigTemplate
 	operatorClusterName string
@@ -110,7 +103,7 @@ type MongoDBSearchMetricsForwarderReconciler struct {
 	prepareSearch prepareSearchFuncs
 }
 
-func newMongoDBSearchMetricsForwarderReconciler(c client.Client, defaultImage string, memberClusterMap map[string]client.Client, operatorClusterName string) *MongoDBSearchMetricsForwarderReconciler {
+func newMongoDBSearchMetricsForwarderReconciler(c client.Client, defaultImage string, imagePullPolicy corev1.PullPolicy, memberClusterMap map[string]client.Client, operatorClusterName string) *MongoDBSearchMetricsForwarderReconciler {
 	clientsMap := make(map[string]kubernetesClient.Client, len(memberClusterMap))
 	for k, v := range memberClusterMap {
 		clientsMap[k] = kubernetesClient.NewClient(v)
@@ -122,6 +115,7 @@ func newMongoDBSearchMetricsForwarderReconciler(c client.Client, defaultImage st
 		secretClient:        secrets.SecretClient{KubeClient: central},
 		watch:               watch.NewResourceWatcher(),
 		defaultImage:        defaultImage,
+		imagePullPolicy:     imagePullPolicy,
 		omRequester:         omHTTPAgentRequester{},
 		otelConfigTemplate:  searchcontroller.NewMetricsForwarderOTelConfigTemplate(),
 		operatorClusterName: operatorClusterName,
@@ -288,7 +282,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) reconcileCore(ctx context.Cont
 	}
 
 	if !cleaningRemovedOperator {
-		if supported, st := r.checkOMVersionForMetricsEndpoint(mdbSearch, projectConfig, log); !supported {
+		if supported, st := r.checkOMVersionForMetricsEndpoint(ctx, mdbSearch, projectConfig, log); !supported {
 			r.deleteMetricsForwarderResourcesFromState(ctx, mdbSearch, log)
 			return st
 		}
@@ -444,10 +438,10 @@ func normalizeTopologyState(search *searchv1.MongoDBSearch, topologyState *searc
 		if entry.ClusterIndex != nil {
 			continue
 		}
-		if index, ok := specIndexByName[name]; ok {
-			entry.ClusterIndex = ptr.To(index)
+		if index, ok := specIndexByName[name]; ok { //nolint:staticcheck // SA4006 false positive on go1.26 new(expr)
+			entry.ClusterIndex = new(index)
 		} else if name == "" {
-			entry.ClusterIndex = ptr.To(0)
+			entry.ClusterIndex = new(0)
 		} else {
 			continue // unresolvable legacy entry; kept as-is
 		}
@@ -593,18 +587,23 @@ func (r *MongoDBSearchMetricsForwarderReconciler) reconcileForCluster(
 	log *zap.SugaredLogger,
 ) (pendingTerminations bool, st workflow.Status) {
 	if err := r.replicateForwarderDependencies(ctx, search, agentSecretName, projectConfig.SSLMMSCAConfigMap, w, log); err != nil {
-		return false, workflow.Failed(fmt.Errorf("cluster=%q: failed to replicate dependencies: %w", w.ClusterName, err))
+		return false, workflow.Failed(fmt.Errorf("failed to replicate dependencies: %w", err))
 	}
 
 	pending, err := r.reconcileTopologyState(ctx, search, shardNames, groupID, projectConfig, agentSecretName, w, log)
 	if err != nil {
-		return false, workflow.Failed(fmt.Errorf("cluster=%q: %w", w.ClusterName, err))
+		return false, workflow.Failed(err)
 	}
 
 	agentKeySecretName := search.MetricsForwarderAgentKeySecretNameForCluster(w.ClusterIndex)
 	caConfigMapName := ""
 	if projectConfig.SSLMMSCAConfigMap != "" {
 		caConfigMapName = search.MetricsForwarderCACertConfigMapNameForCluster(w.ClusterIndex)
+	}
+
+	mongotPodSelector, err := searchcontroller.MongotPodSelector(search, w.ClusterIndex, shardNames)
+	if err != nil {
+		return false, workflow.Failed(err)
 	}
 
 	configYAML, err := r.otelConfigTemplate.Execute(searchcontroller.MetricsForwarderConfigParams{
@@ -618,18 +617,19 @@ func (r *MongoDBSearchMetricsForwarderReconciler) reconcileForCluster(
 		MongotVersion:                     search.Status.Version,
 		MongotName:                        search.Name,
 		MongotGRPCPort:                    int(search.GetMongotGrpcPort()),
+		MongotPodSelector:                 mongotPodSelector,
 		ScrapeInterval:                    prometheusDefaultScrapeInterval,
 	})
 	if err != nil {
-		return false, workflow.Failed(fmt.Errorf("cluster=%q: failed to generate metrics forwarder config: %w", w.ClusterName, err))
+		return false, workflow.Failed(fmt.Errorf("failed to generate metrics forwarder config: %w", err))
 	}
 
 	if err := r.ensureMetricsForwarderConfigMap(ctx, search, configYAML, w, log); err != nil {
-		return false, workflow.Failed(fmt.Errorf("cluster=%q: %w", w.ClusterName, err))
+		return false, workflow.Failed(err)
 	}
 
 	if err := r.ensureMetricsForwarderDeployment(ctx, search, configYAML, groupID, agentKeySecretName, caConfigMapName, w, log); err != nil {
-		return false, workflow.Failed(fmt.Errorf("cluster=%q: %w", w.ClusterName, err))
+		return false, workflow.Failed(err)
 	}
 
 	return pending, workflow.OK()
@@ -675,13 +675,11 @@ func (r *MongoDBSearchMetricsForwarderReconciler) replicateForwarderDependencies
 		return fmt.Errorf("failed to read OM CA ConfigMap %s: %w", caConfigMapName, err)
 	}
 	destCM := corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            search.MetricsForwarderCACertConfigMapNameForCluster(w.ClusterIndex),
-			Namespace:       ns,
-			Labels:          labels,
-			OwnerReferences: w.OwnerReferences,
-		},
-		Data: caData,
+		Name:            search.MetricsForwarderCACertConfigMapNameForCluster(w.ClusterIndex),
+		Namespace:       ns,
+		Labels:          labels,
+		OwnerReferences: w.OwnerReferences,
+		Data:            caData,
 	}
 	if err := configmap.CreateOrUpdate(ctx, w.Client, destCM); err != nil {
 		return fmt.Errorf("failed to replicate OM CA ConfigMap to cluster %q: %w", w.ClusterName, err)
@@ -739,7 +737,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) resolveFromEnterpriseSource(so
 
 	return forwarderContext{
 		projectConfigMapRef: corev1.LocalObjectReference{Name: source.GetProjectConfigMapName()},
-		agentApiKeySecret:   corev1.LocalObjectReference{Name: agents.ApiKeySecretName(groupId)},
+		agentApiKeySecret:   corev1.LocalObjectReference{Name: mdbv1.AgentAPIKeySecretName(groupId)},
 	}, groupId, workflow.OK()
 }
 
@@ -753,7 +751,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) resolveGroupFromAgentKey(ctx c
 	// that's why it breaks from the convention of other agent endpoints which user the groupId as a username, it's by design.
 	authHeader := "Basic " + base64.StdEncoding.EncodeToString([]byte("apiKey:"+agentKey))
 
-	body, err := r.omRequester.RequestWithAgentAuth(projectConfig, "GET", "/agents/api/group/v1", authHeader, nil)
+	body, err := r.omRequester.RequestWithAgentAuth(ctx, projectConfig, "GET", "/agents/api/group/v1", authHeader, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to call agents group API: %w", err)
 	}
@@ -792,21 +790,21 @@ func (r *MongoDBSearchMetricsForwarderReconciler) readAgentApiKey(ctx context.Co
 // dependency so tests can stub the network without a live Ops Manager. The default implementation,
 // omHTTPAgentRequester, wraps the real Ops Manager HTTP client.
 type omAgentRequester interface {
-	RequestWithAgentAuth(projectConfig mdbv1.ProjectConfig, method, path, authHeader string, body any) ([]byte, error)
+	RequestWithAgentAuth(ctx context.Context, projectConfig mdbv1.ProjectConfig, method, path, authHeader string, body any) ([]byte, error)
 	// GetOMVersion fetches the Ops Manager version by calling the unauthenticated /unauth/versionManifest
 	// endpoint and extracting the version string from the X-MongoDB-Service-Version response header.
-	GetOMVersion(projectConfig mdbv1.ProjectConfig) (versionutil.OpsManagerVersion, error)
+	GetOMVersion(ctx context.Context, projectConfig mdbv1.ProjectConfig) (versionutil.OpsManagerVersion, error)
 }
 
 type omHTTPAgentRequester struct{}
 
-func (r omHTTPAgentRequester) RequestWithAgentAuth(projectConfig mdbv1.ProjectConfig, method, path, authHeader string, body any) ([]byte, error) {
-	respBody, _, err := newOMHTTPClient(projectConfig).RequestWithAgentAuth(method, projectConfig.BaseURL, path, authHeader, body)
+func (r omHTTPAgentRequester) RequestWithAgentAuth(ctx context.Context, projectConfig mdbv1.ProjectConfig, method, path, authHeader string, body any) ([]byte, error) {
+	respBody, _, err := newOMHTTPClient(projectConfig).RequestWithAgentAuth(ctx, method, projectConfig.BaseURL, path, authHeader, body)
 	return respBody, err
 }
 
-func (r omHTTPAgentRequester) GetOMVersion(projectConfig mdbv1.ProjectConfig) (versionutil.OpsManagerVersion, error) {
-	_, headers, err := newOMHTTPClient(projectConfig).Request("GET", projectConfig.BaseURL, "/api/public/v1.0/unauth/versionManifest", nil)
+func (r omHTTPAgentRequester) GetOMVersion(ctx context.Context, projectConfig mdbv1.ProjectConfig) (versionutil.OpsManagerVersion, error) {
+	_, headers, err := newOMHTTPClient(projectConfig).Request(ctx, "GET", projectConfig.BaseURL, "/api/public/v1.0/unauth/versionManifest", nil)
 	if err != nil {
 		return versionutil.OpsManagerVersion{}, fmt.Errorf("failed to fetch Ops Manager version manifest: %w", err)
 	}
@@ -827,12 +825,12 @@ func (r omHTTPAgentRequester) GetOMVersion(projectConfig mdbv1.ProjectConfig) (v
 //   - Unknown version or unparseable semver: Implicit → Unsupported; Explicit → Failed.
 //   - Cloud Manager connection:              Implicit → Unsupported; Explicit → Failed.
 //   - Self-hosted OM version < 8.0.25:      Implicit → Unsupported; Explicit → Failed.
-func (r *MongoDBSearchMetricsForwarderReconciler) checkOMVersionForMetricsEndpoint(mdbSearch *searchv1.MongoDBSearch, projectConfig mdbv1.ProjectConfig, log *zap.SugaredLogger) (bool, workflow.Status) {
+func (r *MongoDBSearchMetricsForwarderReconciler) checkOMVersionForMetricsEndpoint(ctx context.Context, mdbSearch *searchv1.MongoDBSearch, projectConfig mdbv1.ProjectConfig, log *zap.SugaredLogger) (bool, workflow.Status) {
 	explicit := mdbSearch.MetricsForwarderHasExplicitProjectConfig()
 
 	const disableHint = " Set '.spec.observability.metricsForwarder.mode: disabled' to silence this message"
 
-	omVersion, err := r.omRequester.GetOMVersion(projectConfig)
+	omVersion, err := r.omRequester.GetOMVersion(ctx, projectConfig)
 	if err != nil {
 		log.Warnf("Failed to fetch Ops Manager version for metrics endpoint check: %v", err)
 		return false, workflow.Pending("Checking Ops Manager version compatibility.")
@@ -866,17 +864,16 @@ func (r *MongoDBSearchMetricsForwarderReconciler) checkOMVersionForMetricsEndpoi
 		return false, workflow.Unsupported(unknownVersionMsg)
 	}
 
-	minVersion := semver.MustParse(metricsForwarderMinOpsManagerVersion)
-	if sv.GTE(minVersion) {
+	if sv.GTE(versionutil.MinOTLPMetricsOpsManagerSemver) {
 		return true, workflow.OK()
 	}
 
 	const message = "Ops Manager version %s does not support the metrics forwarding endpoint (minimum: %s)." + disableHint
 
 	if explicit {
-		return false, workflow.Failed(fmt.Errorf(message, omVersion, metricsForwarderMinOpsManagerVersion)) //nolint:staticcheck // ST1005: "Ops Manager" is a proper product name
+		return false, workflow.Failed(fmt.Errorf(message, omVersion, versionutil.MinOTLPMetricsOpsManagerVersion)) //nolint:staticcheck // ST1005: "Ops Manager" is a proper product name
 	}
-	return false, workflow.Unsupported(message, omVersion, metricsForwarderMinOpsManagerVersion)
+	return false, workflow.Unsupported(message, omVersion, versionutil.MinOTLPMetricsOpsManagerVersion)
 }
 
 // newOMHTTPClient builds an Ops Manager HTTP client honouring the project's TLS configuration.
@@ -943,7 +940,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) openTopologyStateStore(search 
 }
 
 func desiredClusterTopology(search *searchv1.MongoDBSearch, shardNames []string, w clusterWorkItem) (clusterTopologyState, error) {
-	current := clusterTopologyState{ClusterIndex: ptr.To(w.ClusterIndex)}
+	current := clusterTopologyState{ClusterIndex: new(w.ClusterIndex)}
 	if len(shardNames) > 0 {
 		current.ShardReplicas = make(map[string]int, len(shardNames))
 		for _, shardName := range shardNames {
@@ -1157,7 +1154,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) cleanupRemovedMongotPods(ctx c
 	authHeader := "Basic " + base64.StdEncoding.EncodeToString([]byte(groupID+":"+agentKey))
 	path := fmt.Sprintf("/agents/api/hosts/%s/v1/delete", groupID)
 
-	body, err := r.omRequester.RequestWithAgentAuth(projectConfig, "POST", path, authHeader, deleteHostsRequest{HostIds: hostIDs})
+	body, err := r.omRequester.RequestWithAgentAuth(ctx, projectConfig, "POST", path, authHeader, deleteHostsRequest{HostIds: hostIDs})
 	if err != nil {
 		return fmt.Errorf("failed to call delete hosts API: %w", err)
 	}
@@ -1193,17 +1190,15 @@ func (r *MongoDBSearchMetricsForwarderReconciler) cleanupRemovedMongotPods(ctx c
 // sha1(groupID + "-" + namespace + "-" + podName). The groupID is folded in so the id is globally
 // unique across all projects.
 func mongotHostID(groupID, namespace, podName string) string {
-	sum := sha1.Sum([]byte(fmt.Sprintf("%s-%s-%s", groupID, namespace, podName))) //nolint //Used to derive a stable host identifier, not for security.
+	sum := sha1.Sum(fmt.Appendf(nil, "%s-%s-%s", groupID, namespace, podName)) //nolint //Used to derive a stable host identifier, not for security.
 	return hex.EncodeToString(sum[:])
 }
 
 // ensureMetricsForwarderConfigMap creates or updates the metrics forwarder ConfigMap for one cluster.
 func (r *MongoDBSearchMetricsForwarderReconciler) ensureMetricsForwarderConfigMap(ctx context.Context, search *searchv1.MongoDBSearch, configYAML []byte, w clusterWorkItem, log *zap.SugaredLogger) error {
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      search.MetricsForwarderConfigMapNameForCluster(w.ClusterIndex),
-			Namespace: search.Namespace,
-		},
+		Name:      search.MetricsForwarderConfigMapNameForCluster(w.ClusterIndex),
+		Namespace: search.Namespace,
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, w.Client, cm, func() error {
@@ -1228,10 +1223,8 @@ func (r *MongoDBSearchMetricsForwarderReconciler) ensureMetricsForwarderDeployme
 	managedSecurityContext := env.ReadBoolOrDefault(podtemplatespec.ManagedSecurityContextEnv, false) // nolint:forbidigo
 
 	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex),
-			Namespace: search.Namespace,
-		},
+		Name:      search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex),
+		Namespace: search.Namespace,
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, w.Client, dep, func() error {
@@ -1239,7 +1232,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) ensureMetricsForwarderDeployme
 		dep.Labels = labels
 
 		dep.Spec = appsv1.DeploymentSpec{
-			Replicas: ptr.To(int32(1)),
+			Replicas: new(int32(1)),
 			Selector: &metav1.LabelSelector{
 				MatchLabels: podLabels,
 			},
@@ -1250,7 +1243,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) ensureMetricsForwarderDeployme
 						metricsForwarderConfigHashAnnotation: configHash,
 					},
 				},
-				Spec: buildMetricsForwarderPodSpec(search, agentKeySecretName, caConfigMapName, w.ClusterIndex, r.defaultImage, resources, managedSecurityContext),
+				Spec: buildMetricsForwarderPodSpec(search, agentKeySecretName, caConfigMapName, w.ClusterIndex, r.defaultImage, r.imagePullPolicy, resources, managedSecurityContext),
 			},
 		}
 
@@ -1260,6 +1253,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) ensureMetricsForwarderDeployme
 			dep.Labels = merge.StringToStringMap(dep.Labels, deploymentOverride.MetadataWrapper.Labels)
 			dep.Annotations = merge.StringToStringMap(dep.Annotations, deploymentOverride.MetadataWrapper.Annotations)
 		}
+		construct.WithOperatorImagePullSecrets()(&dep.Spec.Template)
 		// Identity labels are merged after user label overrides so users cannot
 		// detach the Deployment from its owning MongoDBSearch.
 		dep.Labels = merge.StringToStringMap(dep.Labels, labels)
@@ -1269,25 +1263,36 @@ func (r *MongoDBSearchMetricsForwarderReconciler) ensureMetricsForwarderDeployme
 		return fmt.Errorf("failed to ensure metrics forwarder Deployment: %w", err)
 	}
 	log.Infof("metrics forwarder Deployment created/updated (cluster=%q)", w.ClusterName)
+
+	if msg := deploymentReplicaFailure(dep); msg != "" {
+		return fmt.Errorf("metrics forwarder Deployment %s cannot create pods: %s", dep.Name, msg)
+	}
 	return nil
 }
 
-func buildMetricsForwarderPodSpec(search *searchv1.MongoDBSearch, agentKeySecretName, caConfigMapName string, clusterIndex int, image string, resources corev1.ResourceRequirements, managedSecurityContext bool) corev1.PodSpec {
+// deploymentReplicaFailure returns the message of the Deployment's ReplicaFailure condition, or "" if unset.
+// It is how a missing ServiceAccount shows up without needing RBAC on ServiceAccounts or Events.
+func deploymentReplicaFailure(dep *appsv1.Deployment) string {
+	for _, c := range dep.Status.Conditions {
+		if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {
+			return c.Message
+		}
+	}
+	return ""
+}
+
+func buildMetricsForwarderPodSpec(search *searchv1.MongoDBSearch, agentKeySecretName, caConfigMapName string, clusterIndex int, image string, imagePullPolicy corev1.PullPolicy, resources corev1.ResourceRequirements, managedSecurityContext bool) corev1.PodSpec {
 	volumes := []corev1.Volume{
 		{
 			Name: "metrics-forwarder-config",
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: search.MetricsForwarderConfigMapNameForCluster(clusterIndex)},
-				},
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				Name: search.MetricsForwarderConfigMapNameForCluster(clusterIndex),
 			},
 		},
 		{
 			Name: construct.AgentAPIKeyVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: agentKeySecretName,
-				},
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: agentKeySecretName,
 			},
 		},
 	}
@@ -1301,10 +1306,8 @@ func buildMetricsForwarderPodSpec(search *searchv1.MongoDBSearch, agentKeySecret
 	if caConfigMapName != "" {
 		volumes = append(volumes, corev1.Volume{
 			Name: metricsForwarderCACertVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: caConfigMapName},
-				},
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				Name: caConfigMapName,
 			},
 		})
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
@@ -1338,11 +1341,13 @@ func buildMetricsForwarderPodSpec(search *searchv1.MongoDBSearch, agentKeySecret
 	}
 
 	return corev1.PodSpec{
-		SecurityContext: podSecurityContext,
+		ServiceAccountName: util.MetricsForwarderServiceAccount,
+		SecurityContext:    podSecurityContext,
 		Containers: []corev1.Container{
 			{
 				Name:            "metrics-forwarder",
 				Image:           image,
+				ImagePullPolicy: imagePullPolicy,
 				Args:            []string{"--config", metricsForwarderConfigPath + "/" + metricsForwarderConfigFileName},
 				Env:             envVars,
 				Resources:       resources,
@@ -1492,9 +1497,9 @@ func (r *MongoDBSearchMetricsForwarderReconciler) deleteMetricsForwarderResource
 			kind string
 			obj  client.Object
 		}{
-			{"ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}},
-			{"agent-key Secret", &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderAgentKeySecretNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}},
-			{"CA ConfigMap", &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderCACertConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}},
+			{"ConfigMap", &corev1.ConfigMap{Name: search.MetricsForwarderConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}},
+			{"agent-key Secret", &corev1.Secret{Name: search.MetricsForwarderAgentKeySecretNameForCluster(w.ClusterIndex), Namespace: search.Namespace}},
+			{"CA ConfigMap", &corev1.ConfigMap{Name: search.MetricsForwarderCACertConfigMapNameForCluster(w.ClusterIndex), Namespace: search.Namespace}},
 		} {
 			_, err := searchcontroller.DeleteOwnedResource(ctx, w.Client, search, w.ClusterName, singleton.kind, metricsForwarderLabelName, singleton.obj, log)
 			deleteErr = errors.Join(deleteErr, err)
@@ -1508,7 +1513,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) deleteMetricsForwarderResource
 // gone — Ops Manager host deregistration must not run while a collector still
 // pushes.
 func deleteForwarderDeployment(ctx context.Context, search *searchv1.MongoDBSearch, w clusterWorkItem, log *zap.SugaredLogger) (bool, error) {
-	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex), Namespace: search.Namespace}}
+	dep := &appsv1.Deployment{Name: search.MetricsForwarderDeploymentNameForCluster(w.ClusterIndex), Namespace: search.Namespace}
 	return searchcontroller.DeleteOwnedResource(ctx, w.Client, search, w.ClusterName, "Deployment", metricsForwarderLabelName, dep, log,
 		client.PropagationPolicy(metav1.DeletePropagationForeground))
 }
@@ -1538,10 +1543,11 @@ func memberMongoDBSearchMetricsForwarderResourceWatches(r *MongoDBSearchMetricsF
 }
 
 // AddMongoDBSearchMetricsForwarderController registers the metrics forwarder controller with the manager.
-func AddMongoDBSearchMetricsForwarderController(ctx context.Context, mgr manager.Manager, defaultImage string, memberClusterObjectsMap map[string]runtimeCluster.Cluster, operatorClusterName string) error {
+func AddMongoDBSearchMetricsForwarderController(ctx context.Context, mgr manager.Manager, defaultImage string, imagePullPolicy corev1.PullPolicy, memberClusterObjectsMap map[string]runtimeCluster.Cluster, operatorClusterName string) error {
 	r := newMongoDBSearchMetricsForwarderReconciler(
 		mgr.GetClient(),
 		defaultImage,
+		imagePullPolicy,
 		multicluster.ClustersMapToClientMap(memberClusterObjectsMap),
 		operatorClusterName,
 	)

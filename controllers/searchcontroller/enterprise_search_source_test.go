@@ -5,9 +5,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/utils/ptr"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
@@ -35,10 +32,8 @@ func newEnterpriseSearchSource(version string, topology string, resourceType mdb
 
 	src := EnterpriseResourceSearchSource{
 		MongoDB: &mdbv1.MongoDB{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-mongodb",
-				Namespace: "test-namespace",
-			},
+			Name:      "test-mongodb",
+			Namespace: "test-namespace",
 			Spec: mdbv1.MongoDbSpec{
 				DbCommonSpec: mdbv1.DbCommonSpec{
 					Version:      version,
@@ -170,19 +165,20 @@ func TestEnterpriseResourceSearchSource_Validate(t *testing.T) {
 			topology:       mdbv1.ClusterTopologySingleCluster,
 			resourceType:   mdbv1.ReplicaSet,
 			authModes:      []string{},
-			externalDomain: ptr.To("example.com"),
+			externalDomain: new("example.com"),
 			expectError:    true,
 			expectedErrMsg: errExternalDomainNotSupported.Error(),
 		},
-		// Authentication mode tests
+		// Authentication mode tests. The SCRAM-mode requirement moved to the reconcile-level
+		// validator (validateSCRAMAuthSource): the adapter cannot see the search resource's
+		// auth mode, and an OIDC-auth search needs no SCRAM on the source.
 		{
-			name:           "No SCRAM authentication",
-			version:        "8.2.0",
-			topology:       mdbv1.ClusterTopologySingleCluster,
-			resourceType:   mdbv1.ReplicaSet,
-			authModes:      []string{"X509"},
-			expectError:    true,
-			expectedErrMsg: "MongoDBSearch requires SCRAM authentication to be enabled",
+			name:         "X509 mode only",
+			version:      "8.2.0",
+			topology:     mdbv1.ClusterTopologySingleCluster,
+			resourceType: mdbv1.ReplicaSet,
+			authModes:    []string{"X509"},
+			expectError:  false,
 		},
 		{
 			name:         "Empty authentication modes",
@@ -310,10 +306,8 @@ func TestEnterpriseResourceSearchSource_Validate(t *testing.T) {
 
 func newShardedClusterMongoDB(name, namespace string, shardCount int, version string) *mdbv1.MongoDB {
 	return &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		Name:      name,
+		Namespace: namespace,
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{
 				Version:      version,
@@ -334,12 +328,10 @@ func newShardedUnmanagedLBSearch(name, namespace, mdbName string, endpointTempla
 		}
 	}
 	return &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		Name:      name,
+		Namespace: namespace,
 		Spec: searchv1.MongoDBSearchSpec{
-			Clusters: []searchv1.ClusterSpec{{Replicas: ptr.To(int32(1)), LoadBalancer: lb}},
+			Clusters: []searchv1.ClusterSpec{{Replicas: new(int32(1)), LoadBalancer: lb}},
 			Source: &searchv1.MongoDBSource{
 				MongoDBResourceRef: &userv1.MongoDBResourceRef{
 					Name: mdbName,
@@ -451,10 +443,8 @@ func TestEnterpriseResourceSearchSource_HostSeeds(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			src := EnterpriseResourceSearchSource{
 				MongoDB: &mdbv1.MongoDB{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "test-mongodb",
-						Namespace: "test-namespace",
-					},
+					Name:      "test-mongodb",
+					Namespace: "test-namespace",
 					Spec: mdbv1.MongoDbSpec{
 						DbCommonSpec: mdbv1.DbCommonSpec{
 							ClusterDomain: c.clusterDomain,
@@ -483,7 +473,7 @@ func TestShardedInternalSearchSource_Validate(t *testing.T) {
 		},
 		{
 			name:           "SingleCluster with externalDomain",
-			externalDomain: ptr.To("example.com"),
+			externalDomain: new("example.com"),
 			expectError:    true,
 		},
 	}

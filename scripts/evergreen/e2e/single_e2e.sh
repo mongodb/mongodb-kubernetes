@@ -15,6 +15,12 @@ source scripts/funcs/operator_deployment
 
 check_env_var "TEST_NAME" "The 'TEST_NAME' must be specified to run the Operator single e2e test"
 
+# The operator and test pod use the proxy image built with this operator version.
+if [[ -z "${MDB_MONGODB_PROXY_IMAGE:-}" ]]; then
+    MDB_MONGODB_PROXY_IMAGE="${REGISTRY}/mongodb-kubernetes-mongodb-proxy:${OPERATOR_VERSION}"
+    export MDB_MONGODB_PROXY_IMAGE
+fi
+
 
 # Create a kubeconfig secret so the test pod can use kubectl / kubectl-mongodb.
 # Multi-cluster tests already do this in configure_multi_cluster_environment;
@@ -106,8 +112,16 @@ deploy_test_app() {
         "--set" "imagePullSecrets=image-registries-secret"
         "--set" "managedSecurityContext=${MANAGED_SECURITY_CONTEXT:-false}"
         "--set" "registry=${REGISTRY}"
-        "--set" "mdbDefaultArchitecture=${MDB_DEFAULT_ARCHITECTURE:-'non-static'}"
-        "--set" "clusterDomain=${CLUSTER_DOMAIN:-'cluster.local'}"
+        "--set" "mdbDefaultArchitecture=${MDB_DEFAULT_ARCHITECTURE:-non-static}"
+        "--set" "mdbStaticGAInternal=${MDB_STATIC_GA_INTERNAL:-false}"
+        "--set" "mdbDefaultImageType=${MDB_DEFAULT_IMAGE_TYPE:-}"
+        "--set" "mongodbProxyImage=${MDB_MONGODB_PROXY_IMAGE:-}"
+        "--set" "clusterDomain=${CLUSTER_DOMAIN:-cluster.local}"
+        "--set" "kindMetallbRanges.single=${KIND_METALLB_RANGE_SINGLE}"
+        "--set" "kindMetallbRanges.operator=${KIND_METALLB_RANGE_OPERATOR}"
+        "--set" "kindMetallbRanges.cluster_1=${KIND_METALLB_RANGE_CLUSTER_1}"
+        "--set" "kindMetallbRanges.cluster_2=${KIND_METALLB_RANGE_CLUSTER_2}"
+        "--set" "kindMetallbRanges.cluster_3=${KIND_METALLB_RANGE_CLUSTER_3}"
         "--set" "cognito_user_pool_id=${cognito_user_pool_id}"
         "--set" "cognito_workload_federation_client_id=${cognito_workload_federation_client_id}"
         "--set" "cognito_user_name=${cognito_user_name}"
@@ -115,6 +129,11 @@ deploy_test_app() {
         "--set" "cognito_user_password=${cognito_user_password}"
         "--set" "cognito_workload_url=${cognito_workload_url}"
         "--set" "cognito_workload_user_id=${cognito_workload_user_id}"
+        "--set" "oidc_provider=${oidc_provider:-cognito}"
+        "--set" "auth0_issuer=${auth0_issuer:-}"
+        "--set" "auth0_client_id=${auth0_client_id:-}"
+        "--set" "auth0_client_secret=${auth0_client_secret:-}"
+        "--set" "auth0_audience=${auth0_audience:-}"
         "--set" "helm.oci.version=${helm_oci_version}"
         "--set" "helm.oci.registry=${helm_oci_registry}"
         "--set" "helm.oci.repository=${helm_oci_repository}"

@@ -20,12 +20,10 @@ type PersistenceConfigBuilder struct {
 // NewPodSpecWrapperBuilder returns the builder with some default values, used in tests mostly
 func NewPodSpecWrapperBuilder() *PodSpecWrapperBuilder {
 	spec := MongoDbPodSpec{
-		ContainerResourceRequirements: ContainerResourceRequirements{
-			CpuLimit:       "1.0",
-			CpuRequests:    "0.5",
-			MemoryLimit:    "500M",
-			MemoryRequests: "400M",
-		},
+		CpuLimit:       "1.0",
+		CpuRequests:    "0.5",
+		MemoryLimit:    "500M",
+		MemoryRequests: "400M",
 		PodTemplateWrapper: v1.PodTemplateSpecWrapper{PodTemplate: &corev1.PodTemplateSpec{
 			Spec: corev1.PodSpec{
 				Affinity: &corev1.Affinity{
@@ -38,13 +36,6 @@ func NewPodSpecWrapperBuilder() *PodSpecWrapperBuilder {
 		MongoDbPodSpec: spec,
 		Default:        NewPodSpecWithDefaultValues(),
 	}}
-}
-
-func NewPodSpecWrapperBuilderFromSpec(spec *MongoDbPodSpec) *PodSpecWrapperBuilder {
-	if spec == nil {
-		return &PodSpecWrapperBuilder{PodSpecWrapper{}}
-	}
-	return &PodSpecWrapperBuilder{PodSpecWrapper{MongoDbPodSpec: *spec}}
 }
 
 func NewEmptyPodSpecWrapperBuilder() *PodSpecWrapperBuilder {
@@ -90,11 +81,6 @@ func (p *PodSpecWrapperBuilder) SetNodeAffinity(affinity corev1.NodeAffinity) *P
 
 func (p *PodSpecWrapperBuilder) SetPodAntiAffinityTopologyKey(topologyKey string) *PodSpecWrapperBuilder {
 	p.spec.PodAntiAffinityTopologyKey = topologyKey
-	return p
-}
-
-func (p *PodSpecWrapperBuilder) SetPodTemplate(template *corev1.PodTemplateSpec) *PodSpecWrapperBuilder {
-	p.spec.PodTemplateWrapper.PodTemplate = template
 	return p
 }
 

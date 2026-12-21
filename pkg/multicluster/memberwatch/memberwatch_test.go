@@ -13,8 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	apiv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	mdbmulti "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
@@ -356,11 +354,9 @@ func TestAddAndRemoveFailedClusterAnnotation(t *testing.T) {
 	require.NoError(t, apiv1.AddToScheme(scheme))
 
 	mrs := &mdbmulti.MongoDBMultiCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mdbmc",
-			Namespace: "ns",
-		},
-		Spec: mdbmulti.MongoDBMultiSpec{},
+		Name:      "mdbmc",
+		Namespace: "ns",
+		Spec:      mdbmulti.MongoDBMultiSpec{},
 	}
 	mrs.Spec.ClusterSpecList = mdb.ClusterSpecList{
 		{ClusterName: "cluster1", Members: 2},

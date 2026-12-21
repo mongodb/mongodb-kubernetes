@@ -21,17 +21,24 @@ func (p Collection) GetHash() (string, error) {
 	// this relies on the implementation detail that json.Marshal sorts the keys
 	// in a map when performing the serialisation, thus resulting in a
 	// deterministic representation of the struct
+	// #nosec G117 -- Marshaled PEM (including private-key bytes) is only in-memory hash input; it is not logged or persisted.
 	jsonBytes, err := json.Marshal(p.PemFiles)
 	if err != nil {
 		// this should never happen
 		return "", xerrors.Errorf("could not marshal PEM files to JSON: %w", err)
 	}
-	hashBytes := sha256.Sum256(jsonBytes)
+	return HashBytes(jsonBytes), nil
+}
+
+// HashBytes returns the sha256 of data encoded as base32 without padding. This is the scheme
+// used to name hash-keyed PEM files, so the result is always a valid file name.
+func HashBytes(data []byte) string {
+	hashBytes := sha256.Sum256(data)
 
 	// base32 encoding without padding (i.e. no '=' character) is used as this
 	// guarantees a strictly alphanumeric output. Since the result is a hash, and
 	// thus needs not be reversed, removing the padding is not an issue.
-	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(hashBytes[:]), nil
+	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(hashBytes[:])
 }
 
 // NewCollection creates a new Pem Collection with an initialized empty map.
@@ -82,27 +89,6 @@ func (p Collection) MergeEntry(hostname string, pem File) {
 	}
 }
 
-// Merge combines all Pem Files into a map[string]string.
-func (p *Collection) Merge() map[string]string {
-	result := make(map[string]string)
-
-	for k, v := range p.PemFiles {
-		result[k+"-pem"] = v.String()
-	}
-
-	return result
-}
-
-// MergeWith merges the provided entry into this Collection.
-func (p *Collection) MergeWith(data map[string][]byte) map[string]string {
-	for k, v := range data {
-		hostname := strings.TrimSuffix(k, "-pem")
-		p.MergeEntry(hostname, NewFileFrom(string(v)))
-	}
-
-	return p.Merge()
-}
-
 func (p File) ParseCertificate() ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	for block, rest := pem.Decode([]byte(p.Certificate)); block != nil; block, rest = pem.Decode(rest) {
@@ -132,11 +118,11 @@ type File struct {
 func NewFileFrom(data string) File {
 	parts := separatePemFile(data)
 	privateKey := ""
-	certificate := ""
+	var certificate strings.Builder
 
 	for _, el := range parts {
 		if strings.Contains(el, "BEGIN CERTIFICATE") {
-			certificate += el
+			certificate.WriteString(el)
 		} else if strings.Contains(el, "PRIVATE KEY") {
 			privateKey = el
 		}
@@ -144,7 +130,7 @@ func NewFileFrom(data string) File {
 
 	return File{
 		PrivateKey:  privateKey,
-		Certificate: certificate,
+		Certificate: certificate.String(),
 	}
 }
 

@@ -15,24 +15,26 @@ import (
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
+	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status/pvc"
+	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/backup"
 	"github.com/mongodb/mongodb-kubernetes/controllers/om/process"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/certs"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/connectionstringsecret"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct/scalers/interfaces"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/controlledfeature"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/secrets"
@@ -106,6 +108,53 @@ func TestReconcileCreateShardedCluster(t *testing.T) {
 	mockedConn.CheckNumberOfUpdateRequests(t, 2)
 	// we don't remove hosts from monitoring if there is no scale down
 	mockedConn.CheckOperationsDidntHappen(t, reflect.ValueOf(mockedConn.GetHosts), reflect.ValueOf(mockedConn.RemoveHost))
+}
+
+// The credential hash is computed per tier before its options are built, so rotating the key must
+// reach the config server, mongos and shard pod templates through the WithAgentCredentialHash option.
+func TestShardedClusterAgentCredentialHashTracksKeySecret(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().Build()
+	reconciler, _, kubeClient, _, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
+	require.NoError(t, err)
+	statefulSets := []string{sc.ConfigRsName(), sc.MongosRsName(), sc.ShardName(0)}
+
+	appliedHashes := func() map[string]string {
+		hashes := map[string]string{}
+		for _, name := range statefulSets {
+			sts := &appsv1.StatefulSet{}
+			require.NoError(t, kubeClient.Get(ctx, kube.ObjectKey(sc.Namespace, name), sts))
+			hash := sts.Spec.Template.Annotations[util.AgentSettingsHash]
+			require.NotEmpty(t, hash, name)
+			hashes[name] = hash
+		}
+		return hashes
+	}
+
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	before := appliedHashes()
+
+	keySecret := &corev1.Secret{}
+	require.NoError(t, kubeClient.Get(ctx, kube.ObjectKey(sc.Namespace, mdbv1.AgentAPIKeySecretName(om.TestGroupID)), keySecret))
+	keySecret.Data[util.OmAgentApiKey] = []byte("rotated-key")
+	require.NoError(t, kubeClient.UpdateSecret(ctx, *keySecret))
+
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	after := appliedHashes()
+
+	for _, name := range statefulSets {
+		assert.NotEqual(t, before[name], after[name], name)
+	}
+}
+
+func TestShardedClusterReconcileRegistersDeploymentTelemetryMapping(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().Build()
+	sc.SetUID(types.UID("sharded-cluster-uid"))
+	reconciler, _, kubeClient, _, err := defaultShardedClusterReconcilerWithConnectionFactory(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic, monitoringMappingConnectionFactory())
+	require.NoError(t, err)
+
+	runReconcileAndRequireMonitoringMapping(ctx, t, reconciler, reconciler.ReconcileCommonController, kubeClient, sc, sc.GetShardedClusterName())
 }
 
 // TestReconcileCreateSingleClusterShardedClusterWithNoServiceMeshSimplest assumes only Services for Mongos
@@ -203,7 +252,7 @@ func TestShardedClusterRace(t *testing.T) {
 		WithObjects(mock.GetDefaultResources()...).
 		Build()
 
-	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", architectures.NonStatic, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay)
+	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
 
 	testConcurrentReconciles(ctx, t, fakeClient, reconciler, sc1, sc2, sc3)
 }
@@ -323,12 +372,197 @@ func TestShardedClusterReconcileContainerImagesWithStaticArchitecture(t *testing
 			assert.NoError(t, err)
 
 			assert.Len(t, sts.Spec.Template.Spec.InitContainers, 0)
-			require.Len(t, sts.Spec.Template.Spec.Containers, 3)
+			require.Len(t, sts.Spec.Template.Spec.Containers, 2)
 
 			// Version from OM
 			VerifyStaticContainers(t, sts.Spec.Template.Spec.Containers)
 		})
 	}
+}
+
+func TestShardedClusterReconcileContainerImageType(t *testing.T) {
+	testCases := []struct {
+		name             string
+		defaultImageType architectures.ImageType
+		annotations      map[string]string
+	}{
+		{
+			name:             "global slim image type",
+			defaultImageType: architectures.ImageTypeUBI9Slim,
+		},
+		{
+			name:             "annotation overrides global image type",
+			defaultImageType: architectures.ImageTypeUBI9,
+			annotations: map[string]string{
+				architectures.ContainerImageTypeAnnotation: string(architectures.ImageTypeUBI9Slim),
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			relatedImageEnv := fmt.Sprintf("RELATED_IMAGE_%s_8_0_23_ubi9_slim", util.MongodbImageEnv)
+			imageUrlsMock := images.ImageUrls{
+				util.AgentImageUrlEnv: "quay.io/mongodb/mongodb-agent",
+				util.MongodbImageEnv:  "quay.io/mongodb/mongodb-enterprise-server",
+				relatedImageEnv:       "quay.io/mongodb/mongodb-enterprise-server:@sha256:MONGODB_DATABASE_SLIM",
+			}
+
+			ctx := context.Background()
+			sc := test.DefaultClusterBuilder().SetVersion("8.0.23").SetShardCountSpec(1).Build()
+			sc.SetAnnotations(tc.annotations)
+			reconciler, _, kubeClient, omConnectionFactory, err := defaultShardedClusterReconciler(ctx, imageUrlsMock, "", "", sc, nil, testBackupEnableDelay, architectures.Static)
+			require.NoError(t, err)
+			reconciler.defaultImageType = tc.defaultImageType
+			omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+				connection.(*om.MockedOmConnection).SetAgentVersion("12.0.30.7791-1", "")
+			})
+
+			checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+
+			for _, stsName := range []string{sc.ConfigRsName(), sc.MongosRsName(), sc.ShardName(0)} {
+				sts := &appsv1.StatefulSet{}
+				err := kubeClient.Get(ctx, kube.ObjectKey(sc.Namespace, stsName), sts)
+				require.NoError(t, err)
+				assert.Equal(t, imageUrlsMock[relatedImageEnv], findContainerImage(sts.Spec.Template.Spec.Containers, util.DatabaseContainerName), stsName)
+			}
+		})
+	}
+}
+
+func TestShardedClusterContainerImageTypeRejection(t *testing.T) {
+	ctx := context.Background()
+	imageURLs := images.ImageUrls{
+		util.AgentImageUrlEnv: "quay.io/mongodb/mongodb-agent",
+		util.MongodbImageEnv:  "quay.io/mongodb/mongodb-enterprise-server",
+	}
+	for _, inherited := range []bool{false, true} {
+		t.Run(fmt.Sprintf("inherited=%t", inherited), func(t *testing.T) {
+			sc := test.DefaultClusterBuilder().SetVersion("8.0.23").SetShardCountSpec(1).Build()
+			reconciler, _, cl, factory, err := defaultShardedClusterReconciler(ctx, imageURLs, "", "", sc, nil, testBackupEnableDelay, architectures.Static)
+			require.NoError(t, err)
+			reconciler.defaultImageType = architectures.ImageTypeUBI9
+			if inherited {
+				reconciler.defaultImageType = architectures.ImageTypeUBI8
+			}
+			if !inherited {
+				sc.SetAnnotations(map[string]string{architectures.ContainerImageTypeAnnotation: "ubi8"})
+				require.NoError(t, cl.Update(ctx, sc))
+			}
+			connections := 0
+			factory.SetPostCreateHook(func(connection om.Connection) {
+				connections++
+				connection.(*om.MockedOmConnection).SetAgentVersion("12.0.30.7791-1", "")
+			})
+			checkReconcileFailed(ctx, t, reconciler, sc, false, "not supported with static architecture", cl)
+			assert.Zero(t, connections, "validation must run before connecting to Ops Manager")
+			statefulSets := &appsv1.StatefulSetList{}
+			require.NoError(t, cl.List(ctx, statefulSets))
+			require.Empty(t, statefulSets.Items)
+
+			sc.SetAnnotations(map[string]string{architectures.ContainerImageTypeAnnotation: "ubi9-slim"})
+			require.NoError(t, cl.Update(ctx, sc))
+			checkReconcileSuccessful(ctx, t, reconciler, sc, cl)
+			require.NoError(t, cl.List(ctx, statefulSets))
+			require.NotEmpty(t, statefulSets.Items)
+			before := statefulSets.DeepCopy()
+			deployment, err := factory.GetConnection().ReadDeployment(ctx)
+			require.NoError(t, err)
+			beforeDeployment, err := json.Marshal(deployment)
+			require.NoError(t, err)
+
+			sc.SetAnnotations(map[string]string{architectures.ContainerImageTypeAnnotation: "ubi8"})
+			require.NoError(t, cl.Update(ctx, sc))
+			checkReconcileFailed(ctx, t, reconciler, sc, false, "not supported with static architecture", cl)
+			for _, previous := range before.Items {
+				current := &appsv1.StatefulSet{}
+				require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(&previous), current))
+				assert.Equal(t, previous.Spec, current.Spec, previous.Name)
+			}
+			deployment, err = factory.GetConnection().ReadDeployment(ctx)
+			require.NoError(t, err)
+			afterDeployment, err := json.Marshal(deployment)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(beforeDeployment), string(afterDeployment))
+		})
+	}
+}
+
+func TestShardedClusterContainerImageTypeAnnotationWarning(t *testing.T) {
+	testCases := []struct {
+		name                string
+		defaultArchitecture architectures.DefaultArchitecture
+		imageType           string
+		wantWarning         bool
+	}{
+		{
+			name:                "supported annotation on static has no warning",
+			defaultArchitecture: architectures.Static,
+			imageType:           string(architectures.ImageTypeUBI9Slim),
+		},
+		{
+			name:                "unsupported annotation on static warns",
+			defaultArchitecture: architectures.Static,
+			imageType:           "ubi9slim",
+			wantWarning:         true,
+		},
+		{
+			name:                "annotation on non-static warns",
+			defaultArchitecture: architectures.NonStatic,
+			imageType:           string(architectures.ImageTypeUBI9Slim),
+			wantWarning:         true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			imageUrlsMock := images.ImageUrls{
+				util.AgentImageUrlEnv: "quay.io/mongodb/mongodb-agent",
+				util.MongodbImageEnv:  "quay.io/mongodb/mongodb-enterprise-server",
+			}
+			sc := test.DefaultClusterBuilder().SetShardCountSpec(1).Build()
+			sc.SetAnnotations(map[string]string{architectures.ContainerImageTypeAnnotation: tc.imageType})
+			reconciler, _, kubeClient, omConnectionFactory, err := defaultShardedClusterReconciler(ctx, imageUrlsMock, "", "", sc, nil, testBackupEnableDelay, tc.defaultArchitecture)
+			require.NoError(t, err)
+			omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+				connection.(*om.MockedOmConnection).SetAgentVersion("12.0.30.7791-1", "")
+			})
+
+			checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+
+			assert.Equal(t, tc.wantWarning, hasContainerImageTypeWarning(sc.Status.Warnings), "status warnings: %v", sc.Status.Warnings)
+		})
+	}
+}
+
+func TestShardedClusterStatusWarningsAreClearedAndNotAccumulated(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().SetShardCountSpec(1).Build()
+	sc.SetAnnotations(map[string]string{architectures.ContainerImageTypeAnnotation: "fake-invalid-container-image-type-1"})
+	reconciler, _, kubeClient, _, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.Static)
+	require.NoError(t, err)
+
+	countImageTypeWarnings := func() int {
+		count := 0
+		for _, warning := range sc.Status.Warnings {
+			if hasContainerImageTypeWarning([]status.Warning{warning}) {
+				count++
+			}
+		}
+		return count
+	}
+
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	assert.Equal(t, 1, countImageTypeWarnings(), "status warnings: %v", sc.Status.Warnings)
+
+	sc.SetAnnotations(map[string]string{architectures.ContainerImageTypeAnnotation: "fake-invalid-container-image-type-2"})
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	assert.Equal(t, 1, countImageTypeWarnings(), "changed warning must replace the old one: %v", sc.Status.Warnings)
+
+	sc.SetAnnotations(nil)
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	assert.Equal(t, 0, countImageTypeWarnings(), "warning must be cleared once its cause is fixed: %v", sc.Status.Warnings)
 }
 
 func TestReconcilePVCResizeShardedCluster(t *testing.T) {
@@ -341,7 +575,7 @@ func TestReconcilePVCResizeShardedCluster(t *testing.T) {
 				Storage: "1Gi",
 			},
 		}
-		sc.Spec.Persistent = util.BooleanRef(true)
+		sc.Spec.Persistent = new(true)
 		sc.Spec.ConfigSrvPodSpec.Persistence = &persistence
 		sc.Spec.ShardPodSpec.Persistence = &persistence
 		reconciler, _, c, _, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
@@ -486,12 +720,10 @@ func createPVCs(t *testing.T, sts appsv1.StatefulSet, c client.Writer) []corev1.
 	for i := 0; i < int(*sts.Spec.Replicas); i++ {
 		pvcName := fmt.Sprintf("%s-%s-%d", sts.Spec.VolumeClaimTemplates[0].Name, sts.Name, i)
 		p := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      pvcName,
-				Namespace: sts.Namespace,
-				Labels:    sts.Spec.Template.Labels,
-			},
-			Spec: sts.Spec.VolumeClaimTemplates[0].Spec,
+			Name:      pvcName,
+			Namespace: sts.Namespace,
+			Labels:    sts.Spec.Template.Labels,
+			Spec:      sts.Spec.VolumeClaimTemplates[0].Spec,
 		}
 		err := c.Create(context.TODO(), p)
 		require.NoError(t, err)
@@ -525,6 +757,29 @@ func TestAddDeleteShardedCluster(t *testing.T) {
 		reflect.ValueOf(mockedOmConnection.GetHosts), reflect.ValueOf(mockedOmConnection.RemoveHost))
 }
 
+// TestDeleteShardedClusterDoesNotRecreateTheStateConfigMap verifies that the
+// deletion path reads the deployment state without writing it. A write would
+// recreate the state ConfigMap, and Kubernetes rejects that create in a
+// terminating namespace, which would keep the finalizer.
+func TestDeleteShardedClusterDoesNotRecreateTheStateConfigMap(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().Build()
+
+	reconciler, _, clusterClient, _, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
+	require.NoError(t, err)
+
+	checkReconcileSuccessful(ctx, t, reconciler, sc, clusterClient)
+
+	stateConfigMapKey := kube.ObjectKey(sc.Namespace, sc.Name+"-state")
+	require.NoError(t, clusterClient.Get(ctx, stateConfigMapKey, &corev1.ConfigMap{}))
+	require.NoError(t, clusterClient.Delete(ctx, &corev1.ConfigMap{Name: stateConfigMapKey.Name, Namespace: stateConfigMapKey.Namespace}))
+
+	require.NoError(t, reconciler.OnDelete(ctx, sc, zap.S()))
+
+	err = clusterClient.Get(ctx, stateConfigMapKey, &corev1.ConfigMap{})
+	require.True(t, errors.IsNotFound(err), "the deletion path must not recreate the state config map")
+}
+
 // TestDeleteShardedClusterWithExternalMembers verifies that deleting a hybrid (mid-migration)
 // sharded cluster leaves the Ops Manager automation config and monitored hosts intact, so the
 // still-running VM deployment survives. Only feature controls are cleared.
@@ -548,7 +803,7 @@ func TestDeleteShardedClusterWithExternalMembers(t *testing.T) {
 
 	mockedOmConnection := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
 
-	hostsBefore, err := mockedOmConnection.GetHosts()
+	hostsBefore, err := mockedOmConnection.GetHosts(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, hostsBefore.Results, "precondition: the sharded cluster is monitored in OM")
 
@@ -557,13 +812,13 @@ func TestDeleteShardedClusterWithExternalMembers(t *testing.T) {
 	require.NoError(t, reconciler.OnDelete(ctx, sc, zap.S()))
 
 	// The sharded cluster and its processes must still be in the automation config.
-	d, err := mockedOmConnection.ReadDeployment()
+	d, err := mockedOmConnection.ReadDeployment(ctx)
 	require.NoError(t, err)
 	assert.NotEmpty(t, d.GetProcessNames(om.ShardedCluster{}, sc.GetShardedClusterName()),
 		"sharded cluster processes must stay in the automation config")
 
 	// Monitoring must be untouched.
-	hostsAfter, err := mockedOmConnection.GetHosts()
+	hostsAfter, err := mockedOmConnection.GetHosts(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, hostsBefore.Results, hostsAfter.Results, "monitored hosts must not be deregistered")
 
@@ -573,7 +828,7 @@ func TestDeleteShardedClusterWithExternalMembers(t *testing.T) {
 		reflect.ValueOf(mockedOmConnection.RemoveHost))
 
 	// Feature controls must have been cleared.
-	cf, err := mockedOmConnection.GetControlledFeature()
+	cf, err := mockedOmConnection.GetControlledFeature(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, util.OperatorName, cf.ManagementSystem.Name)
 	assert.NotNil(t, cf.Policies)
@@ -626,9 +881,7 @@ func TestGetShardNameToShardIdxMap(t *testing.T) {
 				sc: sc,
 				deploymentState: &ShardedClusterDeploymentState{
 					Status: &mdbv1.MongoDbStatus{
-						MongodbShardedClusterSizeConfig: status.MongodbShardedClusterSizeConfig{
-							ShardCount: tt.statusShardCount,
-						},
+						ShardCount: tt.statusShardCount,
 					},
 				},
 			}
@@ -680,7 +933,7 @@ func TestUpdateOmDeploymentShardedCluster_HostsRemovedFromMonitoring(t *testing.
 	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
 		// the initial deployment we create should have all processes
 		deployment := createDeploymentFromShardedCluster(t, sc)
-		if _, err := connection.UpdateDeployment(deployment); err != nil {
+		if _, err := connection.UpdateDeployment(ctx, deployment); err != nil {
 			panic(err)
 		}
 		connection.(*om.MockedOmConnection).AddHosts(deployment.GetAllHostnames())
@@ -689,13 +942,13 @@ func TestUpdateOmDeploymentShardedCluster_HostsRemovedFromMonitoring(t *testing.
 
 	// updateOmDeploymentShardedCluster checks an element from ac.Auth.DeploymentAuthMechanisms
 	// so we need to ensure it has a non-nil value. An empty list implies no authentication
-	_ = omConnectionFactory.GetConnection().ReadUpdateAutomationConfig(func(ac *om.AutomationConfig) error {
+	_ = omConnectionFactory.GetConnection().ReadUpdateAutomationConfig(ctx, func(ac *om.AutomationConfig) error {
 		ac.Auth.DeploymentAuthMechanisms = []string{}
 		return nil
 	}, nil)
 
 	mockOm := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
-	assert.Equal(t, workflow.OK(), reconcileHelper.updateOmDeploymentShardedCluster(ctx, mockOm, scScaledDown, deploymentOptions{podEnvVars: &env.PodEnvVars{ProjectID: "abcd"}}, false, zap.S()))
+	assert.Equal(t, workflow.OK(), reconcileHelper.updateOmDeploymentShardedCluster(ctx, mockOm, scScaledDown, deploymentOptions{podEnvVars: &env.PodEnvVars{ProjectID: "abcd"}}, false, true, zap.S()))
 
 	mockOm.CheckOrderOfOperations(t, reflect.ValueOf(mockOm.ReadUpdateDeployment), reflect.ValueOf(mockOm.RemoveHost))
 
@@ -707,6 +960,70 @@ func TestUpdateOmDeploymentShardedCluster_HostsRemovedFromMonitoring(t *testing.
 		firstConfig + fmt.Sprintf(".%s-cs.mongodb.svc.cluster.local", scScaledDown.Name),
 		firstMongos + fmt.Sprintf(".%s-svc.mongodb.svc.cluster.local", scScaledDown.Name),
 	})
+}
+
+func TestUpdateOmDeploymentShardedCluster_HostsRemovedFromMonitoringOnShardRemoval(t *testing.T) {
+	ctx := context.Background()
+
+	initialState := MultiClusterShardedScalingStep{
+		shardCount: 3,
+		shardDistribution: map[string]int{
+			multicluster.LegacyCentralClusterName: 3,
+		},
+		mongosDistribution: map[string]int{
+			multicluster.LegacyCentralClusterName: 1,
+		},
+		configServerDistribution: map[string]int{
+			multicluster.LegacyCentralClusterName: 3,
+		},
+	}
+
+	sc := test.DefaultClusterBuilder().
+		SetShardCountSpec(3).
+		SetMongodsPerShardCountSpec(3).
+		SetConfigServerCountSpec(3).
+		SetMongosCountSpec(1).
+		Build()
+
+	scScaledDown := test.DefaultClusterBuilder().
+		SetShardCountSpec(2).
+		SetMongodsPerShardCountSpec(3).
+		SetConfigServerCountSpec(3).
+		SetMongosCountSpec(1).
+		Build()
+
+	omConnectionFactory := om.NewCachedOMConnectionFactoryWithInitializedConnection(om.NewMockedOmConnection(createDeploymentFromShardedCluster(t, sc)))
+	kubeClient, _ := mock.NewDefaultFakeClient(scScaledDown)
+	assert.NoError(t, createMockStateConfigMap(kubeClient, mock.TestNamespace, scScaledDown.Name, initialState))
+	_, reconcileHelper, err := newShardedClusterReconcilerFromResource(ctx, nil, "", "", scScaledDown, nil, kubeClient, omConnectionFactory, testBackupEnableDelay, architectures.NonStatic)
+	assert.NoError(t, err)
+
+	omConnectionFactory.SetPostCreateHook(func(connection om.Connection) {
+		deployment := createDeploymentFromShardedCluster(t, sc)
+		if _, err := connection.UpdateDeployment(ctx, deployment); err != nil {
+			panic(err)
+		}
+		connection.(*om.MockedOmConnection).AddHosts(deployment.GetAllHostnames())
+		connection.(*om.MockedOmConnection).CleanHistory()
+	})
+
+	_ = omConnectionFactory.GetConnection().ReadUpdateAutomationConfig(ctx, func(ac *om.AutomationConfig) error {
+		ac.Auth.DeploymentAuthMechanisms = []string{}
+		return nil
+	}, nil)
+
+	mockOm := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+	assert.Equal(t, workflow.OK(), reconcileHelper.updateOmDeploymentShardedCluster(ctx, mockOm, scScaledDown, deploymentOptions{podEnvVars: &env.PodEnvVars{ProjectID: "abcd"}}, false, true, zap.S()))
+
+	mockOm.CheckOrderOfOperations(t, reflect.ValueOf(mockOm.ReadUpdateDeployment), reflect.ValueOf(mockOm.RemoveHost))
+
+	removedShardStsName := sc.ShardName(2)
+	removedShardHostnames := make([]string, 3)
+	for i := range 3 {
+		removedShardHostnames[i] = fmt.Sprintf("%s-%d.%s-sh.%s.svc.cluster.local", removedShardStsName, i, scScaledDown.ShardServiceName(), mock.TestNamespace)
+	}
+
+	mockOm.CheckMonitoredHostsRemoved(t, removedShardHostnames)
 }
 
 // CLOUDP-32765: checks that pod anti affinity rule spreads mongods inside one shard, not inside all shards
@@ -802,7 +1119,9 @@ func TestShardedCluster_NeedToPublishState(t *testing.T) {
 
 	allConfigs := reconcilerHelper.getAllConfigs(ctx, *sc, getEmptyDeploymentOptions(), zap.S())
 
-	assert.False(t, anyStatefulSetNeedsToPublishStateToOM(ctx, *sc, clusterClient, reconcilerHelper.deploymentState.LastAchievedSpec, allConfigs, architectures.NonStatic, zap.S()))
+	order, err := anyStatefulSetNeedsToPublishStateToOM(ctx, *sc, reconcilerHelper.deploymentState.LastAchievedSpec, allConfigs, architectures.NonStatic, zap.S())
+	require.NoError(t, err)
+	assert.False(t, order.publishFirst)
 
 	// attempting to set tls to false
 	require.NoError(t, clusterClient.Get(ctx, kube.ObjectKeyFromApiObject(sc), sc))
@@ -814,7 +1133,9 @@ func TestShardedCluster_NeedToPublishState(t *testing.T) {
 
 	// Ops Manager state needs to be published first as we want to reach goal state before unmounting certificates
 	allConfigs = reconcilerHelper.getAllConfigs(ctx, *sc, getEmptyDeploymentOptions(), zap.S())
-	assert.True(t, anyStatefulSetNeedsToPublishStateToOM(ctx, *sc, clusterClient, reconcilerHelper.deploymentState.LastAchievedSpec, allConfigs, architectures.NonStatic, zap.S()))
+	order, err = anyStatefulSetNeedsToPublishStateToOM(ctx, *sc, reconcilerHelper.deploymentState.LastAchievedSpec, allConfigs, architectures.NonStatic, zap.S())
+	require.NoError(t, err)
+	assert.True(t, order.publishFirst)
 }
 
 func TestShardedCustomPodSpecTemplate(t *testing.T) {
@@ -993,22 +1314,22 @@ func TestShardedCustomPodStaticSpecTemplate(t *testing.T) {
 	assertPodSpecSts(t, &statefulSetScConfig, configSrvPodSpec.NodeName, configSrvPodSpec.Hostname, configSrvPodSpec.RestartPolicy, architectures.Static)
 
 	podSpecTemplateSc0 := statefulSetSc0.Spec.Template.Spec
-	assert.Len(t, podSpecTemplateSc0.Containers, 4, "Should have 4 containers (3 base + 1 custom)")
+	assert.Len(t, podSpecTemplateSc0.Containers, 3, "Should have 3 containers (2 base + 1 custom)")
 	assert.Equal(t, util.AgentContainerName, podSpecTemplateSc0.Containers[0].Name, "Agent container should be first alphabetically")
 	assert.Equal(t, "my-custom-container-sc", podSpecTemplateSc0.Containers[len(podSpecTemplateSc0.Containers)-1].Name, "Custom container should be last")
 
 	podSpecTemplateSc1 := statefulSetSc1.Spec.Template.Spec
-	assert.Len(t, podSpecTemplateSc1.Containers, 4, "Should have 4 containers (3 base + 1 custom)")
+	assert.Len(t, podSpecTemplateSc1.Containers, 3, "Should have 3 containers (2 base + 1 custom)")
 	assert.Equal(t, util.AgentContainerName, podSpecTemplateSc1.Containers[0].Name, "Agent container should be first alphabetically")
 	assert.Equal(t, "my-custom-container-sc", podSpecTemplateSc1.Containers[len(podSpecTemplateSc1.Containers)-1].Name, "Custom container should be last")
 
 	podSpecTemplateMongoS := statefulSetMongoS.Spec.Template.Spec
-	assert.Len(t, podSpecTemplateMongoS.Containers, 4, "Should have 4 containers (3 base + 1 custom)")
+	assert.Len(t, podSpecTemplateMongoS.Containers, 3, "Should have 3 containers (2 base + 1 custom)")
 	assert.Equal(t, util.AgentContainerName, podSpecTemplateMongoS.Containers[0].Name, "Agent container should be first alphabetically")
 	assert.Equal(t, "my-custom-container-mongos", podSpecTemplateMongoS.Containers[len(podSpecTemplateMongoS.Containers)-1].Name, "Custom container should be last")
 
 	podSpecTemplateScConfig := statefulSetScConfig.Spec.Template.Spec
-	assert.Len(t, podSpecTemplateScConfig.Containers, 4, "Should have 4 containers (3 base + 1 custom)")
+	assert.Len(t, podSpecTemplateScConfig.Containers, 3, "Should have 3 containers (2 base + 1 custom)")
 	assert.Equal(t, util.AgentContainerName, podSpecTemplateScConfig.Containers[0].Name, "Agent container should be first alphabetically")
 	assert.Equal(t, "my-custom-container-config", podSpecTemplateScConfig.Containers[len(podSpecTemplateScConfig.Containers)-1].Name, "Custom container should be last")
 }
@@ -1018,11 +1339,11 @@ func TestFeatureControlsNoAuth(t *testing.T) {
 	sc := test.DefaultClusterBuilder().RemoveAuth().Build()
 	omConnectionFactory := om.NewCachedOMConnectionFactory(omConnectionFactoryFuncSettingVersion())
 	fakeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, sc)
-	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", architectures.NonStatic, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay)
+	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
 
 	checkReconcileSuccessful(ctx, t, reconciler, sc, fakeClient)
 
-	cf, _ := omConnectionFactory.GetConnection().GetControlledFeature()
+	cf, _ := omConnectionFactory.GetConnection().GetControlledFeature(ctx)
 
 	assert.Len(t, cf.Policies, 2)
 
@@ -1087,7 +1408,7 @@ func TestScalingShardedCluster_ScalesOneMemberAtATime_WhenScalingUp(t *testing.T
 		err = clusterClient.Get(ctx, sc.ObjectKey(), sc)
 		assert.NoError(t, err)
 
-		deployment, err = omConnectionFactory.GetConnection().ReadDeployment()
+		deployment, err = omConnectionFactory.GetConnection().ReadDeployment(ctx)
 		assert.NoError(t, err)
 	}
 
@@ -1219,11 +1540,11 @@ func TestFeatureControlsAuthEnabled(t *testing.T) {
 	sc := test.DefaultClusterBuilder().Build()
 	omConnectionFactory := om.NewCachedOMConnectionFactory(omConnectionFactoryFuncSettingVersion())
 	fakeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, sc)
-	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", architectures.NonStatic, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay)
+	reconciler := newShardedClusterReconciler(ctx, fakeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, nil, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
 
 	checkReconcileSuccessful(ctx, t, reconciler, sc, fakeClient)
 
-	cf, _ := omConnectionFactory.GetConnection().GetControlledFeature()
+	cf, _ := omConnectionFactory.GetConnection().GetControlledFeature(ctx)
 
 	assert.Len(t, cf.Policies, 3)
 
@@ -1288,10 +1609,13 @@ func TestShardedCluster_ConfigMapAndSecretWatched(t *testing.T) {
 	require.NoError(t, err)
 
 	checkReconcileSuccessful(ctx, t, reconciler, sc, clusterClient)
+	require.NoError(t, clusterClient.Get(ctx, sc.ObjectKey(), sc))
+	require.NotEmpty(t, sc.Status.ProjectId)
 
 	expected := map[watch.Object][]types.NamespacedName{
-		{ResourceType: watch.ConfigMap, Resource: kube.ObjectKey(mock.TestNamespace, mock.TestProjectConfigMapName)}: {kube.ObjectKey(mock.TestNamespace, sc.Name)},
-		{ResourceType: watch.Secret, Resource: kube.ObjectKey(mock.TestNamespace, sc.Spec.Credentials)}:              {kube.ObjectKey(mock.TestNamespace, sc.Name)},
+		{ResourceType: watch.ConfigMap, Resource: kube.ObjectKey(mock.TestNamespace, mock.TestProjectConfigMapName)}:    {kube.ObjectKey(mock.TestNamespace, sc.Name)},
+		{ResourceType: watch.Secret, Resource: kube.ObjectKey(mock.TestNamespace, sc.Spec.Credentials)}:                 {kube.ObjectKey(mock.TestNamespace, sc.Name)},
+		{ResourceType: watch.Secret, Resource: kube.ObjectKey(mock.TestNamespace, sc.Status.ProjectId+"-group-secret")}: {sc.ObjectKey()},
 	}
 
 	assert.Equal(t, reconciler.resourceWatcher.GetWatchedResources(), expected)
@@ -1308,6 +1632,7 @@ func TestShardedClusterTLSAndInternalAuthResourcesWatched(t *testing.T) {
 
 	addKubernetesTlsResources(ctx, clusterClient, sc)
 	checkReconcileSuccessful(ctx, t, reconciler, sc, clusterClient)
+	require.NoError(t, clusterClient.Get(ctx, sc.ObjectKey(), sc))
 
 	expectedWatchedResources := []watch.Object{
 		getWatch(sc.Namespace, sc.Name+"-config-cert", watch.Secret),
@@ -1319,6 +1644,7 @@ func TestShardedClusterTLSAndInternalAuthResourcesWatched(t *testing.T) {
 		getWatch(sc.Namespace, "custom-ca", watch.ConfigMap),
 		getWatch(sc.Namespace, "my-credentials", watch.Secret),
 		getWatch(sc.Namespace, "my-project", watch.ConfigMap),
+		getWatch(sc.Namespace, sc.Status.ProjectId+"-group-secret", watch.Secret),
 	}
 
 	var actual []watch.Object
@@ -1338,7 +1664,11 @@ func TestShardedClusterTLSAndInternalAuthResourcesWatched(t *testing.T) {
 	res, err := reconciler.Reconcile(ctx, requestFromObject(sc))
 	assert.Equal(t, reconcile.Result{RequeueAfter: 10 * time.Second}, res)
 	assert.NoError(t, err)
-	assert.Len(t, reconciler.resourceWatcher.GetWatchedResources(), 2)
+	assert.Equal(t, map[watch.Object][]types.NamespacedName{
+		getWatch(sc.Namespace, "my-credentials", watch.Secret):                    {sc.ObjectKey()},
+		getWatch(sc.Namespace, "my-project", watch.ConfigMap):                     {sc.ObjectKey()},
+		getWatch(sc.Namespace, sc.Status.ProjectId+"-group-secret", watch.Secret): {sc.ObjectKey()},
+	}, reconciler.resourceWatcher.GetWatchedResources())
 }
 
 func TestBackupConfiguration_ShardedCluster(t *testing.T) {
@@ -1358,10 +1688,11 @@ func TestBackupConfiguration_ShardedCluster(t *testing.T) {
 		clusterIds := []string{"1", "2", "3", "4"}
 		typeNames := []string{"SHARDED_REPLICA_SET", "REPLICA_SET", "REPLICA_SET", "CONFIG_SERVER_REPLICA_SET"}
 		for i, clusterId := range clusterIds {
-			_, err := c.UpdateBackupConfig(&backup.Config{
+			_, err := c.UpdateBackupConfig(ctx, &backup.Config{
 				ClusterId: clusterId,
 				Status:    backup.Inactive,
 			})
+
 			require.NoError(t, err)
 
 			c.(*om.MockedOmConnection).BackupHostClusters[clusterId] = &backup.HostCluster{
@@ -1375,7 +1706,7 @@ func TestBackupConfiguration_ShardedCluster(t *testing.T) {
 
 	assertAllOtherBackupConfigsRemainUntouched := func(t *testing.T) {
 		for _, configId := range []string{"2", "3", "4"} {
-			config, err := omConnectionFactory.GetConnection().ReadBackupConfig(configId)
+			config, err := omConnectionFactory.GetConnection().ReadBackupConfig(ctx, configId)
 			assert.NoError(t, err)
 			// backup status should remain INACTIVE for all non "SHARDED_REPLICA_SET" configs.
 			assert.Equal(t, backup.Inactive, config.Status)
@@ -1414,7 +1745,7 @@ func TestBackupConfiguration_ShardedCluster(t *testing.T) {
 		require.NoError(t, clusterClient.Get(ctx, mock.ObjectKeyFromApiObject(sc), sc))
 		require.NotNil(t, sc.Status.BackupStatus, "expected backup status to be set after backup is configured")
 
-		config, err := omConnectionFactory.GetConnection().ReadBackupConfig("1")
+		config, err := omConnectionFactory.GetConnection().ReadBackupConfig(ctx, "1")
 		assert.NoError(t, err)
 		assert.Equal(t, backup.Started, config.Status)
 		assert.Equal(t, "1", config.ClusterId)
@@ -1431,7 +1762,7 @@ func TestBackupConfiguration_ShardedCluster(t *testing.T) {
 
 		checkReconcileSuccessful(ctx, t, reconciler, sc, clusterClient)
 
-		config, err := omConnectionFactory.GetConnection().ReadBackupConfig("1")
+		config, err := omConnectionFactory.GetConnection().ReadBackupConfig(ctx, "1")
 		assert.NoError(t, err)
 		assert.Equal(t, backup.Stopped, config.Status)
 		assert.Equal(t, "1", config.ClusterId)
@@ -1446,7 +1777,7 @@ func TestBackupConfiguration_ShardedCluster(t *testing.T) {
 
 		checkReconcileSuccessful(ctx, t, reconciler, sc, clusterClient)
 
-		config, err := omConnectionFactory.GetConnection().ReadBackupConfig("1")
+		config, err := omConnectionFactory.GetConnection().ReadBackupConfig(ctx, "1")
 		assert.NoError(t, err)
 		assert.Equal(t, backup.Terminating, config.Status)
 		assert.Equal(t, "1", config.ClusterId)
@@ -1471,10 +1802,11 @@ func TestBackupConfiguration_ShardedCluster_DelayStateResetWhenBackupDisabledDur
 		clusterIds := []string{"1", "2", "3", "4"}
 		typeNames := []string{"SHARDED_REPLICA_SET", "REPLICA_SET", "REPLICA_SET", "CONFIG_SERVER_REPLICA_SET"}
 		for i, clusterId := range clusterIds {
-			_, err := c.UpdateBackupConfig(&backup.Config{
+			_, err := c.UpdateBackupConfig(ctx, &backup.Config{
 				ClusterId: clusterId,
 				Status:    backup.Inactive,
 			})
+
 			require.NoError(t, err)
 			c.(*om.MockedOmConnection).BackupHostClusters[clusterId] = &backup.HostCluster{
 				ClusterName: sc.Name,
@@ -1520,10 +1852,11 @@ func TestBackupConfiguration_ShardedCluster_NegativeDelay(t *testing.T) {
 		clusterIds := []string{"1", "2", "3", "4"}
 		typeNames := []string{"SHARDED_REPLICA_SET", "REPLICA_SET", "REPLICA_SET", "CONFIG_SERVER_REPLICA_SET"}
 		for i, clusterId := range clusterIds {
-			_, err := c.UpdateBackupConfig(&backup.Config{
+			_, err := c.UpdateBackupConfig(ctx, &backup.Config{
 				ClusterId: clusterId,
 				Status:    backup.Inactive,
 			})
+
 			require.NoError(t, err)
 			c.(*om.MockedOmConnection).BackupHostClusters[clusterId] = &backup.HostCluster{
 				ClusterName: sc.Name,
@@ -1537,7 +1870,7 @@ func TestBackupConfiguration_ShardedCluster_NegativeDelay(t *testing.T) {
 	// With a negative delay, backup should be enabled immediately on the first reconcile with no requeue.
 	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
 
-	config, err := omConnectionFactory.GetConnection().ReadBackupConfig("1")
+	config, err := omConnectionFactory.GetConnection().ReadBackupConfig(ctx, "1")
 	require.NoError(t, err)
 	assert.Equal(t, backup.Started, config.Status)
 }
@@ -1652,6 +1985,65 @@ func TestShardSpecificPodSpec(t *testing.T) {
 
 	// shard1 should have the common one
 	assertPodSpecSts(t, &statefulSetSc1, shardPodSpec.NodeName, shardPodSpec.Hostname, shardPodSpec.RestartPolicy, architectures.NonStatic)
+}
+
+// TestShardedClusterStatefulSetStatus checks that on first deployment the pending StatefulSets are reported component
+// by component, in the order config servers, shards, mongos.
+func TestShardedClusterStatefulSetStatus(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().Build()
+	// the default builder seeds the sizes of an existing deployment, which skips the first deployment path
+	sc.Status = mdbv1.MongoDbStatus{}
+
+	omConnectionFactory := om.NewDefaultCachedOMConnectionFactory()
+	ready := map[string]bool{}
+	kubeClient := newStatefulSetReadinessClient(omConnectionFactory, ready, append(mock.GetDefaultResources(), sc)...)
+	reconciler, _, err := newShardedClusterReconcilerFromResource(ctx, nil, "", "", sc, nil, kubeClient, omConnectionFactory, testBackupEnableDelay, architectures.NonStatic)
+	require.NoError(t, err)
+
+	steps := [][]status.ResourceNotReady{
+		{statefulSetNotReady(sc.Name+"-config", sc.Spec.ConfigServerCount)},
+		{statefulSetNotReady(sc.Name+"-0", sc.Spec.MongodsPerShardCount)},
+		{statefulSetNotReady(sc.Name+"-1", sc.Spec.MongodsPerShardCount)},
+		{statefulSetNotReady(sc.Name+"-mongos", sc.Spec.MongosCount)},
+	}
+	checkStatefulSetStatusInSteps(ctx, t, reconciler, sc, kubeClient, ready, steps)
+}
+
+// newStatefulSetReadinessClient returns a fake client on which a StatefulSet reports ready only once its name is in ready.
+func newStatefulSetReadinessClient(omConnectionFactory *om.CachedOMConnectionFactory, ready map[string]bool, objects ...client.Object) kubernetesClient.Client {
+	return kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			return mock.GetFakeClientInterceptorGetFunc(omConnectionFactory, ready[key.Name], true)(ctx, c, key, obj, opts...)
+		},
+	}).Build())
+}
+
+func statefulSetNotReady(name string, members int) status.ResourceNotReady {
+	return status.ResourceNotReady{
+		Kind:    status.StatefulsetKind,
+		Name:    name,
+		Message: fmt.Sprintf("Not all the Pods are ready (wanted: %d, updated: 0, ready: 0, current: 0)", members),
+	}
+}
+
+// checkStatefulSetStatusInSteps reconciles once per step, expecting exactly the StatefulSets of the step to be reported
+// not ready, and marks them ready afterwards. Once all steps are done the resource must reach Running.
+func checkStatefulSetStatusInSteps(ctx context.Context, t *testing.T, reconciler *ReconcileMongoDbShardedCluster, sc *mdbv1.MongoDB, kubeClient kubernetesClient.Client, ready map[string]bool, steps [][]status.ResourceNotReady) {
+	for _, expected := range steps {
+		result, err := reconciler.Reconcile(ctx, requestFromObject(sc))
+		require.NoError(t, err)
+		assert.Positive(t, result.RequeueAfter)
+		require.NoError(t, kubeClient.Get(ctx, kube.ObjectKeyFromApiObject(sc), sc))
+		assert.Equal(t, status.PhasePending, sc.Status.Phase)
+		assert.ElementsMatch(t, expected, sc.Status.ResourcesNotReady)
+		for _, resource := range expected {
+			ready[resource.Name] = true
+		}
+	}
+
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	assert.Empty(t, sc.Status.ResourcesNotReady)
 }
 
 func TestShardedClusterAgentVersionMapping(t *testing.T) {
@@ -1816,8 +2208,8 @@ func createDeploymentFromShardedCluster(t *testing.T, updatable v1.CustomResourc
 	return d
 }
 
-func defaultShardedClusterReconciler(ctx context.Context, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, sc *mdbv1.MongoDB, globalMemberClustersMap map[string]client.Client, backupEnableDelay time.Duration, arch architectures.DefaultArchitecture) (*ReconcileMongoDbShardedCluster, *ShardedClusterReconcileHelper, kubernetesClient.Client, *om.CachedOMConnectionFactory, error) {
-	kubeClient, omConnectionFactory := mock.NewDefaultFakeClient(sc)
+func defaultShardedClusterReconcilerWithConnectionFactory(ctx context.Context, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, sc *mdbv1.MongoDB, globalMemberClustersMap map[string]client.Client, backupEnableDelay time.Duration, arch architectures.DefaultArchitecture, omConnectionFactory *om.CachedOMConnectionFactory) (*ReconcileMongoDbShardedCluster, *ShardedClusterReconcileHelper, kubernetesClient.Client, *om.CachedOMConnectionFactory, error) {
+	kubeClient := mock.NewDefaultFakeClientWithOMConnectionFactory(omConnectionFactory, sc)
 	r, reconcileHelper, err := newShardedClusterReconcilerFromResource(ctx, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, sc, globalMemberClustersMap, kubeClient, omConnectionFactory, backupEnableDelay, arch)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -1825,9 +2217,13 @@ func defaultShardedClusterReconciler(ctx context.Context, imageUrls images.Image
 	return r, reconcileHelper, kubeClient, omConnectionFactory, nil
 }
 
+func defaultShardedClusterReconciler(ctx context.Context, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, sc *mdbv1.MongoDB, globalMemberClustersMap map[string]client.Client, backupEnableDelay time.Duration, arch architectures.DefaultArchitecture) (*ReconcileMongoDbShardedCluster, *ShardedClusterReconcileHelper, kubernetesClient.Client, *om.CachedOMConnectionFactory, error) {
+	return defaultShardedClusterReconcilerWithConnectionFactory(ctx, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, sc, globalMemberClustersMap, backupEnableDelay, arch, om.NewCachedOMConnectionFactory(om.NewEmptyMockedOmConnection))
+}
+
 func newShardedClusterReconcilerFromResource(ctx context.Context, imageUrls images.ImageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion string, sc *mdbv1.MongoDB, globalMemberClustersMap map[string]client.Client, kubeClient kubernetesClient.Client, omConnectionFactory *om.CachedOMConnectionFactory, backupEnableDelay time.Duration, arch architectures.DefaultArchitecture) (*ReconcileMongoDbShardedCluster, *ShardedClusterReconcileHelper, error) {
-	r := newShardedClusterReconciler(ctx, kubeClient, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, false, "", arch, globalMemberClustersMap, omConnectionFactory.GetConnectionFunc, backupEnableDelay)
-	reconcileHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, false, "", arch, sc, globalMemberClustersMap, omConnectionFactory.GetConnectionFunc, zap.S(), backupEnableDelay)
+	r := newShardedClusterReconciler(ctx, kubeClient, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, false, "", "", corev1.PullNever, arch, architectures.ImageTypeUBI9, globalMemberClustersMap, omConnectionFactory.GetConnectionFunc, backupEnableDelay, nil, certs.CertManagerReadiness{})
+	reconcileHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, false, false, false, "", "", corev1.PullNever, arch, r.defaultImageType, sc, globalMemberClustersMap, omConnectionFactory.GetConnectionFunc, zap.S(), backupEnableDelay, certs.CertManagerReadiness{})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1837,24 +2233,51 @@ func newShardedClusterReconcilerFromResource(ctx context.Context, imageUrls imag
 	return r, reconcileHelper, nil
 }
 
+// vmShardReplicaSet builds the single-shard replica set shared by the migration fixtures: one
+// external VM process named "vm-shard-0", optionally carrying additional mongod config (e.g. the
+// search setParameters the operator writes when search is attached).
+func vmShardReplicaSet(t *testing.T, sc *mdbv1.MongoDB, additional *mdbv1.AdditionalMongodConfig) om.ReplicaSetWithProcesses {
+	t.Helper()
+	spec := &mdbv1.MongoDbSpec{Version: sc.Spec.Version}
+	vmProcess := om.NewMongodProcess(
+		"vm-shard-0", "vm-shard-0.example.com", "fake-image", false,
+		additional, spec, "", nil, "", architectures.NonStatic,
+	)
+	shardRs, err := buildReplicaSetFromProcesses(sc.ShardACRsName(0), []om.Process{vmProcess}, sc, nil, om.NewDeployment())
+	require.NoError(t, err)
+	return shardRs
+}
+
+// mergeShardedDeployment assembles the deployment parts the way the migration fixtures seed the
+// mock OM, keeping MergeShardedCluster options and monitoring/backup configuration in one place.
+func mergeShardedDeployment(t *testing.T, sc *mdbv1.MongoDB, mongosProcesses []om.Process, configRs om.ReplicaSetWithProcesses, shardRs om.ReplicaSetWithProcesses) om.Deployment {
+	t.Helper()
+	d := om.NewDeployment()
+	_, err := d.MergeShardedCluster(om.DeploymentShardedClusterMergeOptions{
+		Name:            sc.Name,
+		MongosProcesses: mongosProcesses,
+		ConfigServerRs:  configRs,
+		Shards:          []om.ReplicaSetWithProcesses{shardRs},
+		Finalizing:      false,
+	})
+	require.NoError(t, err)
+	d.ConfigureMonitoringAndBackup(zap.S(), sc.Spec.GetSecurity().IsTLSEnabled(), util.CAFilePathInContainer)
+	return d
+}
+
 // vmShardProcessWithSearchSetParameters returns a full sharded-cluster deployment (mongos, config
 // server and a single shard) whose only shard member is an external VM process, optionally
 // carrying the mongod setParameters the operator writes when search is attached.
 func vmShardProcessWithSearchSetParameters(t *testing.T, sc *mdbv1.MongoDB, withSearch bool) om.Deployment {
 	t.Helper()
-	spec := &mdbv1.MongoDbSpec{DbCommonSpec: mdbv1.DbCommonSpec{Version: "8.2.0"}}
 	additional := &mdbv1.AdditionalMongodConfig{}
 	if withSearch {
-		additional = mdbv1.NewAdditionalMongodConfig("setParameter", map[string]interface{}{
+		additional = mdbv1.NewAdditionalMongodConfig("setParameter", map[string]any{
 			"mongotHost":                       "sc-search-0-sc-0-0.sc-search-0-sc-0-svc.my-namespace.svc.cluster.local:27028",
 			"searchIndexManagementHostAndPort": "sc-search-0-sc-0-0.sc-search-0-sc-0-svc.my-namespace.svc.cluster.local:27028",
 		})
 	}
-	vmProcess := om.NewMongodProcess(
-		"vm-shard-0", "vm-shard-0.example.com", "fake-image", false,
-		additional, spec, "", nil, "", architectures.NonStatic,
-	)
-	shardRs, _ := buildReplicaSetFromProcesses(sc.ShardACRsName(0), []om.Process{vmProcess}, sc, nil, om.NewDeployment())
+	shardRs := vmShardReplicaSet(t, sc, additional)
 
 	desiredMongosConfig := createMongosSpec(sc)
 	mongosOptions := construct.MongosOptions(desiredMongosConfig, multicluster.LegacyCentralClusterName, Replicas(sc.Spec.MongosCount), construct.GetPodEnvOptions())
@@ -1873,19 +2296,10 @@ func vmShardProcessWithSearchSetParameters(t *testing.T, sc *mdbv1.MongoDB, with
 	for idx, hostname := range hostnames {
 		configProcesses[idx] = om.NewMongodProcess(names[idx], hostname, "fake-mongoDBImage", false, sc.Spec.ConfigSrvSpec.GetAdditionalMongodConfig(), &sc.Spec, "", sc.Annotations, sc.CalculateFeatureCompatibilityVersion(), architectures.NonStatic)
 	}
-	configRs, _ := buildReplicaSetFromProcesses(configSvrSts.Name, configProcesses, sc, sc.Spec.GetMemberOptions(), om.NewDeployment())
-
-	d := om.NewDeployment()
-	_, err := d.MergeShardedCluster(om.DeploymentShardedClusterMergeOptions{
-		Name:            sc.Name,
-		MongosProcesses: mongosProcesses,
-		ConfigServerRs:  configRs,
-		Shards:          []om.ReplicaSetWithProcesses{shardRs},
-		Finalizing:      false,
-	})
+	configRs, err := buildReplicaSetFromProcesses(configSvrSts.Name, configProcesses, sc, sc.Spec.GetMemberOptions(), om.NewDeployment())
 	require.NoError(t, err)
-	d.ConfigureMonitoringAndBackup(zap.S(), sc.Spec.GetSecurity().IsTLSEnabled(), util.CAFilePathInContainer)
-	return d
+
+	return mergeShardedDeployment(t, sc, mongosProcesses, configRs, shardRs)
 }
 
 // newShardedClusterWithExternalMember builds a sharded MongoDB with a single shard whose AC
@@ -1916,12 +2330,94 @@ func TestShardedMigration_ProceedsWhenVMProcessHasSearchConfig(t *testing.T) {
 	reconciler, _, kubeClient, omConnectionFactory, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
 	require.NoError(t, err)
 	omConnectionFactory.SetPostCreateHook(func(conn om.Connection) {
-		_, _ = conn.(*om.MockedOmConnection).UpdateDeployment(vmShardProcessWithSearchSetParameters(t, sc, true))
+		_, _ = conn.(*om.MockedOmConnection).UpdateDeployment(ctx, vmShardProcessWithSearchSetParameters(t, sc, true))
 	})
 
 	// Search setParameters on the external (VM) shard process do not hold the migration back: the
 	// MongoDBSearch keeps its external source and its host seeds are maintained by the user.
 	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+}
+
+// vmDeploymentWithExternalConfigAndShard seeds the mock OM with a sharded cluster whose config
+// server and single shard consist of one external (VM) member each, plus one VM mongos.
+func vmDeploymentWithExternalConfigAndShard(t *testing.T, sc *mdbv1.MongoDB) om.Deployment {
+	t.Helper()
+	spec := &mdbv1.MongoDbSpec{Version: sc.Spec.Version}
+	additional := &mdbv1.AdditionalMongodConfig{}
+
+	vmConfigProcess := om.NewMongodProcess("vm-config-0", "vm-config-0.example.com", "fake-image", false, additional, spec, "", nil, "", architectures.NonStatic)
+	configRs, err := buildReplicaSetFromProcesses(sc.ConfigACRsName(), []om.Process{vmConfigProcess}, sc, nil, om.NewDeployment())
+	require.NoError(t, err)
+
+	vmMongosProcess := om.NewMongosProcess("vm-mongos-0", "vm-mongos-0.example.com", "fake-image", false, additional, spec, "", sc.Annotations, sc.CalculateFeatureCompatibilityVersion(), architectures.NonStatic)
+
+	return mergeShardedDeployment(t, sc, []om.Process{vmMongosProcess}, configRs, vmShardReplicaSet(t, sc, additional))
+}
+
+// TestShardedMigration_ScalesUpOneMemberAtATime_FromZero verifies that scaling a component from
+// zero Kubernetes members while external members are present grows the replica set by one member
+// per reconciliation instead of jumping straight to the target count. Adding all members at once
+// makes Ops Manager reject the automation config with "Cannot add/remove multiple voting members
+// of a replica set at once" (HELP-100454), because the replica set already exists on the external
+// members and is not being created.
+func TestShardedMigration_ScalesUpOneMemberAtATime_FromZero(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().
+		SetName("sc-migration").
+		SetVersion("8.2.0").
+		SetShardCountSpec(1).
+		SetShardCountStatus(1).
+		SetMongodsPerShardCountSpec(0).
+		SetMongodsPerShardCountStatus(0).
+		SetConfigServerCountSpec(0).
+		SetConfigServerCountStatus(0).
+		SetMongosCountSpec(1).
+		SetMongosCountStatus(1).
+		Build()
+	sc.Spec.ExternalMembers = []mdbv1.ExternalMember{
+		{ProcessName: "vm-config-0", Hostname: "vm-config-0.example.com:27017", Type: "mongod", ReplicaSetName: sc.ConfigACRsName()},
+		{ProcessName: "vm-shard-0", Hostname: "vm-shard-0.example.com:27017", Type: "mongod", ReplicaSetName: sc.ShardACRsName(0)},
+	}
+
+	reconciler, _, kubeClient, omConnectionFactory, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
+	require.NoError(t, err)
+	omConnectionFactory.SetPostCreateHook(func(conn om.Connection) {
+		_, err := conn.(*om.MockedOmConnection).UpdateDeployment(ctx, vmDeploymentWithExternalConfigAndShard(t, sc))
+		require.NoError(t, err)
+	})
+
+	// The VM-only import (all Kubernetes counts at 0) reconciles to Running.
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+
+	// The customer edit from HELP-100454: configServerCount 0 -> 3 with all members voting.
+	votes, priority := 1, "1"
+	sc.Spec.ConfigServerCount = 3
+	sc.Spec.MemberConfig = []automationconfig.MemberOptions{
+		{Votes: &votes, Priority: &priority},
+		{Votes: &votes, Priority: &priority},
+		{Votes: &votes, Priority: &priority},
+	}
+	require.NoError(t, kubeClient.Update(ctx, sc))
+
+	configRsName := sc.ConfigACRsName()
+	for expectedK8sMembers := 1; expectedK8sMembers <= 3; expectedK8sMembers++ {
+		res, err := reconciler.Reconcile(ctx, requestFromObject(sc))
+		require.NoError(t, err)
+		if expectedK8sMembers < 3 {
+			assert.Equal(t, time.Duration(10000000000), res.RequeueAfter, "expected requeue while scaling to member %d", expectedK8sMembers)
+		} else {
+			ok, _ := workflow.OK().ReconcileResult()
+			assert.Equal(t, ok, res)
+		}
+
+		// The config server replica set must gain exactly one member per reconciliation: the single
+		// external VM member plus expectedK8sMembers Kubernetes ones, never more.
+		deployment, err := omConnectionFactory.GetConnection().ReadDeployment(ctx)
+		require.NoError(t, err)
+		assert.Len(t, deployment.GetReplicaSetByName(configRsName).Members(), 1+expectedK8sMembers)
+
+		require.NoError(t, kubeClient.Get(ctx, sc.ObjectKey(), sc))
+	}
 }
 
 func computeSingleClusterShardOverridesFromDistribution(shardOverridesDistribution map[string]int) []mdbv1.ShardOverride {
@@ -1933,7 +2429,7 @@ func computeSingleClusterShardOverridesFromDistribution(shardOverridesDistributi
 		// Construct the ShardOverride for that shard
 		shardOverride := mdbv1.ShardOverride{
 			ShardNames: []string{shardName},
-			Members:    ptr.To(memberCount),
+			Members:    new(memberCount),
 		}
 
 		// Append the constructed ShardOverride to the shardOverrides slice
@@ -2203,8 +2699,8 @@ func TestShardedClusterReconcile_PublishesConnectionStringSecret(t *testing.T) {
 
 	omConnectionFactory.SetPostCreateHook(func(conn om.Connection) {
 		d := om.NewDeployment()
-		netWithTLS := func(port int) map[string]interface{} {
-			return map[string]interface{}{"port": port, "tls": map[string]interface{}{"mode": "disabled"}}
+		netWithTLS := func(port int) map[string]any {
+			return map[string]any{"port": port, "tls": map[string]any{"mode": "disabled"}}
 		}
 		d["processes"] = []om.Process{
 			{
@@ -2212,7 +2708,7 @@ func TestShardedClusterReconcile_PublishesConnectionStringSecret(t *testing.T) {
 				"hostname":    "vm-mongod.example.com",
 				"processType": om.ProcessTypeMongod,
 				"version":     sc.Spec.Version,
-				"args2_6":     map[string]interface{}{"net": netWithTLS(27018)},
+				"args2_6":     map[string]any{"net": netWithTLS(27018)},
 			},
 			{
 				"name":        "vm-mongos",
@@ -2220,7 +2716,7 @@ func TestShardedClusterReconcile_PublishesConnectionStringSecret(t *testing.T) {
 				"processType": om.ProcessTypeMongos,
 				"version":     sc.Spec.Version,
 				"cluster":     sc.GetShardedClusterName(),
-				"args2_6":     map[string]interface{}{"net": netWithTLS(27017)},
+				"args2_6":     map[string]any{"net": netWithTLS(27017)},
 			},
 		}
 		shard0Rs := om.NewReplicaSet(sc.ShardACRsName(0), sc.Spec.Version)
@@ -2232,7 +2728,7 @@ func TestShardedClusterReconcile_PublishesConnectionStringSecret(t *testing.T) {
 			"configServerReplica": sc.ConfigACRsName(),
 			"shards":              []om.Shard{{"_id": sc.ShardACShardId(0), "rs": sc.ShardACRsName(0)}},
 		}}
-		if _, err := conn.UpdateDeployment(d); err != nil {
+		if _, err := conn.UpdateDeployment(ctx, d); err != nil {
 			panic(err)
 		}
 	})
@@ -2382,6 +2878,34 @@ func TestCreateDesiredProcesses_ExternalMembersForceNewNaming(t *testing.T) {
 		assert.True(t, strings.HasPrefix(p.Name(), "k8s/"+ns+"/"),
 			"mongos process %d should use new naming when external members exist, got %q", i, p.Name())
 	}
+}
+
+// A shard override replaces the shard's mongod configuration, so a shard whose override does not set
+// the withhold parameter must not be treated as if it did: the operator would request a member
+// certificate without the client usage and the members of that shard would reject each other.
+func TestShardWithholdFollowsTheShardOverride(t *testing.T) {
+	sc := test.DefaultClusterBuilder().Build()
+	withholding := &mdbv1.AdditionalMongodConfig{}
+	require.NoError(t, withholding.UnmarshalJSON([]byte(`{"setParameter": {"tlsWithholdClientCertificate": true}}`)))
+	sc.Spec.ShardSpec.AdditionalMongodConfig = withholding
+	// Shard 0 runs with its own configuration, which does not withhold the certificate.
+	sc.Spec.ShardOverrides = []mdbv1.ShardOverride{{
+		ShardNames:             []string{sc.ShardName(0)},
+		AdditionalMongodConfig: &mdbv1.AdditionalMongodConfig{},
+	}}
+
+	helper := &ShardedClusterReconcileHelper{
+		sc:              sc,
+		deploymentState: &ShardedClusterDeploymentState{Status: &mdbv1.MongoDbStatus{}},
+	}
+	shards := helper.prepareDesiredShardsConfiguration()
+	scaler := stubScaler{current: 3, target: 3}
+
+	withheld := certs.ShardConfig(*sc, 1, nil, scaler, shards[1].GetAdditionalMongodConfig())
+	assert.True(t, withheld.WithholdsClientCertificate, "shard 1 uses the configuration of the shard spec, which withholds")
+
+	overridden := certs.ShardConfig(*sc, 0, nil, scaler, shards[0].GetAdditionalMongodConfig())
+	assert.False(t, overridden.WithholdsClientCertificate, "shard 0 is overridden, and its own configuration does not withhold")
 }
 
 // TestShardedRSK8sConfigMatchesDesiredConfiguration pins shardedRSK8sConfig to the reconcile side
@@ -2603,51 +3127,306 @@ func TestReconcileCreateSingleClusterShardedClusterWithPerTierExternalDomains(t 
 	}
 }
 
-// TestShardedClusterHostnameOverrideConfigMap_SingleClusterPerTierExternalDomain guards against pods
-// mounting a ConfigMap that was never created: the StatefulSets mount it whenever a tier resolves to
-// an external domain, so creation must not be gated on the top-level spec.externalAccess alone.
-func TestShardedClusterHostnameOverrideConfigMap_SingleClusterPerTierExternalDomain(t *testing.T) {
-	ctx := context.Background()
+func TestShardedClusterDeploymentState_ShardsInRemovalBackwardCompatibility(t *testing.T) {
+	var legacy ShardedClusterDeploymentState
+	require.NoError(t, json.Unmarshal([]byte(`{"lastAchievedSpec":null,"lastConfiguredRoles":[],"status":{}}`), &legacy))
+	assert.Empty(t, legacy.ShardsInRemoval)
 
-	testCases := map[string]struct {
-		sc             *mdbv1.MongoDB
-		expectedExists bool
-	}{
-		"no external domain": {
-			sc:             test.DefaultClusterBuilder().Build(),
-			expectedExists: false,
-		},
-		"per-tier external domains only": {
-			sc: test.DefaultClusterBuilder().
-				SetPerTierExternalAccessDomains(test.ExampleExternalClusterDomains).
-				Build(),
-			expectedExists: true,
-		},
-		"top-level external domain only": {
-			sc: test.DefaultClusterBuilder().
-				SetExternalAccessDomain(test.SingleExternalClusterDomains).
-				Build(),
-			expectedExists: true,
-		},
+	raw, err := json.Marshal(NewShardedClusterDeploymentState())
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "shardsInRemoval")
+}
+
+func TestShardedClusterReconcileHelper_TrackShardsInRemoval(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().SetShardCountSpec(2).SetShardCountStatus(2).Build()
+	_, helper, _, _, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
+	require.NoError(t, err)
+	log := zap.S()
+
+	persisted := func() []string {
+		state, err := helper.stateStore.ReadState(ctx)
+		require.NoError(t, err)
+		return state.ShardsInRemoval
 	}
 
-	for name, tc := range testCases {
+	require.NoError(t, helper.trackShardsInRemoval(ctx, false, []string{"sc-2", "sc-1"}, log))
+	assert.Equal(t, []string{"sc-1", "sc-2"}, helper.deploymentState.ShardsInRemoval)
+	assert.Equal(t, []string{"sc-1", "sc-2"}, persisted(), "the record must be persisted right away")
+
+	require.NoError(t, helper.trackShardsInRemoval(ctx, false, []string{"sc-1"}, log))
+	assert.Equal(t, []string{"sc-1", "sc-2"}, persisted(), "a later pass must not drop shards that are still being removed")
+
+	require.NoError(t, helper.trackShardsInRemoval(ctx, false, nil, log))
+	assert.Equal(t, []string{"sc-1", "sc-2"}, persisted(), "an empty draining array must not clear the record")
+
+	require.NoError(t, helper.trackShardsInRemoval(ctx, true, nil, log))
+	assert.Empty(t, helper.deploymentState.ShardsInRemoval)
+	assert.Empty(t, persisted(), "the finalizing pass clears the record")
+}
+
+func TestShardedClusterReconcile_ShardRemovalCleansUpOpsManagerAndClearsRecord(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().SetShardCountSpec(2).SetShardCountStatus(2).Build()
+	reconciler, helper, kubeClient, omConnectionFactory, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
+	require.NoError(t, err)
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+
+	removedShardRs := sc.ShardACRsName(1)
+	mockedConn := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+	require.NotNil(t, mockedConn.GetDeployment().GetReplicaSetByName(removedShardRs))
+
+	sc.Spec.ShardCount = 1
+	require.NoError(t, kubeClient.Update(ctx, sc))
+	for range 5 {
+		_, err = reconciler.Reconcile(ctx, requestFromObject(sc))
+		require.NoError(t, err)
+		require.NoError(t, kubeClient.Get(ctx, sc.ObjectKey(), sc))
+		if sc.Status.Phase == status.PhaseRunning && sc.Status.ShardCount == 1 {
+			break
+		}
+	}
+	require.Equal(t, status.PhaseRunning, sc.Status.Phase, sc.Status.Message)
+
+	assert.Nil(t, mockedConn.GetDeployment().GetReplicaSetByName(removedShardRs))
+	assert.Equal(t, 0, mockedConn.GetDeployment().GetNumberOfExcessProcesses(sc.GetShardedClusterName(), nil))
+	state, err := helper.stateStore.ReadState(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, state.ShardsInRemoval)
+}
+
+func TestCheckIfHasExcessProcesses_ShardInRemovalIsNotExcess(t *testing.T) {
+	ctx := context.Background()
+	sc := test.DefaultClusterBuilder().SetShardCountSpec(2).SetShardCountStatus(2).Build()
+	reconciler, _, kubeClient, omConnectionFactory, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
+	require.NoError(t, err)
+	checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+	conn := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+	removedShardRs := sc.ShardACRsName(1)
+
+	dep := conn.GetDeployment()
+	dropLastShardFromShardingSection(t, dep)
+	require.NotNil(t, dep.GetReplicaSetByName(removedShardRs))
+
+	name := sc.GetShardedClusterName()
+	assert.False(t, checkIfHasExcessProcesses(ctx, conn, name, nil, zap.S()).IsOK())
+	assert.True(t, checkIfHasExcessProcessesWithShardsInRemoval(ctx, conn, name, nil, []string{removedShardRs}, zap.S()).IsOK())
+}
+
+func TestShardedClusterReconcile_FinishesShardRemovalWhenOpsManagerClearedDraining(t *testing.T) {
+	for name, tc := range map[string]struct {
+		recordShardInRemoval bool
+		expectedPhase        status.Phase
+	}{
+		"removal recorded in state": {recordShardInRemoval: true, expectedPhase: status.PhaseRunning},
+		"removal not recorded":      {recordShardInRemoval: false, expectedPhase: status.PhasePending},
+	} {
 		t.Run(name, func(t *testing.T) {
-			omConnectionFactory := om.NewCachedOMConnectionFactoryWithInitializedConnection(om.NewMockedOmConnection(createDeploymentFromShardedCluster(t, tc.sc)))
-			kubeClient, _ := mock.NewDefaultFakeClient(tc.sc)
-			_, reconcileHelper, err := newShardedClusterReconcilerFromResource(ctx, nil, "", "", tc.sc, nil, kubeClient, omConnectionFactory, testBackupEnableDelay, architectures.NonStatic)
+			ctx := context.Background()
+			sc := test.DefaultClusterBuilder().SetShardCountSpec(2).SetShardCountStatus(2).Build()
+			reconciler, helper, kubeClient, omConnectionFactory, err := defaultShardedClusterReconciler(ctx, nil, "", "", sc, nil, testBackupEnableDelay, architectures.NonStatic)
 			require.NoError(t, err)
+			checkReconcileSuccessful(ctx, t, reconciler, sc, kubeClient)
+			conn := omConnectionFactory.GetConnection().(*om.MockedOmConnection)
+			removedShardRs := sc.ShardACRsName(1)
 
-			require.NoError(t, reconcileHelper.reconcileHostnameOverrideConfigMap(ctx, zap.S()))
+			dep := conn.GetDeployment()
+			dropLastShardFromShardingSection(t, dep)
 
-			cm := corev1.ConfigMap{}
-			err = kubeClient.Get(ctx, types.NamespacedName{Name: tc.sc.GetHostNameOverrideConfigmapName(), Namespace: tc.sc.Namespace}, &cm)
-			if !tc.expectedExists {
-				assert.True(t, errors.IsNotFound(err), "expected no hostname override ConfigMap, got err: %v", err)
-				return
+			if tc.recordShardInRemoval {
+				state, err := helper.stateStore.ReadState(ctx)
+				require.NoError(t, err)
+				state.ShardsInRemoval = []string{removedShardRs}
+				require.NoError(t, helper.stateStore.WriteState(ctx, state, zap.S()))
 			}
-			require.NoError(t, err)
-			assert.NotEmpty(t, cm.Data)
+
+			sc.Spec.ShardCount = 1
+			require.NoError(t, kubeClient.Update(ctx, sc))
+			for range 5 {
+				_, err = reconciler.Reconcile(ctx, requestFromObject(sc))
+				require.NoError(t, err)
+				require.NoError(t, kubeClient.Get(ctx, sc.ObjectKey(), sc))
+				if sc.Status.Phase == status.PhaseRunning {
+					break
+				}
+			}
+
+			assert.Equal(t, tc.expectedPhase, sc.Status.Phase, sc.Status.Message)
+			if tc.recordShardInRemoval {
+				assert.Nil(t, dep.GetReplicaSetByName(removedShardRs))
+				assert.Equal(t, 0, dep.GetNumberOfExcessProcesses(sc.GetShardedClusterName(), nil))
+			} else {
+				assert.NotNil(t, dep.GetReplicaSetByName(removedShardRs))
+			}
 		})
 	}
+}
+
+// dropLastShardFromShardingSection reproduces the state the Operator sees mid scale-down: the second shard is already
+// out of sharding.shards (phase 1 removed it) and Ops Manager has already cleared draining on its own. The shard's
+// replica set and processes are still in the Automation Config because the finalizing pass that deletes them has not run.
+func dropLastShardFromShardingSection(t *testing.T, dep om.Deployment) {
+	raw, err := json.Marshal(dep["sharding"])
+	require.NoError(t, err)
+	var sharding []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &sharding))
+	result := make([]any, 0, len(sharding))
+	for _, s := range sharding {
+		s["shards"] = s["shards"].([]any)[:1]
+		delete(s, "draining")
+		result = append(result, s)
+	}
+	dep["sharding"] = result
+}
+
+// stubScaler is a multi-cluster scaler with fixed member counts, so a test can check what the
+// certificate covers without setting up a whole reconcile.
+type stubScaler struct {
+	current int
+	target  int
+}
+
+func (s stubScaler) DesiredReplicas() int          { return s.target }
+func (s stubScaler) CurrentReplicas() int          { return s.current }
+func (s stubScaler) ForcedIndividualScaling() bool { return false }
+func (s stubScaler) ScalingFirstTime() bool        { return false }
+func (s stubScaler) TargetReplicas() int           { return s.target }
+func (s stubScaler) MemberClusterName() string     { return "cluster-0" }
+func (s stubScaler) MemberClusterNum() int         { return 0 }
+func (s stubScaler) ScalerDescription() string     { return "test" }
+
+// TestManagedMemberClusters covers the list of member clusters one sharded component's certificate
+// is built from: every cluster that runs the component, with the members the certificate has to
+// cover and that cluster's own external domain.
+func TestManagedMemberClusters(t *testing.T) {
+	sc := test.DefaultClusterBuilder().
+		WithMultiClusterSetup(test.MemberClusters{
+			ClusterNames:             []string{"cluster-0", "cluster-1"},
+			ShardDistribution:        []map[string]int{{"cluster-0": 2, "cluster-1": 2}},
+			ConfigServerDistribution: map[string]int{"cluster-0": 1, "cluster-1": 1},
+			MongosDistribution:       map[string]int{"cluster-0": 1, "cluster-1": 1},
+		}).
+		Build()
+
+	// cluster-0 exposes its mongos under its own domain, cluster-1 is not exposed.
+	ext := "cluster-0.example.com"
+	sc.Spec.MongosSpec.ClusterSpecList[0].ExternalAccessConfiguration = &mdbv1.ExternalAccessConfiguration{ExternalDomain: &ext}
+
+	helper := &ShardedClusterReconcileHelper{sc: sc}
+	clusters := []multicluster.MemberCluster{
+		{Name: "cluster-0", Index: 0, Healthy: true},
+		// cluster-1 is unreachable, and stays in the list: dropping it would remove its names from
+		// the certificate and issue the certificate again when the cluster comes back.
+		{Name: "cluster-1", Index: 1, Healthy: false},
+	}
+
+	t.Run("every cluster that runs the component, with its own external domain", func(t *testing.T) {
+		got := helper.managedMemberClusters(sc.Spec.MongosSpec, mdbv1.TierMongos, clusters,
+			func(multicluster.MemberCluster) interfaces.MultiClusterReplicaSetScaler {
+				// the spec asks for 5 members and 2 are there now
+				return stubScaler{current: 2, target: 5}
+			})
+
+		require.Len(t, got, 2, "the unreachable cluster is still covered")
+		assert.Equal(t, "cluster-0", got[0].ClusterName)
+		assert.Equal(t, 0, got[0].ClusterNum)
+		assert.Equal(t, 5, got[0].Members, "covers the target, so a scale up issues the certificate once")
+		require.NotNil(t, got[0].ExternalDomain)
+		assert.Equal(t, "cluster-0.example.com", *got[0].ExternalDomain)
+
+		assert.Equal(t, "cluster-1", got[1].ClusterName)
+		assert.Equal(t, 1, got[1].ClusterNum)
+		assert.Equal(t, 5, got[1].Members)
+		assert.Nil(t, got[1].ExternalDomain, "cluster-1 is not exposed")
+	})
+
+	t.Run("a scale down holds the members that are there, so the names do not shrink", func(t *testing.T) {
+		got := helper.managedMemberClusters(sc.Spec.MongosSpec, mdbv1.TierMongos, clusters,
+			func(multicluster.MemberCluster) interfaces.MultiClusterReplicaSetScaler {
+				// the spec asks for 4 members and 7 are there now
+				return stubScaler{current: 7, target: 4}
+			})
+
+		require.Len(t, got, 2)
+		assert.Equal(t, 7, got[0].Members)
+		assert.Equal(t, 7, got[1].Members)
+	})
+}
+
+// TestApplySearchParametersForShards_AuthGateAllRoutingModes pins the auth gate for every
+// internal sharded routing mode: an OIDC search referencing a sharded source without OIDC
+// enabled must write no search parameters, in no-LB, unmanaged-LB, and managed-LB mode.
+func TestApplySearchParametersForShards_AuthGateAllRoutingModes(t *testing.T) {
+	ctx := context.Background()
+
+	newSearch := func(lb *searchv1.LoadBalancerConfig, oidc bool) *searchv1.MongoDBSearch {
+		search := &searchv1.MongoDBSearch{
+			Name: "search", Namespace: mock.TestNamespace,
+			Spec: searchv1.MongoDBSearchSpec{
+				Clusters: []searchv1.ClusterSpec{{LoadBalancer: lb}},
+				Source: &searchv1.MongoDBSource{
+					MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: test.SCBuilderDefaultName},
+				},
+			},
+		}
+		if oidc {
+			search.Spec.Source.OIDC = &searchv1.OIDCAuth{
+				TokenEndpoint:     "https://idp.example.com/token",
+				ClientID:          "mongot-client",
+				ClientSecretRef:   userv1.SecretKeyRef{Name: "oidc-client-secret", Key: "clientSecret"},
+				IdPCAConfigMapRef: corev1.LocalObjectReference{Name: "oidc-idp-ca"},
+			}
+		}
+		return search
+	}
+
+	run := func(t *testing.T, sc *mdbv1.MongoDB, search *searchv1.MongoDBSearch) *ShardedClusterReconcileHelper {
+		t.Helper()
+		kubeClient, _ := mock.NewDefaultFakeClient(sc)
+		require.NoError(t, kubeClient.Create(ctx, search))
+		shards := make(map[int]*mdbv1.ShardedClusterComponentSpec)
+		for i := 0; i < sc.Spec.ShardCount; i++ {
+			shards[i] = &mdbv1.ShardedClusterComponentSpec{}
+		}
+		helper := &ShardedClusterReconcileHelper{
+			sc:                         sc,
+			commonController:           NewReconcileCommonController(ctx, kubeClient, nil),
+			desiredShardsConfiguration: shards,
+			desiredMongosConfiguration: &mdbv1.ShardedClusterComponentSpec{},
+		}
+		require.NoError(t, helper.applySearchParametersForShards(ctx, zap.S()))
+		return helper
+	}
+
+	wired := func(h *ShardedClusterReconcileHelper) bool {
+		for _, cfg := range h.desiredShardsConfiguration {
+			if cfg.AdditionalMongodConfig != nil {
+				return true
+			}
+		}
+		return false
+	}
+
+	sc := test.DefaultClusterBuilder().Build()
+	// The source must have authentication enabled for a SCRAM search to be wired: a
+	// disabled source configures none of the modes it lists.
+	sc.Spec.Security.Authentication.Enabled = true
+	sc.Spec.Security.Authentication.Modes = []mdbv1.AuthMode{mdbv1.AuthMode("SCRAM")}
+	oidcModes := []struct {
+		name string
+		lb   *searchv1.LoadBalancerConfig
+	}{
+		{name: "no load balancer"},
+		{name: "unmanaged load balancer", lb: &searchv1.LoadBalancerConfig{Unmanaged: &searchv1.UnmanagedLBConfig{Endpoint: "lb-{shardName}.example.com:27028"}}},
+		{name: "managed load balancer", lb: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}},
+	}
+	for _, mode := range oidcModes {
+		t.Run("OIDC search on a source without OIDC writes no search parameters ("+mode.name+")", func(t *testing.T) {
+			assert.False(t, wired(run(t, sc, newSearch(mode.lb, true))))
+		})
+	}
+
+	t.Run("SCRAM search on the same source is wired", func(t *testing.T) {
+		assert.True(t, wired(run(t, sc, newSearch(nil, false))))
+	})
 }
