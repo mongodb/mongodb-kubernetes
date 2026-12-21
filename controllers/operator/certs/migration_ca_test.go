@@ -16,7 +16,6 @@ import (
 	"go.uber.org/zap"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
@@ -341,8 +340,8 @@ func newMigrationCAClient(t *testing.T, caConfigMaps map[string]string) kubernet
 func putBundle(t *testing.T, c kubernetesClient.Client, name string, data map[string]string) {
 	t.Helper()
 	require.NoError(t, c.Create(context.Background(), &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: resNamespace},
-		Data:       data,
+		Name: name, Namespace: resNamespace,
+		Data: data,
 	}))
 }
 
@@ -355,8 +354,8 @@ func putLegacyCertificate(t *testing.T, c kubernetesClient.Client, secretName st
 	der, err := x509.MarshalECPrivateKey(key)
 	require.NoError(t, err)
 	require.NoError(t, c.Create(context.Background(), &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: resNamespace},
-		Type:       corev1.SecretTypeTLS,
+		Name: secretName, Namespace: resNamespace,
+		Type: corev1.SecretTypeTLS,
 		Data: map[string][]byte{
 			corev1.TLSCertKey:       cert,
 			corev1.TLSPrivateKeyKey: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}),

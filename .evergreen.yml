@@ -1524,7 +1524,6 @@ task_groups:
       #    - e2e_om_ops_manager_https_enabled_hybrid
       #    - e2e_om_ops_manager_https_enabled_internet_mode
       - e2e_om_ops_manager_https_enabled_prefix
-      - e2e_om_ops_manager_enable_local_mode_running_om
       - e2e_om_weak_password
       - e2e_om_ops_manager_backup_delete_sts_and_log_rotation
       - e2e_om_ops_manager_backup_tls
@@ -2189,6 +2188,8 @@ buildvariants:
       - rhel9-power-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
@@ -2210,6 +2211,8 @@ buildvariants:
       - rhel9-power-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
@@ -2252,6 +2255,8 @@ buildvariants:
       - rhel9-zseries-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
@@ -2271,6 +2276,8 @@ buildvariants:
       - rhel9-zseries-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
@@ -2309,6 +2316,8 @@ buildvariants:
       - ubuntu2404-arm64-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi
@@ -2327,6 +2336,8 @@ buildvariants:
       - ubuntu2404-arm64-large
     allowed_requesters: [ "patch", "commit" ]
     depends_on:
+      - name: build_mongodb_proxy_image
+        variant: init_test_run
       - name: build_operator_ubi
         variant: init_test_run
       - name: build_init_database_image_ubi

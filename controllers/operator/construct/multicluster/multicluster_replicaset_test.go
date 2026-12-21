@@ -27,25 +27,19 @@ func init() {
 
 func getMultiClusterMongoDB() mdbmulti.MongoDBMultiCluster {
 	spec := mdbmulti.MongoDBMultiSpec{
-		DbCommonSpec: mdb.DbCommonSpec{
-			Version: "5.0.0",
-			ConnectionSpec: mdb.ConnectionSpec{
-				SharedConnectionSpec: mdb.SharedConnectionSpec{
-					OpsManagerConfig: &mdb.PrivateCloudConfig{
-						ConfigMapRef: mdb.ConfigMapRef{
-							Name: mock.TestProjectConfigMapName,
-						},
-					},
-				}, Credentials: mock.TestCredentialsSecretName,
+		Version: "5.0.0",
+		OpsManagerConfig: &mdb.PrivateCloudConfig{
+			ConfigMapRef: mdb.ConfigMapRef{
+				Name: mock.TestProjectConfigMapName,
 			},
-			ResourceType: mdb.ReplicaSet,
-			Security: &mdb.Security{
-				TLSConfig: &mdb.TLSConfig{},
-				Authentication: &mdb.Authentication{
-					Modes: []mdb.AuthMode{},
-				},
-				Roles: []mdb.MongoDBRole{},
+		}, Credentials: mock.TestCredentialsSecretName,
+		ResourceType: mdb.ReplicaSet,
+		Security: &mdb.Security{
+			TLSConfig: &mdb.TLSConfig{},
+			Authentication: &mdb.Authentication{
+				Modes: []mdb.AuthMode{},
 			},
+			Roles: []mdb.MongoDBRole{},
 		},
 		ClusterSpecList: mdb.ClusterSpecList{
 			{
@@ -55,7 +49,7 @@ func getMultiClusterMongoDB() mdbmulti.MongoDBMultiCluster {
 		},
 	}
 
-	return mdbmulti.MongoDBMultiCluster{Spec: spec, ObjectMeta: metav1.ObjectMeta{Name: "pod-aff", Namespace: mock.TestNamespace}}
+	return mdbmulti.MongoDBMultiCluster{Spec: spec, Name: "pod-aff", Namespace: mock.TestNamespace}
 }
 
 func TestMultiClusterAgentSettingsSourceMatchesOptions(t *testing.T) {
@@ -291,9 +285,7 @@ func TestPVCOverride(t *testing.T) {
 			inp: appsv1.StatefulSetSpec{
 				VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "data",
-						},
+						Name: "data",
 						Spec: corev1.PersistentVolumeClaimSpec{
 							Resources: corev1.VolumeResourceRequirements{
 								Requests: corev1.ResourceList{
@@ -317,9 +309,7 @@ func TestPVCOverride(t *testing.T) {
 			inp: appsv1.StatefulSetSpec{
 				VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "data",
-						},
+						Name: "data",
 						Spec: corev1.PersistentVolumeClaimSpec{
 							AccessModes: []corev1.PersistentVolumeAccessMode{"ReadWriteMany"},
 						},

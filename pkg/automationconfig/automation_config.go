@@ -203,14 +203,12 @@ func ConvertCrdLogRotateToAC(lr *CrdLogRotate) *AcLogRotate {
 	}
 
 	return &AcLogRotate{
-		LogRotate: LogRotate{
-			TimeThresholdHrs:                lr.TimeThresholdHrs,
-			NumUncompressed:                 lr.NumUncompressed,
-			NumTotal:                        lr.NumTotal,
-			IncludeAuditLogsWithMongoDBLogs: lr.IncludeAuditLogsWithMongoDBLogs,
-		},
-		SizeThresholdMB:    cast.ToFloat64(lr.SizeThresholdMB),
-		PercentOfDiskspace: cast.ToFloat64(lr.PercentOfDiskspace),
+		TimeThresholdHrs:                lr.TimeThresholdHrs,
+		NumUncompressed:                 lr.NumUncompressed,
+		NumTotal:                        lr.NumTotal,
+		IncludeAuditLogsWithMongoDBLogs: lr.IncludeAuditLogsWithMongoDBLogs,
+		SizeThresholdMB:                 cast.ToFloat64(lr.SizeThresholdMB),
+		PercentOfDiskspace:              cast.ToFloat64(lr.PercentOfDiskspace),
 	}
 }
 

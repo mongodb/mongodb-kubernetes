@@ -33,6 +33,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 )
 
@@ -57,13 +58,11 @@ func seedSearchStateCM(t *testing.T, ctx context.Context, c client.Client, searc
 	raw, err := json.Marshal(state)
 	require.NoError(t, err)
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      searchName + "-search-state",
-			Namespace: ns,
-			Labels: map[string]string{
-				khandler.MongoDBSearchOwnerNameLabel:      search.Name,
-				khandler.MongoDBSearchOwnerNamespaceLabel: search.Namespace,
-			},
+		Name:      searchName + "-search-state",
+		Namespace: ns,
+		Labels: map[string]string{
+			khandler.MongoDBSearchOwnerNameLabel:      search.Name,
+			khandler.MongoDBSearchOwnerNamespaceLabel: search.Namespace,
 		},
 		Data: map[string]string{stateKey: string(raw)},
 	}
@@ -92,10 +91,8 @@ func TestBuildReplicaSetRoute(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			search := &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "mdb-search",
-					Namespace: "test-ns",
-				},
+				Name:      "mdb-search",
+				Namespace: "test-ns",
 			}
 			if tt.endpoint != "" {
 				search.Spec.Clusters = []searchv1.ClusterSpec{{
@@ -159,10 +156,8 @@ func TestBuildReplicaSetRouteForCluster_PerClusterHostnames(t *testing.T) {
 				cs = append(cs, c)
 			}
 			search := &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "mdb-search",
-					Namespace: "test-ns",
-				},
+				Name:      "mdb-search",
+				Namespace: "test-ns",
 			}
 			search.Spec.Clusters = cs
 
@@ -227,10 +222,8 @@ func TestBuildShardRoutes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			search := &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "mdb-search",
-					Namespace: "test-ns",
-				},
+				Name:      "mdb-search",
+				Namespace: "test-ns",
 			}
 			if tt.endpoint != "" || tt.routerHostname != "" {
 				search.Spec.Clusters = []searchv1.ClusterSpec{{
@@ -259,7 +252,7 @@ func TestBuildShardRoutes(t *testing.T) {
 
 func TestBuildEnvoyPodSpec_DefaultResources(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 	}
 	resources := envoyResourceRequirements(search.GetManagedLBForCluster(""))
 	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false)
@@ -294,7 +287,7 @@ func TestBuildEnvoyPodSpec_DefaultResources(t *testing.T) {
 // writes the per-cluster name), so Envoy never starts in MC mode.
 func TestBuildEnvoyPodSpec_ConfigMapVolumePerCluster(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 	}
 	resources := envoyResourceRequirements(search.GetManagedLBForCluster(""))
 
@@ -341,7 +334,7 @@ func TestBuildEnvoyPodSpec_ConfigMapVolumePerCluster(t *testing.T) {
 
 func TestBuildEnvoyPodSpec_WithDeploymentConfigurationOverride(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{
 				LoadBalancer: &searchv1.LoadBalancerConfig{
@@ -380,10 +373,8 @@ func TestBuildEnvoyPodSpec_WithDeploymentConfigurationOverride(t *testing.T) {
 
 	// Now simulate what ensureDeployment does: build dep.Spec then apply override
 	dep := appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   search.LoadBalancerDeploymentName(),
-			Labels: map[string]string{"app": "envoy"},
-		},
+		Name:   search.LoadBalancerDeploymentName(),
+		Labels: map[string]string{"app": "envoy"},
 		Spec: appsv1.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{
 				Spec: podSpec,
@@ -415,7 +406,7 @@ func TestBuildEnvoyPodSpec_WithDeploymentConfigurationOverride(t *testing.T) {
 func TestDeploymentConfigurationOverride_ResourceRequirementsComposition(t *testing.T) {
 	// resourceRequirements sets 200m, deployment override sets 500m
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{
 				LoadBalancer: &searchv1.LoadBalancerConfig{
@@ -476,7 +467,7 @@ func TestDeploymentConfigurationOverride_ResourceRequirementsComposition(t *test
 func TestBuildRoutesForCluster_RS_PerClusterHostname(t *testing.T) {
 	one := int32(1)
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "test-ns"},
+		Name: "mdb-search", Namespace: "test-ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{
 				{
@@ -505,7 +496,7 @@ func TestBuildRoutesForCluster_RS_PerClusterHostname(t *testing.T) {
 func TestBuildRoutesForCluster_RS_NoTemplateUsesPerClusterProxySvcFQDN(t *testing.T) {
 	one := int32(1)
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "test-ns"},
+		Name: "mdb-search", Namespace: "test-ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{
 				{Name: "us-east-k8s", Replicas: &one},
@@ -523,7 +514,7 @@ func TestBuildRoutesForCluster_RS_NoTemplateUsesPerClusterProxySvcFQDN(t *testin
 func TestBuildRoutesForCluster_SingleClusterUnchanged(t *testing.T) {
 	// clusterName == "" must produce the index-0 RS route (back-compat path).
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "test-ns"},
+		Name: "mdb-search", Namespace: "test-ns",
 	}
 
 	mc := buildRoutesForCluster(search, nil, 0, "", nil)
@@ -539,7 +530,7 @@ func TestBuildRoutesForCluster_SingleClusterUnchanged(t *testing.T) {
 // path (clusterName == "") must render index-7 names too, not literal 0.
 func TestBuildRoutesForCluster_SingleClusterPinnedIndex(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "test-ns"},
+		Name: "mdb-search", Namespace: "test-ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{Index: new(int32(7))}},
 		},
@@ -593,7 +584,7 @@ func (m *mockShardedSourceForEnvoy) ResourceType() mdbv1.ResourceType {
 func TestBuildRoutesForCluster_Sharded_PerClusterShardSNI(t *testing.T) {
 	one := int32(1)
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "test-ns"},
+		Name: "mdb-search", Namespace: "test-ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{
 				{
@@ -654,7 +645,7 @@ func TestBuildRoutesForCluster_Sharded_PerClusterShardSNI(t *testing.T) {
 func TestBuildShardRoutes_MC_ClusterLevel_NoExternalHostname(t *testing.T) {
 	shardNames := []string{"mdb-sh-0", "mdb-sh-1", "mdb-sh-2"}
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "test-ns"},
+		Name: "mdb-search", Namespace: "test-ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{
 				{Name: "cluster-a"},
@@ -701,7 +692,7 @@ func TestBuildShardRoutes_MC_ClusterLevel_NoExternalHostname(t *testing.T) {
 func TestBuildShardRoutes_MC_ClusterLevel_ManagedLB(t *testing.T) {
 	shardNames := []string{"mdb-sh-0", "mdb-sh-1", "mdb-sh-2"}
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "test-ns"},
+		Name: "mdb-search", Namespace: "test-ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{
 				{
@@ -743,7 +734,7 @@ func TestBuildShardRoutes_MC_ClusterLevel_ManagedLB(t *testing.T) {
 
 func TestBuildShardRoutes_WithPendingShards(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb", Namespace: "mongodb"},
+		Name: "mdb", Namespace: "mongodb",
 	}
 	shardNames := []string{"mdb-sh-0", "mdb-sh-1", "mdb-sh-2"}
 	// mdb-sh-2's switch is off (not routing-ready), so it is pending.
@@ -780,7 +771,7 @@ func TestBuildShardRoutes_WithPendingShards(t *testing.T) {
 
 func TestBuildShardRoutes_AllPending_NoFallback(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb", Namespace: "mongodb"},
+		Name: "mdb", Namespace: "mongodb",
 	}
 	shardNames := []string{"mdb-sh-0", "mdb-sh-1"}
 
@@ -804,7 +795,7 @@ func TestBuildShardRoutes_AllPending_NoFallback(t *testing.T) {
 func TestEnvoyFilterChain_PerClusterSNI(t *testing.T) {
 	one := int32(1)
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{
 				{Name: "us-east-k8s", Replicas: &one},
@@ -919,7 +910,7 @@ func TestBuildClusterWorkList_ClientPopulation(t *testing.T) {
 // --- per-cluster name helpers + cross-cluster enqueue labels ------------------
 
 func TestLoadBalancerNamesForCluster_IndexBased(t *testing.T) {
-	search := &searchv1.MongoDBSearch{ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"}}
+	search := &searchv1.MongoDBSearch{Name: "mdb-search", Namespace: "ns"}
 
 	// Index 0 (single-cluster path).
 	assert.Equal(t, "mdb-search-search-lb-0", search.LoadBalancerDeploymentNameForCluster(0))
@@ -935,7 +926,7 @@ func TestLoadBalancerNamesForCluster_IndexBased(t *testing.T) {
 }
 
 func TestEnvoyLabels_StampsCrossClusterEnqueueLabels(t *testing.T) {
-	search := &searchv1.MongoDBSearch{ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"}}
+	search := &searchv1.MongoDBSearch{Name: "mdb-search", Namespace: "ns"}
 
 	// Single-cluster path: app label uses index 0.
 	single := envoyLabelsForCluster(search, 0)
@@ -957,7 +948,7 @@ func TestEnvoyLabels_StampsCrossClusterEnqueueLabels(t *testing.T) {
 // --- envoy replicas defaulting ------------------------------------------
 
 func TestEnvoyReplicas_DefaultsTo1(t *testing.T) {
-	search := &searchv1.MongoDBSearch{ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"}}
+	search := &searchv1.MongoDBSearch{Name: "mdb-search", Namespace: "ns"}
 	assert.Equal(t, int32(1), envoyReplicas(search.GetManagedLBForCluster("")))
 }
 
@@ -986,7 +977,7 @@ func TestEnsureConfigMap_WritesToCorrectMemberCluster(t *testing.T) {
 		"b": memberB,
 	}, "")
 
-	search := &searchv1.MongoDBSearch{ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"}}
+	search := &searchv1.MongoDBSearch{Name: "mdb-search", Namespace: "ns"}
 	// cluster "a" is at index 0 in the mapping.
 	require.NoError(t, r.ensureConfigMap(context.Background(), search, `{"bootstrap":1}`, `{"cds":1}`, `{"lds":1}`, newClusterWorkItem(search, "a", 0, r.kubeClient, r.memberClients, r.operatorClusterName), zap.S()))
 
@@ -1018,7 +1009,7 @@ func TestEnsureConfigMap_MultiCluster_NoOwnerRef(t *testing.T) {
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA}, "")
 
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns", UID: "abc"},
+		Name: "mdb-search", Namespace: "ns", UID: "abc",
 	}
 	// cluster "a" is at index 0.
 	require.NoError(t, r.ensureConfigMap(context.Background(), search, `{"bootstrap":1}`, `{"cds":1}`, `{"lds":1}`, newClusterWorkItem(search, "a", 0, r.kubeClient, r.memberClients, r.operatorClusterName), zap.S()))
@@ -1096,7 +1087,7 @@ func TestReconcileForCluster_UnknownClusterPending(t *testing.T) {
 	ctx := context.Background()
 	scheme := envoyTestScheme(t)
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns", UID: "search-uid"},
+		Name: "mdb-search", Namespace: "ns", UID: "search-uid",
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{HostAndPorts: []string{"mongo-0:27017"}}},
 			Clusters: []searchv1.ClusterSpec{{
@@ -1111,7 +1102,7 @@ func TestReconcileForCluster_UnknownClusterPending(t *testing.T) {
 		"a": fake.NewClientBuilder().WithScheme(scheme).Build(),
 	}, "")
 
-	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
 
 	patched := &searchv1.MongoDBSearch{}
@@ -1125,7 +1116,7 @@ func TestReconcile_RegistersSearchStateConfigMapWatch(t *testing.T) {
 	ctx := context.Background()
 	scheme := envoyTestScheme(t)
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
@@ -1157,14 +1148,20 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 	central := fake.NewClientBuilder().WithScheme(scheme).Build()
 	memberA := fake.NewClientBuilder().WithScheme(scheme).Build()
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA}, "")
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{
 				Name: "a",
 				LoadBalancer: &searchv1.LoadBalancerConfig{
-					Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-a.example.com"},
+					Managed: &searchv1.ManagedLBConfig{
+						ExternalHostname: "mongot-a.example.com",
+						Deployment: &v1.DeploymentConfiguration{SpecWrapper: v1.DeploymentSpecWrapper{Spec: appsv1.DeploymentSpec{
+							Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}}}},
+						}}},
+					},
 				},
 			}},
 		},
@@ -1180,6 +1177,7 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 		types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}, dep))
 	assert.Equal(t, "envoy:latest", dep.Spec.Template.Spec.Containers[0].Image)
 	assert.Equal(t, corev1.PullAlways, dep.Spec.Template.Spec.Containers[0].ImagePullPolicy)
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, dep.Spec.Template.Spec.ImagePullSecrets)
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, memberA.Get(context.Background(),
 		types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(0), Namespace: "ns"}, cm))
@@ -1197,7 +1195,7 @@ func TestEnsureDeployment_Replicas(t *testing.T) {
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA}, "")
 
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{
 				Name:         "a",
@@ -1233,10 +1231,10 @@ func TestEnsureDeployment_Replicas(t *testing.T) {
 		assert.Equal(t, tc.expectedDeplReplicas, *dep.Spec.Replicas, "envoy replicas must be set to the same value configured in search resource")
 		assert.Empty(t, dep.OwnerReferences)
 
-		memberA.Delete(context.Background(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		memberA.Delete(context.Background(), &appsv1.Deployment{
 			Name:      dep.Name,
 			Namespace: dep.Namespace,
-		}})
+		})
 	}
 }
 
@@ -1310,7 +1308,7 @@ func TestReconcile_AllClustersFailed_TopLevelPhaseIsFailed(t *testing.T) {
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA, "b": memberB}, "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 	})
 	require.NoError(t, err)
 
@@ -1337,7 +1335,7 @@ func TestReconcile_NoStateCM_RendersFromPins(t *testing.T) {
 	memberB := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns", UID: "abc"},
+		Name: "mdb-search", Namespace: "ns", UID: "abc",
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
@@ -1366,7 +1364,7 @@ func TestReconcile_NoStateCM_RendersFromPins(t *testing.T) {
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"cluster-a": memberA, "cluster-b": memberB}, "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 	})
 	require.NoError(t, err)
 
@@ -1387,7 +1385,7 @@ func TestReconcile_UsesPinnedIndices(t *testing.T) {
 	memberB := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns", UID: "abc"},
+		Name: "mdb-search", Namespace: "ns", UID: "abc",
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
@@ -1418,8 +1416,8 @@ func TestReconcile_UsesPinnedIndices(t *testing.T) {
 	for _, c := range []client.Client{central, memberA} {
 		for _, name := range []types.NamespacedName{serverName, clientName} {
 			require.NoError(t, c.Create(ctx, &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: name.Name, Namespace: name.Namespace},
-				Data:       map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("key")},
+				Name: name.Name, Namespace: name.Namespace,
+				Data: map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("key")},
 			}))
 		}
 	}
@@ -1430,7 +1428,7 @@ func TestReconcile_UsesPinnedIndices(t *testing.T) {
 	}, "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 	})
 	require.NoError(t, err)
 
@@ -1548,7 +1546,7 @@ func TestReconcile_StableIndexAcrossClusterRemovals(t *testing.T) {
 			clusters = append(clusters, cs)
 		}
 		return &searchv1.MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns", UID: "abc"},
+			Name: "mdb-search", Namespace: "ns", UID: "abc",
 			Spec: searchv1.MongoDBSearchSpec{
 				Source: &searchv1.MongoDBSource{
 					ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
@@ -1571,7 +1569,7 @@ func TestReconcile_StableIndexAcrossClusterRemovals(t *testing.T) {
 		"b": memberB,
 	}, "")
 
-	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
 
 	// First reconcile: "b" Deployment is at index 1.
@@ -1587,7 +1585,7 @@ func TestReconcile_StableIndexAcrossClusterRemovals(t *testing.T) {
 	updated.UID = latest.UID
 	require.NoError(t, central.Update(ctx, updated))
 
-	_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+	_, err = r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
 
 	// "b" must still use index 1 — index must not shift to 0 after "a" is removed.
@@ -1669,7 +1667,7 @@ func TestDeleteEnvoyResources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			scheme := envoyTestScheme(t)
-			search := &searchv1.MongoDBSearch{ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns", UID: "search-uid"}}
+			search := &searchv1.MongoDBSearch{Name: "mdb-search", Namespace: "ns", UID: "search-uid"}
 			clients := map[string]client.Client{"": fake.NewClientBuilder().WithScheme(scheme).WithObjects(search).Build()}
 			memberClients := map[string]client.Client{}
 			for _, m := range tc.members {
@@ -1684,12 +1682,12 @@ func TestDeleteEnvoyResources(t *testing.T) {
 				if o.foreignComponent {
 					labels[khandler.MongoDBSearchComponentLabel] = "other-component"
 				}
-				require.NoError(t, clients[o.cluster].Create(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+				require.NoError(t, clients[o.cluster].Create(ctx, &appsv1.Deployment{
 					Name: search.LoadBalancerDeploymentNameForCluster(o.index), Namespace: "ns", Labels: labels,
-				}}))
-				require.NoError(t, clients[o.cluster].Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				}))
+				require.NoError(t, clients[o.cluster].Create(ctx, &corev1.ConfigMap{
 					Name: search.LoadBalancerConfigMapNameForCluster(o.index), Namespace: "ns", Labels: maps.Clone(labels),
-				}}))
+				}))
 			}
 			r := newMongoDBSearchEnvoyReconciler(clients[""], "envoy:latest", corev1.PullAlways, memberClients, "")
 			workList := make([]clusterWorkItem, 0, len(tc.work))
@@ -1741,8 +1739,8 @@ func TestEnvoyReconcile_HubRemovedClusterCleansManagedMemberResources(t *testing
 			memberA := fake.NewClientBuilder().WithScheme(scheme).Build()
 			var memberB client.Client = fake.NewClientBuilder().WithScheme(scheme).Build()
 			labels := khandler.SearchOwnershipLabels(search, "", searchProxyComponent)
-			deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: search.LoadBalancerDeploymentNameForCluster(1), Namespace: search.Namespace, UID: "removed-deployment", Labels: labels}}
-			configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: search.LoadBalancerConfigMapNameForCluster(1), Namespace: search.Namespace, UID: "removed-config", Labels: maps.Clone(labels)}}
+			deployment := &appsv1.Deployment{Name: search.LoadBalancerDeploymentNameForCluster(1), Namespace: search.Namespace, UID: "removed-deployment", Labels: labels}
+			configMap := &corev1.ConfigMap{Name: search.LoadBalancerConfigMapNameForCluster(1), Namespace: search.Namespace, UID: "removed-config", Labels: maps.Clone(labels)}
 			require.NoError(t, memberB.Create(ctx, deployment))
 			require.NoError(t, memberB.Create(ctx, configMap))
 			injectedErr := fmt.Errorf("injected envoy delete failure")
@@ -1849,7 +1847,7 @@ func TestReconcile_RoutingReadyFromState_DrivesFallbackRoutes(t *testing.T) {
 	scheme := envoyTestScheme(t)
 
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns", UID: "abc"},
+		Name: "mdb-search", Namespace: "ns", UID: "abc",
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
@@ -1874,15 +1872,15 @@ func TestReconcile_RoutingReadyFromState_DrivesFallbackRoutes(t *testing.T) {
 	search.Spec.Source.ExternalMongoDBSource.TLS = &searchv1.ExternalMongodTLS{CA: &corev1.LocalObjectReference{Name: "source-ca"}}
 	serverName := search.LoadBalancerServerCert(0)
 	serverCert := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: serverName.Name, Namespace: serverName.Namespace},
-		Data:       map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("key")},
+		Name: serverName.Name, Namespace: serverName.Namespace,
+		Data: map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("key")},
 	}
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search, serverCert).Build()
 	// sh-0 switched routing-ready; sh-1 never ready → fallback.
 	seedSearchStateCM(t, ctx, central, "mdb-search", "ns", []string{"sh-0"})
 
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "cluster-a")
-	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
 
 	cm := &corev1.ConfigMap{}
@@ -1931,7 +1929,7 @@ func newMCEnvoySearch(name, namespace, uid string, clusters ...searchv1.ClusterS
 		}
 	}
 	return &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID(uid)},
+		Name: name, Namespace: namespace, UID: types.UID(uid),
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{HostAndPorts: []string{"mongo-0:27017"}},
@@ -1947,7 +1945,7 @@ func newOperatorPerClusterEnvoySearch(name, namespace string, clusterBIndex int3
 	clusterB := pinnedCluster("cluster-b", clusterBIndex)
 	clusterB.LoadBalancer = &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-cluster-b.example.com"}}
 	return &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID(name + "-uid")},
+		Name: name, Namespace: namespace, UID: types.UID(name + "-uid"),
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{HostAndPorts: []string{"mongo-0:27017"}},
@@ -1985,7 +1983,7 @@ func TestBuildReplicaSetRouteForCluster_ResolvedIndexNotArrayPos(t *testing.T) {
 		LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot-eu-west-k8s.apps.example.com"}},
 	}}
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "test-ns"},
+		Name: "mdb-search", Namespace: "test-ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: clusters,
 		},
@@ -1998,7 +1996,7 @@ func TestBuildReplicaSetRouteForCluster_ResolvedIndexNotArrayPos(t *testing.T) {
 
 func TestBuildRoutesForCluster_OperatorPerCluster_Sharded_PerShardSNIUsesProjectedIndex(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{
 				{
@@ -2051,13 +2049,11 @@ func TestBuildRoutesForCluster_OperatorPerCluster_Sharded_PerShardSNIUsesProject
 func TestEnqueueMemberClusterObjectToSearch(t *testing.T) {
 	// Object with both labels → reconcile request returned.
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mdb-search-search-lb-a-config",
-			Namespace: "ns",
-			Labels: map[string]string{
-				khandler.MongoDBSearchOwnerNameLabel:      "mdb-search",
-				khandler.MongoDBSearchOwnerNamespaceLabel: "ns",
-			},
+		Name:      "mdb-search-search-lb-a-config",
+		Namespace: "ns",
+		Labels: map[string]string{
+			khandler.MongoDBSearchOwnerNameLabel:      "mdb-search",
+			khandler.MongoDBSearchOwnerNamespaceLabel: "ns",
 		},
 	}
 	reqs := khandler.EnqueueMemberClusterObjectToSearch(context.Background(), cm)
@@ -2066,16 +2062,14 @@ func TestEnqueueMemberClusterObjectToSearch(t *testing.T) {
 	assert.Equal(t, "ns", reqs[0].Namespace)
 
 	// Object missing labels → no enqueue.
-	cmNoLabels := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "ns"}}
+	cmNoLabels := &corev1.ConfigMap{Name: "x", Namespace: "ns"}
 	assert.Empty(t, khandler.EnqueueMemberClusterObjectToSearch(context.Background(), cmNoLabels))
 
 	// Partial labels → no enqueue (both required).
 	cmPartial := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "x",
-			Namespace: "ns",
-			Labels:    map[string]string{khandler.MongoDBSearchOwnerNameLabel: "mdb-search"},
-		},
+		Name:      "x",
+		Namespace: "ns",
+		Labels:    map[string]string{khandler.MongoDBSearchOwnerNameLabel: "mdb-search"},
 	}
 	assert.Empty(t, khandler.EnqueueMemberClusterObjectToSearch(context.Background(), cmPartial))
 }
@@ -2100,12 +2094,12 @@ func TestEnvoyReconcile_LBCleanup_DeletesAtPinnedIndex(t *testing.T) {
 			central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
 			// Pre-seed the Envoy resources at the pinned index 3.
 			labels := envoyLabelsForCluster(search, 3)
-			require.NoError(t, central.Create(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			require.NoError(t, central.Create(ctx, &appsv1.Deployment{
 				Name: search.LoadBalancerDeploymentNameForCluster(3), Namespace: "ns", Labels: labels,
-			}}))
-			require.NoError(t, central.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			}))
+			require.NoError(t, central.Create(ctx, &corev1.ConfigMap{
 				Name: search.LoadBalancerConfigMapNameForCluster(3), Namespace: "ns", Labels: maps.Clone(labels),
-			}}))
+			}))
 
 			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "cluster-a")
 			otherSearch := types.NamespacedName{Name: "other-search", Namespace: search.Namespace}
@@ -2158,7 +2152,7 @@ func TestEnvoyReconcile_MultiCluster_FailedFirstThenOK_AggregatesFailed(t *testi
 
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA, "b": memberB}, "")
 
-	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
 
 	patched := &searchv1.MongoDBSearch{}
@@ -2179,7 +2173,7 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 	// members map empty: operator-per-cluster with unified CR falls back to kubeClient (= central).
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "cluster-b")
 
-	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
 
 	patched := &searchv1.MongoDBSearch{}
@@ -2213,8 +2207,8 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 	assert.Equal(t, expectedHash, previousHash, "missing certificate Secrets must be omitted")
 	name := search.LoadBalancerServerCert(7)
 	require.NoError(t, central.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name.Name, Namespace: name.Namespace},
-		Data:       map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("key")},
+		Name: name.Name, Namespace: name.Namespace,
+		Data: map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("key")},
 	}))
 	_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
 	require.NoError(t, err)
@@ -2241,7 +2235,7 @@ func TestEnvoyReconcile_OperatorPerCluster_MissingClusterIndex_Invalid(t *testin
 
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "cluster-a")
 
-	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err, "workflow.Invalid returns nil error; assert via status.loadBalancer")
 
 	patched := &searchv1.MongoDBSearch{}
@@ -2271,7 +2265,7 @@ func TestEnvoyReconcile_UnregisteredCluster_SkippedAndNoCentralWrites(t *testing
 		memberA := fake.NewClientBuilder().WithScheme(scheme).Build()
 		r, central, search := newFixture(t, map[string]client.Client{"cluster-a": memberA})
 
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+		_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 		require.NoError(t, err)
 
 		patched := &searchv1.MongoDBSearch{}
@@ -2298,7 +2292,7 @@ func TestEnvoyReconcile_UnregisteredCluster_SkippedAndNoCentralWrites(t *testing
 		unrelated := fake.NewClientBuilder().WithScheme(scheme).Build()
 		r, central, _ := newFixture(t, map[string]client.Client{"unrelated-cluster": unrelated})
 
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+		_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 		require.NoError(t, err)
 
 		patched := &searchv1.MongoDBSearch{}
@@ -2325,7 +2319,7 @@ func TestEnvoyReconcile_ValidationFailure_NoLBConfigured_NoLBStatusWrite(t *test
 
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "cluster-a")
 
-	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
 
 	patched := &searchv1.MongoDBSearch{}
@@ -2341,7 +2335,7 @@ func TestReconcileForCluster_OperatorPerCluster_ShardedSource_RendersToProvidedC
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "")
 
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{
 				Name:         "kind-e2e-cluster-1",
@@ -2376,7 +2370,7 @@ func TestBuildRoutesForCluster_LBResolvedByName_NotSpecPosition(t *testing.T) {
 	t.Run("cluster removal: survivor keeps its persisted index", func(t *testing.T) {
 		// [cluster-a, cluster-b] -> [cluster-b]; cluster-b keeps persisted index 1.
 		search := &searchv1.MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+			Name: "mdb-search", Namespace: "ns",
 			Spec: searchv1.MongoDBSearchSpec{
 				Clusters: []searchv1.ClusterSpec{
 					{Name: "cluster-b", LoadBalancer: managed("mongot-b.example.com")},
@@ -2390,7 +2384,7 @@ func TestBuildRoutesForCluster_LBResolvedByName_NotSpecPosition(t *testing.T) {
 	t.Run("spec reorder: mapping is stable, positions are not", func(t *testing.T) {
 		// [cluster-a, cluster-b] -> [cluster-b, cluster-a]; mapping stays a=0, b=1.
 		search := &searchv1.MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+			Name: "mdb-search", Namespace: "ns",
 			Spec: searchv1.MongoDBSearchSpec{
 				Clusters: []searchv1.ClusterSpec{
 					{Name: "cluster-b", LoadBalancer: managed("mongot-b.example.com")},
@@ -2416,7 +2410,7 @@ func TestReconcile_LBConfigSurvivesClusterRemoval(t *testing.T) {
 	memberB := fake.NewClientBuilder().WithScheme(scheme).Build()
 
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns", UID: "abc"},
+		Name: "mdb-search", Namespace: "ns", UID: "abc",
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{HostAndPorts: []string{"mongo-0:27017"}},
@@ -2440,7 +2434,7 @@ func TestReconcile_LBConfigSurvivesClusterRemoval(t *testing.T) {
 
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"cluster-b": memberB}, "")
 
-	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
 
 	dep := &appsv1.Deployment{}
@@ -2470,7 +2464,7 @@ func TestEnsureDeployment_PreservesRolloutRestartAnnotation(t *testing.T) {
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "")
 
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "mdb-search", Namespace: "ns"},
+		Name: "mdb-search", Namespace: "ns",
 	}
 	search.Spec.Clusters = []searchv1.ClusterSpec{{
 		LoadBalancer: &searchv1.LoadBalancerConfig{

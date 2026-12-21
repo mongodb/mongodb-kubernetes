@@ -66,7 +66,7 @@ func newLicenseEnvHarness(t *testing.T) *licenseEnvHarness {
 // newLicenseNamespace gives each harness its own namespace so tests never share Secrets.
 func newLicenseNamespace(t *testing.T, ctx context.Context, k8sClient client.Client) string {
 	t.Helper()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "om-lic-"}}
+	ns := &corev1.Namespace{GenerateName: "om-lic-"}
 	require.NoError(t, k8sClient.Create(ctx, ns))
 	return ns.Name
 }
@@ -82,11 +82,12 @@ func (h *licenseEnvHarness) createOM(mutate func(*omv1.MongoDBOpsManager)) *omv1
 	if mutate != nil {
 		mutate(om)
 	}
-	// The CRD requires startupOptions whenever monitoringAgent is sent, and the typed client always sends it.
+	// Keep only the AppDB fields needed by these tests.
+	// The CRD requires startupOptions whenever monitoringAgent is sent.
 	om.Spec.AppDB = &omv1.AppDBSpec{
 		Version:         om.Spec.AppDB.Version,
 		Members:         om.Spec.AppDB.Members,
-		MonitoringAgent: mdbv1.MonitoringAgentConfig{StartupParameters: mdbv1.StartupParameters{}},
+		MonitoringAgent: mdbv1.MonitoringAgentConfig{StartupParameters: mdbv1.StartupParameters{}}, //nolint:staticcheck // SA1019: the CRD requires startupOptions when the typed client sends monitoringAgent.
 	}
 	require.NoError(h.t, h.client.Create(h.ctx, om))
 	h.t.Cleanup(func() { _ = h.client.Delete(h.ctx, om) })
@@ -99,7 +100,7 @@ func (h *licenseEnvHarness) createSecret(name, key, value string, owner *omv1.Mo
 	if owner != nil {
 		secretObj = licenseSecretFor(owner, name, key, value)
 	} else {
-		secretObj = licenseSecretFor(&omv1.MongoDBOpsManager{ObjectMeta: metav1.ObjectMeta{Namespace: h.namespace}}, name, key, value)
+		secretObj = licenseSecretFor(&omv1.MongoDBOpsManager{Namespace: h.namespace}, name, key, value)
 	}
 	require.NoError(h.t, h.client.Create(h.ctx, &secretObj))
 }
@@ -813,7 +814,7 @@ func TestLicenseE2E_ReleaseWithoutTheSecretIsReportedOnce(t *testing.T) {
 	h.setInstallFromSecret(om, testLicenseArtifact)
 	h.reconcileExpectOK(om.Name)
 
-	require.NoError(t, h.client.Delete(h.ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: h.namespace, Name: om.Name + "-license"}}))
+	require.NoError(t, h.client.Delete(h.ctx, &corev1.Secret{Namespace: h.namespace, Name: om.Name + "-license"}))
 	h.updateSpec(om.Name, func(om *omv1.MongoDBOpsManager) {
 		om.Spec.License.SecretRef = nil
 	})

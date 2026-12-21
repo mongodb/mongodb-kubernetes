@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Gate that fails CI when ``evergreen validate`` reports unexpected problems.
+"""Gate that fails CI when an Evergreen project config does not parse or validate.
 
-``evergreen validate`` exits 0 even when it prints ``WARNING`` lines, so CI cannot
-rely on its exit code alone. This gate runs the validator, parses its output, and
-fails (non-zero exit) on:
+``evergreen validate`` loads ``.evergreen.yml``. The periodic build loads
+``.evergreen-periodic-builds.yaml`` on its own, so this gate also runs
+``evergreen evaluate`` on that file. A non-zero exit is a parse failure.
+``evergreen validate`` exits 0 even when it prints ``WARNING`` lines, so CI
+cannot rely on its exit code alone. This gate runs both, parses the validator
+output, and fails (non-zero exit) on:
 
+  * any ``evergreen evaluate`` failure, and
   * any strict-unmarshalling error (an invalid/unknown field in the config), and
   * any ``defined but not used by any variants`` warning whose task is NOT in the
     curated allowlist below, and
@@ -32,6 +36,11 @@ from dataclasses import dataclass
 
 PROJECT = "mongodb-kubernetes"
 CONFIG_FILE = ".evergreen.yml"
+PERIODIC_CONFIG_FILE = ".evergreen-periodic-builds.yaml"
+_AUTH_MISS_MARKERS = (
+    "could not find client configuration file",
+    "oauth configuration is incomplete",
+)
 
 STRICT_MARKER = "strict unmarshalling"
 _STRICT_DETAIL_MARKER = "not found in type"
@@ -122,6 +131,32 @@ def parse_validation_output(output: str, allowlist: dict[str, str] = UNUSED_TASK
     )
 
 
+def evaluate_periodic_config() -> tuple[str, int]:
+    """Evaluate the periodic project file. Returns (output, exit code)."""
+    completed = subprocess.run(
+        ["evergreen", "evaluate", "-f", PERIODIC_CONFIG_FILE],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return completed.stdout + completed.stderr, completed.returncode
+
+
+def is_auth_miss(output: str) -> bool:
+    lowered = output.lower()
+    return any(marker in lowered for marker in _AUTH_MISS_MARKERS)
+
+
+def skip_for_missing_auth() -> int:
+    print(
+        "validate_evergreen_config: 'evergreen' CLI has no valid Evergreen auth "
+        "config (~/.evergreen.yml); skipping validation. Run locally with a "
+        "configured client to enforce.",
+        file=sys.stderr,
+    )
+    return 0
+
+
 def run_evergreen_validate(project: str = PROJECT, config_file: str = CONFIG_FILE) -> tuple[str, int]:
     """Run ``evergreen validate`` and return (combined stdout+stderr, exit code)."""
     completed = subprocess.run(
@@ -165,22 +200,22 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    evaluate_output, evaluate_code = evaluate_periodic_config()
+    if evaluate_code != 0:
+        if is_auth_miss(evaluate_output):
+            return skip_for_missing_auth()
+        print(
+            f"evergreen evaluate {PERIODIC_CONFIG_FILE} exited {evaluate_code}:\n{evaluate_output}",
+            file=sys.stderr,
+        )
+        return 1
+
     output, returncode = run_evergreen_validate()
     result = parse_validation_output(output)
     print(format_report(result))
     if returncode != 0:
-        output_lower = output.lower()
-        if (
-            "could not find client configuration file" in output_lower
-            or "oauth configuration is incomplete" in output_lower
-        ):
-            print(
-                "validate_evergreen_config: 'evergreen' CLI has no valid Evergreen auth "
-                "config (~/.evergreen.yml); skipping validation. Run locally with a "
-                "configured client to enforce.",
-                file=sys.stderr,
-            )
-            return 0
+        if is_auth_miss(output):
+            return skip_for_missing_auth()
         print(
             f"evergreen validate exited {returncode} (non-zero); treating as gate failure.",
             file=sys.stderr,

@@ -20,12 +20,10 @@ import (
 func TestPatchPodAnnotation(t *testing.T) {
 	ctx := context.Background()
 	clientset := fake.NewSimpleClientset(&v1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "my-replica-set-0",
-			Namespace: "test-ns",
-			Annotations: map[string]string{
-				mongodbAgentVersionAnnotation: "",
-			},
+		Name:      "my-replica-set-0",
+		Namespace: "test-ns",
+		Annotations: map[string]string{
+			mongodbAgentVersionAnnotation: "",
 		},
 	})
 

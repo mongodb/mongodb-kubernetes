@@ -6,7 +6,6 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
@@ -132,13 +131,11 @@ func TestMerge(t *testing.T) {
 	initContainerCustom.Name = "init-container-custom"
 
 	expected := corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "my-default-name",
-			Namespace: "my-default-namespace",
-			Labels: map[string]string{
-				"app":    "operator",
-				"custom": "some",
-			},
+		Name:      "my-default-name",
+		Namespace: "my-default-namespace",
+		Labels: map[string]string{
+			"app":    "operator",
+			"custom": "some",
 		},
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
@@ -425,9 +422,7 @@ func TestMergeContainer(t *testing.T) {
 		Ports:        []corev1.ContainerPort{},
 		ReadinessProbe: &corev1.Probe{
 			// only "periodSeconds" was overwritten - other fields stayed untouched
-			ProbeHandler: corev1.ProbeHandler{
-				HTTPGet: &corev1.HTTPGetAction{Path: "/foo"},
-			},
+			HTTPGet:       &corev1.HTTPGetAction{Path: "/foo"},
 			PeriodSeconds: 20,
 		},
 	}
@@ -461,10 +456,8 @@ func TestMergeVolumes_DoesNotAddDuplicatesWithSameName(t *testing.T) {
 	defaultPodSpec := getDefaultPodSpec()
 	defaultPodSpec.Spec.Volumes = append(defaultPodSpec.Spec.Volumes, corev1.Volume{
 		Name: "new-volume",
-		VolumeSource: corev1.VolumeSource{
-			HostPath: &corev1.HostPathVolumeSource{
-				Path: "old-host-path",
-			},
+		HostPath: &corev1.HostPathVolumeSource{
+			Path: "old-host-path",
 		},
 	})
 	defaultPodSpec.Spec.Volumes = append(defaultPodSpec.Spec.Volumes, corev1.Volume{
@@ -474,10 +467,8 @@ func TestMergeVolumes_DoesNotAddDuplicatesWithSameName(t *testing.T) {
 	overridePodSpec := getDefaultPodSpec()
 	overridePodSpec.Spec.Volumes = append(overridePodSpec.Spec.Volumes, corev1.Volume{
 		Name: "new-volume",
-		VolumeSource: corev1.VolumeSource{
-			HostPath: &corev1.HostPathVolumeSource{
-				Path: "updated-host-path",
-			},
+		HostPath: &corev1.HostPathVolumeSource{
+			Path: "updated-host-path",
 		},
 	})
 	overridePodSpec.Spec.Volumes = append(overridePodSpec.Spec.Volumes, corev1.Volume{
@@ -496,10 +487,8 @@ func TestMergeVolumes_DoesNotAddDuplicatesWithSameName(t *testing.T) {
 func TestAddVolumes(t *testing.T) {
 	volumeModification := WithVolume(corev1.Volume{
 		Name: "new-volume",
-		VolumeSource: corev1.VolumeSource{
-			HostPath: &corev1.HostPathVolumeSource{
-				Path: "old-host-path",
-			},
+		HostPath: &corev1.HostPathVolumeSource{
+			Path: "old-host-path",
 		},
 	},
 	)
@@ -507,10 +496,8 @@ func TestAddVolumes(t *testing.T) {
 	toAddVolumes := []corev1.Volume{
 		{
 			Name: "new-volume",
-			VolumeSource: corev1.VolumeSource{
-				HostPath: &corev1.HostPathVolumeSource{
-					Path: "new-host-path",
-				},
+			HostPath: &corev1.HostPathVolumeSource{
+				Path: "new-host-path",
 			},
 		},
 		{
@@ -532,12 +519,10 @@ func getDefaultPodSpec() corev1.PodTemplateSpec {
 	initContainer.Name = "init-container-default"
 
 	return corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "my-default-name",
-			Namespace:   "my-default-namespace",
-			Labels:      map[string]string{"app": "operator"},
-			Annotations: map[string]string{},
-		},
+		Name:        "my-default-name",
+		Namespace:   "my-default-namespace",
+		Labels:      map[string]string{"app": "operator"},
+		Annotations: map[string]string{},
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
 				"node-0": "node-0",
@@ -558,10 +543,8 @@ func getCustomPodSpec() corev1.PodTemplateSpec {
 	initContainer.Name = "init-container-custom"
 
 	return corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Labels:      map[string]string{"custom": "some"},
-			Annotations: map[string]string{},
-		},
+		Labels:      map[string]string{"custom": "some"},
+		Annotations: map[string]string{},
 		Spec: corev1.PodSpec{
 			NodeSelector: map[string]string{
 				"node-1": "node-1",
@@ -605,9 +588,9 @@ func getDefaultContainer() corev1.Container {
 		Name:    "container-0",
 		Image:   "image-0",
 		ReadinessProbe: &corev1.Probe{
-			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+			HTTPGet: &corev1.HTTPGetAction{
 				Path: "/foo",
-			}},
+			},
 			PeriodSeconds: 10,
 		},
 		VolumeMounts: []corev1.VolumeMount{

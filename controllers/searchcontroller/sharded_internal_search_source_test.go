@@ -6,8 +6,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 )
@@ -15,7 +13,7 @@ import (
 // newShardedSourceMDB builds a minimal single-cluster sharded MongoDB named "sc" in "ns".
 func newShardedSourceMDB(shardCount, mongodsPerShard, mongosCount int) *mdbv1.MongoDB {
 	return &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Name: "sc", Namespace: "ns"},
+		Name: "sc", Namespace: "ns",
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{
 				Version:      "8.2.0-ent",

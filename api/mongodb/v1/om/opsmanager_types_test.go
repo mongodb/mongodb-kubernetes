@@ -284,7 +284,7 @@ func TestOpsManagerManagedCertificateNames(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			om := &MongoDBOpsManager{
-				ObjectMeta: metav1.ObjectMeta{Name: "example"},
+				Name: "example",
 				Spec: MongoDBOpsManagerSpec{
 					Security: tc.security,
 					Backup:   tc.backup,
@@ -305,7 +305,7 @@ func TestOpsManagerManagedCertificateNames(t *testing.T) {
 }
 
 func TestOpsManagerManagedCertificateConditions(t *testing.T) {
-	om := &MongoDBOpsManager{ObjectMeta: metav1.ObjectMeta{Name: "example", Generation: 3}}
+	om := &MongoDBOpsManager{Name: "example", Generation: 3}
 	first := metav1.NewTime(time.Date(2026, 10, 21, 10, 0, 0, 0, time.UTC))
 
 	om.SetStatusCondition(metav1.Condition{
@@ -363,11 +363,9 @@ func TestManagedCertificateEmbedsSharedConfig(t *testing.T) {
 		{
 			name: "issuer, CA and subject are accepted",
 			certificate: &ManagedCertificate{
-				CertificateConfig: mdbv1.CertificateConfig{
-					IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
-					CA:        &mdbv1.CARef{Name: "custom-ca", Kind: "ConfigMap", Key: "ca.crt"},
-				},
-				Subject: &mdbv1.X509Subject{CommonName: "om.example.com"},
+				IssuerRef: &mdbv1.IssuerRef{Name: "custom-issuer"},
+				CA:        &mdbv1.CARef{Name: "custom-ca", Kind: "ConfigMap", Key: "ca.crt"},
+				Subject:   &mdbv1.X509Subject{CommonName: "om.example.com"},
 			},
 			wantIssuerName: "custom-issuer",
 			wantSubjectCN:  "om.example.com",
@@ -448,8 +446,8 @@ func TestOpsManager_InitDefaultFields_ExternalRefSkipsAppDBDefaulting(t *testing
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			om := &MongoDBOpsManager{
-				ObjectMeta: metav1.ObjectMeta{Name: "om-test", Namespace: "mongodb"},
-				Spec:       tc.spec,
+				Name: "om-test", Namespace: "mongodb",
+				Spec: tc.spec,
 			}
 
 			om.InitDefaultFields()
@@ -556,12 +554,10 @@ func TestOpsManagerGetLastSpec(t *testing.T) {
 
 	newOpsManager := func(annotations map[string]string, spec MongoDBOpsManagerSpec) *MongoDBOpsManager {
 		return &MongoDBOpsManager{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        "test-om",
-				Namespace:   "test-ns",
-				Annotations: annotations,
-			},
-			Spec: spec,
+			Name:        "test-om",
+			Namespace:   "test-ns",
+			Annotations: annotations,
+			Spec:        spec,
 		}
 	}
 

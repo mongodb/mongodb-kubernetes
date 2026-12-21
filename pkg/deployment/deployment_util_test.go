@@ -9,7 +9,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	appsv1 "k8s.io/api/apps/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 )
@@ -50,11 +49,9 @@ func TestGetDeploymentStatusRequiresCompleteRollout(t *testing.T) {
 			require.NoError(t, appsv1.AddToScheme(scheme))
 			replicas := int32(1)
 			deployment := &appsv1.Deployment{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:       "router",
-					Namespace:  "test",
-					Generation: 2,
-				},
+				Name:       "router",
+				Namespace:  "test",
+				Generation: 2,
 				Spec: appsv1.DeploymentSpec{
 					Replicas: &replicas,
 				},

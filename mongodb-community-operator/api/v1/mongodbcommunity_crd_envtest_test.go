@@ -10,7 +10,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
@@ -53,7 +52,7 @@ func TestMongoDBCommunityAgentSettingsCELValidation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			mdbc := &mdbcv1.MongoDBCommunity{
-				ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cel-", Namespace: "default"},
+				GenerateName: "test-cel-", Namespace: "default",
 				Spec: mdbcv1.MongoDBCommunitySpec{
 					Members: 1,
 					Type:    mdbcv1.ReplicaSet,

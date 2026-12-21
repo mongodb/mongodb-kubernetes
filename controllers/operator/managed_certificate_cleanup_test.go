@@ -145,7 +145,7 @@ func TestMultiClusterReplicaSetDeleteRemovesManagedCertificateObjectsInMemberClu
 	for clusterName, c := range memberClients {
 		require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, pemSecret), &corev1.Secret{}), "the -pem secret has to be in %s", clusterName)
 		require.NoError(t, c.Get(ctx, kube.ObjectKey(mrs.Namespace, caBundle), &corev1.ConfigMap{}), "the CA bundle copy has to be in %s", clusterName)
-		require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "recreated-cert-pem", Namespace: mrs.Namespace, Labels: recreatedLabels}}))
+		require.NoError(t, c.Create(ctx, &corev1.Secret{Name: "recreated-cert-pem", Namespace: mrs.Namespace, Labels: recreatedLabels}))
 	}
 
 	require.NoError(t, reconciler.deleteManagedResources(ctx, *mrs, zap.S()))

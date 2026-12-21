@@ -25,7 +25,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	k8sClient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -95,7 +94,7 @@ func findMdbcForSearch(ctx context.Context, rawObj k8sClient.Object) []reconcile
 		return nil
 	}
 	return []reconcile.Request{
-		{NamespacedName: types.NamespacedName{Namespace: mdbSearch.GetMongoDBResourceRef().Namespace, Name: mdbSearch.GetMongoDBResourceRef().Name}},
+		{Namespace: mdbSearch.GetMongoDBResourceRef().Namespace, Name: mdbSearch.GetMongoDBResourceRef().Name},
 	}
 }
 
@@ -237,14 +236,21 @@ func (r ReplicaSetReconciler) Reconcile(ctx context.Context, request reconcile.R
 			withPendingPhase(10))
 	}
 
-	if err := r.updateConnectionStringSecrets(ctx, mdb); err != nil { // nolint:forbidigo
-		return status.Update(ctx, r.client.Status(), &mdb, statusOptions().
-			withMessage(Error, fmt.Sprintf("Error updating connection string secrets: %s", err)).
-			withFailedPhase())
+	// With zero members there is no host to put in a connection string. The connection string
+	// secrets and the status URI keep the last hosts, so clients get a working URI again as soon
+	// as the replica set is scaled back up.
+	mongoURI := mdb.Status.MongoURI
+	if mdb.Spec.Members > 0 {
+		if err := r.updateConnectionStringSecrets(ctx, mdb); err != nil { // nolint:forbidigo
+			return status.Update(ctx, r.client.Status(), &mdb, statusOptions().
+				withMessage(Error, fmt.Sprintf("Error updating connection string secrets: %s", err)).
+				withFailedPhase())
+		}
+		mongoURI = mdb.MongoURI() // nolint:forbidigo
 	}
 
 	res, err := status.Update(ctx, r.client.Status(), &mdb, statusOptions().
-		withMongoURI(mdb.MongoURI()). // nolint:forbidigo
+		withMongoURI(mongoURI).
 		withMongoDBMembers(mdb.AutomationConfigMembersThisReconciliation()).
 		withStatefulSetReplicas(mdb.StatefulSetReplicasThisReconciliation()).
 		withStatefulSetArbiters(mdb.StatefulSetArbitersThisReconciliation()).
@@ -469,7 +475,7 @@ func (r *ReplicaSetReconciler) ensureService(ctx context.Context, mdb mdbv1.Mong
 		return err
 	}
 
-	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: mdb.ServiceName(), Namespace: mdb.Namespace}}
+	svc := &corev1.Service{Name: mdb.ServiceName(), Namespace: mdb.Namespace}
 	op, err := controllerutil.CreateOrUpdate(ctx, r.client, svc, func() error {
 		resourceVersion := svc.ResourceVersion // Save resourceVersion for later
 		*svc = r.buildService(mdb, processPortManager)

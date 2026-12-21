@@ -13,7 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/controllers/om"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/authentication"
@@ -22,8 +21,8 @@ import (
 
 func newFakeSecret(name, password string) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Data:       map[string][]byte{passwordSecretDataKey: []byte(password)},
+		Name: name, Namespace: "default",
+		Data: map[string][]byte{passwordSecretDataKey: []byte(password)},
 	}
 }
 

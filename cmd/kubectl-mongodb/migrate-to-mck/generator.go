@@ -133,14 +133,10 @@ func buildDbCommonSpec(ac *om.AutomationConfig, opts GenerateOptions, version, f
 		ResourceType:                resourceType,
 		DownloadBase:                downloadBase,
 		FeatureCompatibilityVersion: featureCompatibilityVersion,
-		ConnectionSpec: mdbv1.ConnectionSpec{
-			SharedConnectionSpec: mdbv1.SharedConnectionSpec{
-				OpsManagerConfig: &mdbv1.PrivateCloudConfig{
-					ConfigMapRef: mdbv1.ConfigMapRef{Name: opts.ConfigMapName},
-				},
-			},
-			Credentials: opts.CredentialsSecretName,
+		OpsManagerConfig: &mdbv1.PrivateCloudConfig{
+			ConfigMapRef: mdbv1.ConfigMapRef{Name: opts.ConfigMapName},
 		},
+		Credentials:            opts.CredentialsSecretName,
 		Security:               security,
 		Prometheus:             prom,
 		AdditionalMongodConfig: additionalConfig,
@@ -258,14 +254,10 @@ func buildCRObjectMeta(name, namespace string) metav1.ObjectMeta {
 
 func buildLdapCAConfigMap(namespace, caFileContents string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "ConfigMap",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      LdapCAConfigMapName,
-			Namespace: namespace,
-		},
+		APIVersion: "v1",
+		Kind:       "ConfigMap",
+		Name:       LdapCAConfigMapName,
+		Namespace:  namespace,
 		Data: map[string]string{
 			LdapCAKey: caFileContents,
 		},
@@ -275,14 +267,10 @@ func buildLdapCAConfigMap(namespace, caFileContents string) *corev1.ConfigMap {
 // GeneratePasswordSecret returns a Kubernetes Secret for a SCRAM user's password.
 func GeneratePasswordSecret(secretName, namespace, password string) *corev1.Secret {
 	return &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "Secret",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: namespace,
-		},
+		APIVersion: "v1",
+		Kind:       "Secret",
+		Name:       secretName,
+		Namespace:  namespace,
 		StringData: map[string]string{
 			passwordSecretDataKey: password,
 		},

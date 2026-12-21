@@ -22,10 +22,10 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	vaiv1 "github.com/mongodb/mongodb-kubernetes/api/voyageai/v1/vai"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/workflow"
 	"github.com/mongodb/mongodb-kubernetes/pkg/deployment"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
@@ -202,18 +202,8 @@ func (r *VoyageAIReconciler) ensureDeployment(ctx context.Context, vai *vaiv1.Vo
 		}),
 	}
 
-	// VoyageAI images on quay.io/mongodb/voyageai are credential-protected;
-	// attach the operator-wide pull secret to the pods when configured.
-	if pullSecrets, found := env.Read(util.ImagePullSecrets); found { // nolint:forbidigo
-		podTemplateMods = append(podTemplateMods, func(pts *corev1.PodTemplateSpec) {
-			for _, v := range pts.Spec.ImagePullSecrets {
-				if v.Name == pullSecrets {
-					return
-				}
-			}
-			pts.Spec.ImagePullSecrets = append(pts.Spec.ImagePullSecrets, corev1.LocalObjectReference{Name: pullSecrets})
-		})
-	}
+	// VoyageAI images on quay.io/mongodb/voyageai are credential-protected.
+	podTemplateMods = append(podTemplateMods, construct.WithOperatorImagePullSecrets())
 
 	if tlsEnabled {
 		tlsCfg := vai.Spec.Security.TLS
@@ -266,10 +256,8 @@ func (r *VoyageAIReconciler) ensureDeployment(ctx context.Context, vai *vaiv1.Vo
 	}
 
 	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      vai.Name,
-			Namespace: vai.Namespace,
-		},
+		Name:      vai.Name,
+		Namespace: vai.Namespace,
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.kubeClient, dep, func() error {
@@ -447,10 +435,8 @@ func (r *VoyageAIReconciler) ensureService(ctx context.Context, vai *vaiv1.Voyag
 	desired := svcBuilder.Build()
 
 	svc := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      desired.Name,
-			Namespace: desired.Namespace,
-		},
+		Name:      desired.Name,
+		Namespace: desired.Namespace,
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.kubeClient, svc, func() error {
@@ -562,7 +548,7 @@ func (r *VoyageAIReconciler) enqueueDependents(ctx context.Context, indexKey, na
 	requests := make([]reconcile.Request, 0, len(list.Items))
 	for _, vai := range list.Items {
 		requests = append(requests, reconcile.Request{
-			NamespacedName: types.NamespacedName{Name: vai.Name, Namespace: vai.Namespace},
+			Name: vai.Name, Namespace: vai.Namespace,
 		})
 	}
 	return requests

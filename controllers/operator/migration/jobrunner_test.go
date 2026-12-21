@@ -40,7 +40,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 
 func testTemplate() *batchv1.Job {
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: namespace},
+		Name: jobName, Namespace: namespace,
 		Spec: batchv1.JobSpec{
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
@@ -82,8 +82,8 @@ func TestRunConnectivityJob_StateMachine_JobRunningReturnsRunning(t *testing.T) 
 	ctx := context.Background()
 	scheme := testScheme(t)
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: namespace},
-		Status:     batchv1.JobStatus{Succeeded: 0, Failed: 0},
+		Name: jobName, Namespace: namespace,
+		Status: batchv1.JobStatus{Succeeded: 0, Failed: 0},
 	}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
 	template := testTemplate()
@@ -124,16 +124,14 @@ func TestRunConnectivityJob_StateMachine_JobFailedRecentReturnsFailedNoReplace(t
 	scheme := testScheme(t)
 	now := time.Now()
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: namespace},
-		Status:     batchv1.JobStatus{Succeeded: 0, Failed: 1},
+		Name: jobName, Namespace: namespace,
+		Status: batchv1.JobStatus{Succeeded: 0, Failed: 1},
 	}
 	// Pod with recent failure (1 min ago)
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName + "-pod",
-			Namespace: namespace,
-			Labels:    map[string]string{"job-name": jobName},
-		},
+		Name:      jobName + "-pod",
+		Namespace: namespace,
+		Labels:    map[string]string{"job-name": jobName},
 		Status: corev1.PodStatus{
 			ContainerStatuses: []corev1.ContainerStatus{{
 				Name: migration.ConnectivityValidatorContainerName,
@@ -189,12 +187,10 @@ func TestRunConnectivityJob_StateMachine_MultipleReconciles(t *testing.T) {
 	require.NoError(t, kubeClient.Get(ctx, client.ObjectKeyFromObject(template), &oldJob))
 	require.NoError(t, kubeClient.Delete(ctx, &oldJob))
 	freshSucceeded := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              jobName,
-			Namespace:         namespace,
-			CreationTimestamp: metav1.NewTime(time.Now()),
-		},
-		Status: batchv1.JobStatus{Succeeded: 1, Failed: 0},
+		Name:              jobName,
+		Namespace:         namespace,
+		CreationTimestamp: metav1.NewTime(time.Now()),
+		Status:            batchv1.JobStatus{Succeeded: 1, Failed: 0},
 	}
 	require.NoError(t, kubeClient.Create(ctx, freshSucceeded))
 	require.NoError(t, kubeClient.Status().Update(ctx, freshSucceeded))
@@ -229,11 +225,9 @@ func TestRunConnectivityJob_StateMachine_MultipleReconciles_Failure(t *testing.T
 	job.Status.Failed = 1
 	require.NoError(t, kubeClient.Status().Update(ctx, &job))
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName + "-pod",
-			Namespace: namespace,
-			Labels:    map[string]string{"job-name": jobName},
-		},
+		Name:      jobName + "-pod",
+		Namespace: namespace,
+		Labels:    map[string]string{"job-name": jobName},
 		Status: corev1.PodStatus{
 			ContainerStatuses: []corev1.ContainerStatus{{
 				Name: migration.ConnectivityValidatorContainerName,

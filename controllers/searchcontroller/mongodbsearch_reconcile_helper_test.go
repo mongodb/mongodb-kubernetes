@@ -39,6 +39,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/mongot"
 	"github.com/mongodb/mongodb-kubernetes/pkg/statefulset"
 	"github.com/mongodb/mongodb-kubernetes/pkg/tls"
+	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/maputil"
 )
 
@@ -49,10 +50,8 @@ func init() {
 
 func newTestMongoDBSearch(name, namespace string, modifications ...func(*searchv1.MongoDBSearch)) *searchv1.MongoDBSearch {
 	mdbSearch := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		Name:      name,
+		Namespace: namespace,
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{}},
 			Source: &searchv1.MongoDBSource{
@@ -78,10 +77,8 @@ func newTestMongoDBSearch(name, namespace string, modifications ...func(*searchv
 
 func newTestMongoDBCommunity(name, namespace string, modifications ...func(*mdbcv1.MongoDBCommunity)) *mdbcv1.MongoDBCommunity {
 	mdbc := &mdbcv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		Name:      name,
+		Namespace: namespace,
 		Spec: mdbcv1.MongoDBCommunitySpec{
 			Version: "8.2.0",
 			Members: 3,
@@ -178,18 +175,14 @@ func TestMongoDBSearchReconcileHelper_ValidateSingleMongoDBSearchForSearchSource
 	}
 
 	mdbSearch := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-mongodb-search",
-			Namespace: "test",
-		},
-		Spec: mdbSearchSpec,
+		Name:      "test-mongodb-search",
+		Namespace: "test",
+		Spec:      mdbSearchSpec,
 	}
 
 	mdbc := &mdbcv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-mongodb",
-			Namespace: "test",
-		},
+		Name:      "test-mongodb",
+		Namespace: "test",
 	}
 
 	cases := []struct {
@@ -208,18 +201,14 @@ func TestMongoDBSearchReconcileHelper_ValidateSingleMongoDBSearchForSearchSource
 			name: "Multiple MongoDBSearch",
 			objects: []*searchv1.MongoDBSearch{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "test-mongodb-search-1",
-						Namespace: "test",
-					},
-					Spec: mdbSearchSpec,
+					Name:      "test-mongodb-search-1",
+					Namespace: "test",
+					Spec:      mdbSearchSpec,
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "test-mongodb-search-2",
-						Namespace: "test",
-					},
-					Spec: mdbSearchSpec,
+					Name:      "test-mongodb-search-2",
+					Namespace: "test",
+					Spec:      mdbSearchSpec,
 				},
 			},
 			expectedError: "Found multiple MongoDBSearch resources for search source 'test-mongodb': test-mongodb-search-1, test-mongodb-search-2",
@@ -268,10 +257,8 @@ func TestGetMongodConfigParameters_TransportAndPorts(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			search := &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-mongodb-search",
-					Namespace: "test",
-				},
+				Name:      "test-mongodb-search",
+				Namespace: "test",
 			}
 			if tc.withWireproto {
 				search.Annotations = map[string]string{searchv1.ForceWireprotoAnnotation: "true"}
@@ -305,10 +292,8 @@ func TestGetMongodConfigParameters_TransportAndPorts(t *testing.T) {
 
 func TestGetMongodConfigParameters_ManagedLB(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-mongodb-search",
-			Namespace: "test",
-		},
+		Name:      "test-mongodb-search",
+		Namespace: "test",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{
 				LoadBalancer: &searchv1.LoadBalancerConfig{
@@ -331,10 +316,8 @@ func TestGetMongodConfigParameters_ManagedLB(t *testing.T) {
 
 func TestGetMongodConfigParameters_NoLB(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-mongodb-search",
-			Namespace: "test",
-		},
+		Name:      "test-mongodb-search",
+		Namespace: "test",
 	}
 
 	clusterDomain := "cluster.local"
@@ -387,7 +370,7 @@ func TestResolveSingleClusterIndex(t *testing.T) {
 func TestGetMongodConfigParameters_PinnedClusterIndex(t *testing.T) {
 	newPinnedSearch := func(lb *searchv1.LoadBalancerConfig) *searchv1.MongoDBSearch {
 		return &searchv1.MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-mongodb-search", Namespace: "test"},
+			Name: "test-mongodb-search", Namespace: "test",
 			Spec: searchv1.MongoDBSearchSpec{
 				Clusters: []searchv1.ClusterSpec{{Name: "cluster-a", Index: new(int32(7)), LoadBalancer: lb}},
 			},
@@ -475,7 +458,7 @@ func assertOwnedBySearch(t *testing.T, search *searchv1.MongoDBSearch, object me
 
 func TestBuildProxyService_NoLB(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 	}
 	unit := newTestRSUnit(search)
 	svc := buildProxyService(search, unit)
@@ -489,7 +472,7 @@ func TestBuildProxyService_NoLB(t *testing.T) {
 
 func TestBuildProxyService_ManagedLB_NotReady(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}}},
 		},
@@ -505,7 +488,7 @@ func TestBuildProxyService_ManagedLB_NotReady(t *testing.T) {
 
 func TestBuildProxyService_ManagedLB_Ready(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}}},
 		},
@@ -524,7 +507,7 @@ func TestBuildProxyService_ManagedLB_Ready(t *testing.T) {
 
 func TestBuildProxyServiceForShard_ManagedLB_NotReady(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}}},
 		},
@@ -538,7 +521,7 @@ func TestBuildProxyServiceForShard_ManagedLB_NotReady(t *testing.T) {
 
 func TestBuildProxyServiceForShard_ManagedLB_Ready(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}}},
 		},
@@ -556,7 +539,7 @@ func TestBuildProxyServiceForShard_ManagedLB_Ready(t *testing.T) {
 // Deployment label so endpoints are non-empty in MC installs.
 func TestBuildProxyService_ManagedLB_Ready_PerCluster(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}}},
 		},
@@ -579,7 +562,7 @@ func TestBuildProxyService_ManagedLB_Ready_PerCluster(t *testing.T) {
 // Back-compat: empty unit.clusterName must still produce a working selector.
 func TestBuildProxyService_ManagedLB_Ready_SingleCluster(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+		Name: "test", Namespace: "ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}}},
 		},
@@ -695,18 +678,14 @@ var (
 	expectedVolumes      = []corev1.Volume{
 		{
 			Name: embeddingKeyVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName:  testApiKeySecretName,
-					DefaultMode: &mode,
-				},
+			Secret: &corev1.SecretVolumeSource{
+				SecretName:  testApiKeySecretName,
+				DefaultMode: &mode,
 			},
 		},
 		{
-			Name: apiKeysTempVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{},
-			},
+			Name:     apiKeysTempVolumeName,
+			EmptyDir: &corev1.EmptyDirVolumeSource{},
 		},
 	}
 )
@@ -725,10 +704,8 @@ var expectedVolumeMount = []corev1.VolumeMount{
 }
 
 var apiKeySecret = &corev1.Secret{
-	ObjectMeta: metav1.ObjectMeta{
-		Name:      "api-key-secret",
-		Namespace: "mongodb",
-	},
+	Name:      "api-key-secret",
+	Namespace: "mongodb",
 	Data: map[string][]byte{
 		"indexing-key": []byte(""),
 		"query-key":    []byte(""),
@@ -801,13 +778,11 @@ func TestEnsureEmbeddingConfig_APIKeySecretAndProviderEndpont(t *testing.T) {
 
 func voyageAIService(name, namespace string) *corev1.Service {
 	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/name":       "voyageai",
-				"app.kubernetes.io/managed-by": "mongodb-kubernetes-operator",
-			},
+		Name:      name,
+		Namespace: namespace,
+		Labels: map[string]string{
+			"app.kubernetes.io/name":       "voyageai",
+			"app.kubernetes.io/managed-by": "mongodb-kubernetes-operator",
 		},
 	}
 }
@@ -867,7 +842,7 @@ func TestEnsureEmbeddingConfig_SecretRequiredForNonInternal(t *testing.T) {
 		{
 			name:     "in-cluster non-VoyageAI service",
 			endpoint: "http://some-svc.mongodb.svc.cluster.local:8080/embeddings",
-			objects:  []client.Object{&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "some-svc", Namespace: "mongodb"}}},
+			objects:  []client.Object{&corev1.Service{Name: "some-svc", Namespace: "mongodb"}},
 		},
 		{
 			name:     "empty endpoint",
@@ -1032,29 +1007,23 @@ func TestValidateSearchResource(t *testing.T) {
 		},
 		{
 			apiKeySecret: &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: testApiKeySecretName,
-				},
+				Name: testApiKeySecretName,
 			},
 			errAssertion: assert.Error,
 			errMsg:       fmt.Sprintf("secrets \"%s\" not found", testApiKeySecretName),
 		},
 		{
 			apiKeySecret: &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      testApiKeySecretName,
-					Namespace: "mongodb",
-				},
+				Name:      testApiKeySecretName,
+				Namespace: "mongodb",
 			},
 			errAssertion: assert.Error,
 			errMsg:       fmt.Sprintf("required key \"%s\" is not present in the Secret mongodb/%s", indexingKeyName, testApiKeySecretName),
 		},
 		{
 			apiKeySecret: &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      testApiKeySecretName,
-					Namespace: "mongodb",
-				},
+				Name:      testApiKeySecretName,
+				Namespace: "mongodb",
 				Data: map[string][]byte{
 					"indexing-key": []byte(""),
 				},
@@ -1064,10 +1033,8 @@ func TestValidateSearchResource(t *testing.T) {
 		},
 		{
 			apiKeySecret: &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      testApiKeySecretName,
-					Namespace: "mongodb",
-				},
+				Name:      testApiKeySecretName,
+				Namespace: "mongodb",
 				Data: map[string][]byte{
 					"indexing-key": []byte(""),
 					"query-key":    []byte(""),
@@ -1402,10 +1369,8 @@ func TestGetMongodConfigParametersForShard(t *testing.T) {
 		{
 			name: "No LB - headless pod-0 FQDN for shard",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-search",
-					Namespace: "test-ns",
-				},
+				Name:      "test-search",
+				Namespace: "test-ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Source: &searchv1.MongoDBSource{
 						MongoDBResourceRef: &userv1.MongoDBResourceRef{
@@ -1422,10 +1387,8 @@ func TestGetMongodConfigParametersForShard(t *testing.T) {
 		{
 			name: "Unmanaged LB endpoint for shard via template",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-search",
-					Namespace: "test-ns",
-				},
+				Name:      "test-search",
+				Namespace: "test-ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Source: &searchv1.MongoDBSource{
 						MongoDBResourceRef: &userv1.MongoDBResourceRef{
@@ -1447,10 +1410,8 @@ func TestGetMongodConfigParametersForShard(t *testing.T) {
 		{
 			name: "Unmanaged LB endpoint for second shard via template",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-search",
-					Namespace: "test-ns",
-				},
+				Name:      "test-search",
+				Namespace: "test-ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Source: &searchv1.MongoDBSource{
 						MongoDBResourceRef: &userv1.MongoDBResourceRef{
@@ -1856,10 +1817,8 @@ func TestGetMongosConfigParametersForSharded(t *testing.T) {
 		{
 			name: "No LB - uses first shard's proxy svc endpoint (in per-shard cert SANs)",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-search",
-					Namespace: "test-ns",
-				},
+				Name:      "test-search",
+				Namespace: "test-ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Source: &searchv1.MongoDBSource{
 						MongoDBResourceRef: &userv1.MongoDBResourceRef{
@@ -1875,10 +1834,8 @@ func TestGetMongosConfigParametersForSharded(t *testing.T) {
 		{
 			name: "Managed LB - uses cluster-level proxy service endpoint",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-search",
-					Namespace: "test-ns",
-				},
+				Name:      "test-search",
+				Namespace: "test-ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Source: &searchv1.MongoDBSource{
 						MongoDBResourceRef: &userv1.MongoDBResourceRef{
@@ -1897,10 +1854,8 @@ func TestGetMongosConfigParametersForSharded(t *testing.T) {
 		{
 			name: "Unmanaged LB endpoint - mongos still uses first shard's endpoint via template",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-search",
-					Namespace: "test-ns",
-				},
+				Name:      "test-search",
+				Namespace: "test-ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Source: &searchv1.MongoDBSource{
 						MongoDBResourceRef: &userv1.MongoDBResourceRef{
@@ -1923,11 +1878,9 @@ func TestGetMongosConfigParametersForSharded(t *testing.T) {
 		{
 			name: "Empty shard names (no LB) - cluster-level svc still resolvable",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-search",
-					Namespace: "test-ns",
-				},
-				Spec: searchv1.MongoDBSearchSpec{},
+				Name:      "test-search",
+				Namespace: "test-ns",
+				Spec:      searchv1.MongoDBSearchSpec{},
 			},
 			shardNames:    []string{},
 			clusterDomain: "cluster.local",
@@ -1936,10 +1889,8 @@ func TestGetMongosConfigParametersForSharded(t *testing.T) {
 		{
 			name: "Managed LB with routerHostname - uses it verbatim for mongos",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-search",
-					Namespace: "test-ns",
-				},
+				Name:      "test-search",
+				Namespace: "test-ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Source: &searchv1.MongoDBSource{
 						MongoDBResourceRef: &userv1.MongoDBResourceRef{
@@ -1964,10 +1915,8 @@ func TestGetMongosConfigParametersForSharded(t *testing.T) {
 		{
 			name: "MC managed LB - mongos uses the named cluster's routerHostname for clusterIndex>0",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-search",
-					Namespace: "test-ns",
-				},
+				Name:      "test-search",
+				Namespace: "test-ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Source: &searchv1.MongoDBSource{
 						MongoDBResourceRef: &userv1.MongoDBResourceRef{
@@ -2028,7 +1977,7 @@ func TestGetMongosConfigParametersForSharded(t *testing.T) {
 // externalHostname regardless of the index.
 func TestGetMongosConfigParametersForSharded_PinnedIndexNotSpecPosition(t *testing.T) {
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-search", Namespace: "test-ns"},
+		Name: "test-search", Namespace: "test-ns",
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{
 				MongoDBResourceRef: &userv1.MongoDBResourceRef{Name: "test-mdb"},
@@ -2057,14 +2006,14 @@ func TestMongotHostAndPort_ReplicaSet(t *testing.T) {
 		{
 			name: "No LB - uses first pod headless FQDN",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+				Name: "test", Namespace: "ns",
 			},
 			expectedHost: "test-search-0-0.test-search-0-svc.ns.svc.cluster.local:27028",
 		},
 		{
 			name: "Managed LB - uses proxy service",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+				Name: "test", Namespace: "ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Clusters: []searchv1.ClusterSpec{{LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}}},
 				},
@@ -2074,7 +2023,7 @@ func TestMongotHostAndPort_ReplicaSet(t *testing.T) {
 		{
 			name: "Unmanaged LB - uses user-provided endpoint",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+				Name: "test", Namespace: "ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Clusters: []searchv1.ClusterSpec{{
 						LoadBalancer: &searchv1.LoadBalancerConfig{
@@ -2105,7 +2054,7 @@ func TestMongotEndpointForShard(t *testing.T) {
 		{
 			name: "No LB - uses first pod headless FQDN for shard",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+				Name: "test", Namespace: "ns",
 			},
 			shardName:    "shard-0",
 			expectedHost: "test-search-0-shard-0-0.test-search-0-shard-0-svc.ns.svc.cluster.local:27028",
@@ -2113,7 +2062,7 @@ func TestMongotEndpointForShard(t *testing.T) {
 		{
 			name: "Managed LB - uses per-shard proxy service",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+				Name: "test", Namespace: "ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Clusters: []searchv1.ClusterSpec{{LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}}},
 				},
@@ -2124,7 +2073,7 @@ func TestMongotEndpointForShard(t *testing.T) {
 		{
 			name: "Unmanaged LB - uses template endpoint",
 			search: &searchv1.MongoDBSearch{
-				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "ns"},
+				Name: "test", Namespace: "ns",
 				Spec: searchv1.MongoDBSearchSpec{
 					Clusters: []searchv1.ClusterSpec{{
 						LoadBalancer: &searchv1.LoadBalancerConfig{
@@ -2617,10 +2566,8 @@ func TestValidatePerShardTLSSecrets(t *testing.T) {
 			// Create the existing secret if specified
 			if tc.existingSecret != "" {
 				secret := &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      tc.existingSecret,
-						Namespace: "test-ns",
-					},
+					Name:      tc.existingSecret,
+					Namespace: "test-ns",
 					Data: map[string][]byte{
 						"tls.crt": []byte("cert-data"),
 						"tls.key": []byte("key-data"),
@@ -2674,10 +2621,8 @@ func TestValidatePerShardTLSSecretsAllExist(t *testing.T) {
 	// Create all per-shard secrets
 	for _, shardName := range shardNames {
 		secret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("my-prefix-test-search-search-0-%s-cert", shardName),
-				Namespace: "test-ns",
-			},
+			Name:      fmt.Sprintf("my-prefix-test-search-search-0-%s-cert", shardName),
+			Namespace: "test-ns",
 			Data: map[string][]byte{
 				"tls.crt": []byte("cert-data"),
 				"tls.key": []byte("key-data"),
@@ -2786,11 +2731,11 @@ func TestReconcileSharded_FailureDoesNotCleanStaleResources(t *testing.T) {
 				hostSeeds:  map[string][]string{"shard-0": {"shard-0-0.test-ns.svc.cluster.local:27017"}},
 			}
 			tc.configure(search, source)
-			stale := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			stale := &corev1.ConfigMap{
 				Name:      search.MongotConfigMapForClusterShard(0, "stale-shard").Name,
 				Namespace: search.Namespace,
 				Labels:    mongotOwnerLabels(search),
-			}}
+			}
 			kubeClient := newTestFakeClient(search, stale)
 			helper := NewMongoDBSearchReconcileHelper(kubeClient, search, source, newTestOperatorSearchConfig(), nil, "", nil)
 
@@ -2825,8 +2770,8 @@ func TestEnsureIngressTLSSecretIdentityAndOwnershipByLocality(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sourceSecretName := search.TLSSecretNamespacedName()
 			sourceSecret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: sourceSecretName.Name, Namespace: sourceSecretName.Namespace},
-				Data:       map[string][]byte{"tls.crt": []byte("cert-data"), "tls.key": []byte("key-data")},
+				Name: sourceSecretName.Name, Namespace: sourceSecretName.Namespace,
+				Data: map[string][]byte{"tls.crt": []byte("cert-data"), "tls.key": []byte("key-data")},
 			}
 			fakeClient := newTestFakeClient(sourceSecret)
 			helper := NewMongoDBSearchReconcileHelper(fakeClient, search, nil, newTestOperatorSearchConfig(), tc.memberClients, "", nil)
@@ -2918,7 +2863,7 @@ func TestEnsureX509ClientCertConfig_MongotAndStsModification(t *testing.T) {
 	dbSource := &mockShardedSource{tlsConfig: &TLSSourceConfig{CAFileName: "ca-pem"}}
 
 	x509Secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "x509-cert", Namespace: "test-ns"},
+		Name: "x509-cert", Namespace: "test-ns",
 		Data: map[string][]byte{
 			"tls.crt": []byte("cert-data"),
 			"tls.key": []byte("key-data"),
@@ -3014,7 +2959,7 @@ func TestEnsureEgressTlsConfig_LabelsGeneratedScramClientSecret(t *testing.T) {
 		CAVolume:   statefulset.CreateVolumeFromSecret("ca", "ca-secret"),
 	}}
 	clientCert := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "scram-client-cert", Namespace: search.Namespace},
+		Name: "scram-client-cert", Namespace: search.Namespace,
 		Data: map[string][]byte{
 			"tls.crt": []byte("cert-data"),
 			"tls.key": []byte("key-data"),
@@ -3042,14 +2987,14 @@ func TestEnsureX509ClientCertConfig_KeyPassword(t *testing.T) {
 
 	// Cert secret holds only cert material; password lives in a dedicated secret.
 	x509Secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "x509-cert", Namespace: "test-ns"},
+		Name: "x509-cert", Namespace: "test-ns",
 		Data: map[string][]byte{
 			"tls.crt": []byte("cert-data"),
 			"tls.key": []byte("key-data"),
 		},
 	}
 	keyPasswordSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "x509-key-password-secret", Namespace: "test-ns"},
+		Name: "x509-key-password-secret", Namespace: "test-ns",
 		Data: map[string][]byte{
 			KeyFilePasswordSecretKey: []byte("my-key-password"),
 		},
@@ -3128,12 +3073,12 @@ func newOIDCMongoDBSearch(name, namespace string, modifications ...func(*searchv
 // newOIDCMongoDBSearch.
 func oidcTestFixtures() (client.Object, client.Object) {
 	clientSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "oidc-client-secret", Namespace: "test-ns"},
-		Data:       map[string][]byte{"clientSecret": []byte("client-secret-value")},
+		Name: "oidc-client-secret", Namespace: "test-ns",
+		Data: map[string][]byte{"clientSecret": []byte("client-secret-value")},
 	}
 	idpCaConfigMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "oidc-idp-ca", Namespace: "test-ns"},
-		Data:       map[string]string{OIDCIdPCAConfigMapKey: "idp-ca-pem"},
+		Name: "oidc-idp-ca", Namespace: "test-ns",
+		Data: map[string]string{OIDCIdPCAConfigMapKey: "idp-ca-pem"},
 	}
 	return clientSecret, idpCaConfigMap
 }
@@ -3321,7 +3266,7 @@ func TestEnsureOIDCClientConfig_ScramClientCertMtls(t *testing.T) {
 	dbSource := &mockShardedSource{tlsConfig: &TLSSourceConfig{CAFileName: "ca-pem"}}
 
 	clientCert := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "scram-client-cert", Namespace: "test-ns"},
+		Name: "scram-client-cert", Namespace: "test-ns",
 		Data: map[string][]byte{
 			"tls.crt": []byte("cert-data"),
 			"tls.key": []byte("key-data"),
@@ -3380,15 +3325,15 @@ func TestEnsureOIDCClientConfig_ScramClientCertMtlsKeyPassword(t *testing.T) {
 	dbSource := &mockShardedSource{tlsConfig: &TLSSourceConfig{CAFileName: "ca-pem"}}
 
 	clientCert := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "scram-client-cert", Namespace: "test-ns"},
+		Name: "scram-client-cert", Namespace: "test-ns",
 		Data: map[string][]byte{
 			"tls.crt": []byte("cert-data"),
 			"tls.key": []byte("key-data"),
 		},
 	}
 	keyPasswordSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "scram-key-password-secret", Namespace: "test-ns"},
-		Data:       map[string][]byte{KeyFilePasswordSecretKey: []byte("my-key-password")},
+		Name: "scram-key-password-secret", Namespace: "test-ns",
+		Data: map[string][]byte{KeyFilePasswordSecretKey: []byte("my-key-password")},
 	}
 	clientSecret, idpCaConfigMap := oidcTestFixtures()
 	fakeClient := newTestFakeClient(search, clientCert, keyPasswordSecret, clientSecret, idpCaConfigMap)
@@ -3456,8 +3401,8 @@ func TestEnsureOIDCClientConfig_MissingResourceErrors(t *testing.T) {
 		{
 			name: "idp ca configmap without the ca.crt key",
 			objects: []client.Object{clientSecret, &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "oidc-idp-ca", Namespace: "test-ns"},
-				Data:       map[string]string{"other-ca.crt": "idp-ca-pem"},
+				Name: "oidc-idp-ca", Namespace: "test-ns",
+				Data: map[string]string{"other-ca.crt": "idp-ca-pem"},
 			}},
 			errorContains: fmt.Sprintf(`key "%s" not present in the ConfigMap test-ns/oidc-idp-ca`, OIDCIdPCAConfigMapKey),
 		},
@@ -3576,8 +3521,8 @@ func TestReferencedResourceContentHash(t *testing.T) {
 			},
 			fixture: func(content string) client.Object {
 				return &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: "x509-key-password-secret", Namespace: "test-ns"},
-					Data:       map[string][]byte{KeyFilePasswordSecretKey: []byte(content)},
+					Name: "x509-key-password-secret", Namespace: "test-ns",
+					Data: map[string][]byte{KeyFilePasswordSecretKey: []byte(content)},
 				}
 			},
 			hash: func(ctx context.Context, h *MongoDBSearchReconcileHelper, c kubernetesClient.Client) (string, error) {
@@ -3590,8 +3535,8 @@ func TestReferencedResourceContentHash(t *testing.T) {
 			configured:   func() *searchv1.MongoDBSearch { return newOIDCMongoDBSearch("test-search", "test-ns") },
 			fixture: func(content string) client.Object {
 				return &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: "oidc-client-secret", Namespace: "test-ns"},
-					Data:       map[string][]byte{"clientSecret": []byte(content)},
+					Name: "oidc-client-secret", Namespace: "test-ns",
+					Data: map[string][]byte{"clientSecret": []byte(content)},
 				}
 			},
 			hash: func(ctx context.Context, h *MongoDBSearchReconcileHelper, c kubernetesClient.Client) (string, error) {
@@ -3604,8 +3549,8 @@ func TestReferencedResourceContentHash(t *testing.T) {
 			configured:   func() *searchv1.MongoDBSearch { return newOIDCMongoDBSearch("test-search", "test-ns") },
 			fixture: func(content string) client.Object {
 				return &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Name: "oidc-idp-ca", Namespace: "test-ns"},
-					Data:       map[string]string{OIDCIdPCAConfigMapKey: content},
+					Name: "oidc-idp-ca", Namespace: "test-ns",
+					Data: map[string]string{OIDCIdPCAConfigMapKey: content},
 				}
 			},
 			hash: func(ctx context.Context, h *MongoDBSearchReconcileHelper, c kubernetesClient.Client) (string, error) {
@@ -3660,7 +3605,7 @@ func TestReferencedResourceContentHash(t *testing.T) {
 func TestValidateOIDCSource(t *testing.T) {
 	newEnterpriseMongoDB := func(providerConfigs []mdbv1.OIDCProviderConfig, authModes ...mdbv1.AuthMode) *mdbv1.MongoDB {
 		return &mdbv1.MongoDB{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-mongodb", Namespace: "test-ns"},
+			Name: "test-mongodb", Namespace: "test-ns",
 			Spec: mdbv1.MongoDbSpec{
 				DbCommonSpec: mdbv1.DbCommonSpec{
 					Security: &mdbv1.Security{
@@ -3762,7 +3707,7 @@ func TestValidateOIDCSource(t *testing.T) {
 func TestValidateSCRAMAuthSource(t *testing.T) {
 	newEnterpriseMongoDB := func(authModes ...mdbv1.AuthMode) *mdbv1.MongoDB {
 		return &mdbv1.MongoDB{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-mongodb", Namespace: "test-ns"},
+			Name: "test-mongodb", Namespace: "test-ns",
 			Spec: mdbv1.MongoDbSpec{
 				DbCommonSpec: mdbv1.DbCommonSpec{
 					Security: &mdbv1.Security{
@@ -3778,7 +3723,7 @@ func TestValidateSCRAMAuthSource(t *testing.T) {
 	newCommunitySearchSource := func(authModes ...mdbcv1.AuthMode) *CommunitySearchSource {
 		return &CommunitySearchSource{
 			MongoDBCommunity: &mdbcv1.MongoDBCommunity{
-				ObjectMeta: metav1.ObjectMeta{Name: "test-mongodb", Namespace: "test-ns"},
+				Name: "test-mongodb", Namespace: "test-ns",
 				Spec: mdbcv1.MongoDBCommunitySpec{
 					Version: "8.2.0",
 					Security: mdbcv1.Security{
@@ -3890,7 +3835,7 @@ func TestValidateSCRAMAuthSource(t *testing.T) {
 func TestValidateX509AuthSource(t *testing.T) {
 	newEnterpriseSource := func(enabled bool, authModes ...mdbv1.AuthMode) SearchSourceDBResource {
 		return NewEnterpriseResourceSearchSource(&mdbv1.MongoDB{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-mongodb", Namespace: "test-ns"},
+			Name: "test-mongodb", Namespace: "test-ns",
 			Spec: mdbv1.MongoDbSpec{
 				DbCommonSpec: mdbv1.DbCommonSpec{
 					Security: &mdbv1.Security{
@@ -4044,6 +3989,7 @@ func TestReconcileSharded_CreatesPerShardResources(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("test-search-search-0-%s", shardName), sts.Name)
 		assert.Equal(t, "test-ns", sts.Namespace)
 		assert.Equal(t, shardName, sts.Labels["shard"])
+		assert.Empty(t, sts.Spec.Template.Spec.ImagePullSecrets, "no pull secret without IMAGE_PULL_SECRETS")
 	}
 
 	// Verify per-shard ConfigMaps; each shard's config.yml carries the cluster's
@@ -4078,26 +4024,26 @@ func TestCleanupStaleShardResources(t *testing.T) {
 				}
 			})
 			labels := func() map[string]string { return mongotOwnerLabels(search) }
-			activeSTS := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			activeSTS := &appsv1.StatefulSet{
 				Name: search.MongotStatefulSetForClusterShard(0, "shard-0").Name, Namespace: search.Namespace, Labels: labels(),
-			}}
-			staleSTS := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+			}
+			staleSTS := &appsv1.StatefulSet{
 				Name: search.MongotStatefulSetForClusterShard(0, "stale-shard").Name, Namespace: search.Namespace, Labels: labels(),
-			}}
-			staleTLSSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			}
+			staleTLSSecret := &corev1.Secret{
 				Name: search.TLSOperatorSecretForClusterShard(0, "stale-shard").Name, Namespace: search.Namespace, Labels: labels(),
-			}}
-			x509Secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			}
+			x509Secret := &corev1.Secret{
 				Name: search.X509OperatorManagedSecret().Name, Namespace: search.Namespace, Labels: labels(),
-			}}
-			scramSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			}
+			scramSecret := &corev1.Secret{
 				Name: search.ScramClientCertOperatorManagedSecret().Name, Namespace: search.Namespace, Labels: labels(),
-			}}
+			}
 			// A customer Secret that copied the operator's labels: its non-operator
 			// name shape must keep it out of the sweep.
-			customerSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			customerSecret := &corev1.Secret{
 				Name: "customer-provided-cert", Namespace: search.Namespace, Labels: labels(),
-			}}
+			}
 			fakeClient := newTestFakeClient(search, activeSTS, staleSTS, staleTLSSecret, x509Secret, scramSecret, customerSecret)
 			helper := NewMongoDBSearchReconcileHelper(fakeClient, search, nil, newTestOperatorSearchConfig(), nil, "", nil)
 
@@ -4142,12 +4088,12 @@ func TestReconcile_RemovingLegacyClientCertificateSecretsUpdatesStatefulSet(t *t
 			labels := searchOwnerLabels(search)
 			stsName := search.StatefulSetNamespacedNameForCluster(0)
 			generatedSecrets := []*corev1.Secret{
-				{ObjectMeta: metav1.ObjectMeta{
-					Name: search.X509OperatorManagedSecret().Name, Namespace: search.Namespace, Labels: maps.Clone(labels),
-				}, Data: map[string][]byte{"value": []byte("x509")}},
-				{ObjectMeta: metav1.ObjectMeta{
-					Name: search.ScramClientCertOperatorManagedSecret().Name, Namespace: search.Namespace, Labels: maps.Clone(labels),
-				}, Data: map[string][]byte{"value": []byte("scram")}},
+				{
+					Name: search.X509OperatorManagedSecret().Name, Namespace: search.Namespace, Labels: maps.Clone(labels), Data: map[string][]byte{"value": []byte("x509")},
+				},
+				{
+					Name: search.ScramClientCertOperatorManagedSecret().Name, Namespace: search.Namespace, Labels: maps.Clone(labels), Data: map[string][]byte{"value": []byte("scram")},
+				},
 			}
 			secretName := generatedSecrets[0].Name
 			if authMode.volumeNames[0] == "scram-client-cert" {
@@ -4170,7 +4116,7 @@ func TestReconcile_RemovingLegacyClientCertificateSecretsUpdatesStatefulSet(t *t
 				volumes = append(volumes, statefulset.CreateVolumeFromSecret("password", "source-user-password"))
 			}
 			existingSTS := &appsv1.StatefulSet{
-				ObjectMeta: metav1.ObjectMeta{Name: stsName.Name, Namespace: stsName.Namespace, Labels: maps.Clone(labels)},
+				Name: stsName.Name, Namespace: stsName.Namespace, Labels: maps.Clone(labels),
 				Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 					Containers: []corev1.Container{{
 						Name:         MongotContainerName,
@@ -4180,9 +4126,9 @@ func TestReconcile_RemovingLegacyClientCertificateSecretsUpdatesStatefulSet(t *t
 					Volumes: volumes,
 				}}},
 			}
-			sourcePasswordSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-				Name: "source-user-password", Namespace: search.Namespace,
-			}, Data: map[string][]byte{"password": []byte("source-password")}}
+			sourcePasswordSecret := &corev1.Secret{
+				Name: "source-user-password", Namespace: search.Namespace, Data: map[string][]byte{"password": []byte("source-password")},
+			}
 			fakeClient := newTestFakeClient(search, mdbc, existingSTS, generatedSecrets[0], generatedSecrets[1], sourcePasswordSecret)
 			helper := NewMongoDBSearchReconcileHelper(
 				fakeClient,
@@ -4243,8 +4189,8 @@ func TestReconcile_RotatingSCRAMSourcePasswordRollsStatefulSet(t *testing.T) {
 			})
 			mdbc := newTestMongoDBCommunity("test-mongodb", search.Namespace)
 			passwordSecret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: tc.secretName, Namespace: search.Namespace},
-				Data:       map[string][]byte{"password": []byte("source-password")},
+				Name: tc.secretName, Namespace: search.Namespace,
+				Data: map[string][]byte{"password": []byte("source-password")},
 			}
 			fakeClient := newTestFakeClient(search, mdbc, passwordSecret)
 
@@ -4283,7 +4229,7 @@ func TestReconcileSharded_OIDCAuthRemovesStalePasswordVolumeAndMount(t *testing.
 	labels := mongotOwnerLabels(search)
 	stsName := search.MongotStatefulSetForClusterShard(0, shardName)
 	existingSTS := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: stsName.Name, Namespace: stsName.Namespace, Labels: maps.Clone(labels)},
+		Name: stsName.Name, Namespace: stsName.Namespace, Labels: maps.Clone(labels),
 		Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{
 				Name: MongotContainerName,
@@ -4347,8 +4293,8 @@ func TestReconcileSharded_RemovingClientCertRemovesVolumeAndMount(t *testing.T) 
 	stsName := search.MongotStatefulSetForClusterShard(0, shardName)
 	clientSecret, idpCaConfigMap := oidcTestFixtures()
 	clientCert := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "scram-client-cert", Namespace: "test-ns"},
-		Data:       map[string][]byte{"tls.crt": []byte("cert-data"), "tls.key": []byte("key-data")},
+		Name: "scram-client-cert", Namespace: "test-ns",
+		Data: map[string][]byte{"tls.crt": []byte("cert-data"), "tls.key": []byte("key-data")},
 	}
 	fakeClient := newTestFakeClient(search, clientSecret, idpCaConfigMap, clientCert)
 	helper := NewMongoDBSearchReconcileHelper(
@@ -4390,15 +4336,15 @@ func TestReconcileSharded_OIDCStatefulSetTemplateStableAcrossReconciles(t *testi
 	// and rolls every mongot pod despite unchanged inputs. The client-cert variants merge
 	// through the same volume helpers, so the rows cover them too.
 	clientCert := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "scram-client-cert", Namespace: "test-ns"},
+		Name: "scram-client-cert", Namespace: "test-ns",
 		Data: map[string][]byte{
 			"tls.crt": []byte("cert-data"),
 			"tls.key": []byte("key-data"),
 		},
 	}
 	keyPassword := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "scram-key-password-secret", Namespace: "test-ns"},
-		Data:       map[string][]byte{KeyFilePasswordSecretKey: []byte("my-key-password")},
+		Name: "scram-key-password-secret", Namespace: "test-ns",
+		Data: map[string][]byte{KeyFilePasswordSecretKey: []byte("my-key-password")},
 	}
 
 	for _, tc := range []struct {
@@ -4436,7 +4382,7 @@ func TestReconcileSharded_OIDCStatefulSetTemplateStableAcrossReconciles(t *testi
 			stsName := search.MongotStatefulSetForClusterShard(0, shardName)
 			clientSecret, idpCaConfigMap := oidcTestFixtures()
 			apiKeySecret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: "embedding-api-key", Namespace: "test-ns"},
+				Name: "embedding-api-key", Namespace: "test-ns",
 				Data: map[string][]byte{
 					"indexing-key": []byte(""),
 					"query-key":    []byte(""),
@@ -4482,7 +4428,7 @@ func TestReconcileSharded_TLSDisabledRemovesMountsPreservesLiveSecret(t *testing
 	labels := mongotOwnerLabels(search)
 	stsName := search.MongotStatefulSetForClusterShard(0, shardName)
 	existingSTS := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: stsName.Name, Namespace: stsName.Namespace, Labels: maps.Clone(labels)},
+		Name: stsName.Name, Namespace: stsName.Namespace, Labels: maps.Clone(labels),
 		Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{
 				Name: MongotContainerName,
@@ -4499,12 +4445,12 @@ func TestReconcileSharded_TLSDisabledRemovesMountsPreservesLiveSecret(t *testing
 			},
 		}}},
 	}
-	activeSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+	activeSecret := &corev1.Secret{
 		Name: search.TLSOperatorSecretForClusterShard(0, shardName).Name, Namespace: search.Namespace, Labels: maps.Clone(labels),
-	}}
-	staleSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+	}
+	staleSecret := &corev1.Secret{
 		Name: search.TLSOperatorSecretForClusterShard(0, "stale-shard").Name, Namespace: search.Namespace, Labels: maps.Clone(labels),
-	}}
+	}
 	fakeClient := newTestFakeClient(search, existingSTS, activeSecret, staleSecret)
 	helper := NewMongoDBSearchReconcileHelper(
 		fakeClient,
@@ -4544,7 +4490,7 @@ func TestReconcileReplicaSet_TLSDisabledRemovesMountsPreservesSecrets(t *testing
 	labels := mongotOwnerLabels(search)
 	stsName := search.StatefulSetNamespacedNameForCluster(0)
 	existingSTS := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: stsName.Name, Namespace: stsName.Namespace, Labels: maps.Clone(labels)},
+		Name: stsName.Name, Namespace: stsName.Namespace, Labels: maps.Clone(labels),
 		Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{
 				Name: MongotContainerName,
@@ -4561,9 +4507,9 @@ func TestReconcileReplicaSet_TLSDisabledRemovesMountsPreservesSecrets(t *testing
 			},
 		}}},
 	}
-	activeSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+	activeSecret := &corev1.Secret{
 		Name: search.TLSOperatorSecretNamespacedName().Name, Namespace: search.Namespace, Labels: maps.Clone(labels),
-	}}
+	}
 	fakeClient := newTestFakeClient(search, mdbc, existingSTS, activeSecret)
 	helper := NewMongoDBSearchReconcileHelper(
 		fakeClient,
@@ -4595,10 +4541,14 @@ func TestReconcileReplicaSet_CreatesResources(t *testing.T) {
 	search := newTestMongoDBSearch("test-search", "test-ns")
 	search.UID = "search-uid"
 	search.Spec.Security = searchv1.Security{TLS: &searchv1.TLS{CertsSecretPrefix: "my-prefix"}}
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 	// User label overrides must survive on the StatefulSet, but never displace
 	// the ownership labels applied after them. The override replaces the object
 	// labels wholesale, so it re-supplies the app label asserted below.
 	search.Spec.Clusters[0].StatefulSetConfiguration = &v1.StatefulSetConfiguration{
+		SpecWrapper: v1.StatefulSetSpecWrapper{Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}},
+		}}}},
 		MetadataWrapper: v1.StatefulSetMetadataWrapper{
 			Labels: map[string]string{
 				"app":                                "test-search-search-0-svc",
@@ -4621,26 +4571,24 @@ func TestReconcileReplicaSet_CreatesResources(t *testing.T) {
 	}}
 	mdbc := newTestMongoDBCommunity("test-mongodb", "test-ns")
 	sourceTLSSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: search.TLSSecretNamespacedName().Name, Namespace: search.Namespace},
-		Data:       map[string][]byte{"tls.crt": []byte("cert-data"), "tls.key": []byte("key-data")},
+		Name: search.TLSSecretNamespacedName().Name, Namespace: search.Namespace,
+		Data: map[string][]byte{"tls.crt": []byte("cert-data"), "tls.key": []byte("key-data")},
 	}
 	fakeClient := newTestFakeClient(
 		search,
 		mdbc,
 		sourceTLSSecret,
-		&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		&appsv1.StatefulSet{
 			Name: search.StatefulSetNamespacedNameForCluster(0).Name, Namespace: search.Namespace,
-		}},
-		&corev1.Service{ObjectMeta: metav1.ObjectMeta{
+		},
+		&corev1.Service{
 			Name: search.SearchServiceNamespacedNameForCluster(0).Name, Namespace: search.Namespace,
-		}},
-		&corev1.Service{ObjectMeta: metav1.ObjectMeta{
+		},
+		&corev1.Service{
 			Name: search.ProxyServiceNamespacedNameForCluster(0).Name, Namespace: search.Namespace,
-		}},
+		},
 		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: search.MongotConfigConfigMapNameForCluster(0).Name, Namespace: search.Namespace,
-			},
+			Name: search.MongotConfigConfigMapNameForCluster(0).Name, Namespace: search.Namespace,
 			Data: map[string]string{"legacy": "data"},
 		},
 	)
@@ -4702,6 +4650,7 @@ func TestReconcileReplicaSet_CreatesResources(t *testing.T) {
 	assert.Equal(t, "test-search-search-0-svc", sts.Labels["app"])
 	assert.Empty(t, sts.Labels["shard"])
 	assert.Equal(t, "custom-value", sts.Labels["custom-label"])
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets)
 	// Owner-ref back to the MongoDBSearch CR drives PVC reclaim via GC on CR delete.
 	// assertSearchOwnershipLabels also pins that the "wrong-*" user overrides above
 	// did not displace the ownership labels.
@@ -5291,10 +5240,8 @@ func TestReconcileShardedMC_AllUnitsAppliedBeforeReadinessCheck(t *testing.T) {
 		out := make([]client.Object, 0, 3)
 		for _, shard := range []string{"sh-0", "sh-1", "sh-2"} {
 			out = append(out, &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      fmt.Sprintf("certs-mdb-search-search-%d-%s-cert", clusterIndex, shard),
-					Namespace: "ns",
-				},
+				Name:      fmt.Sprintf("certs-mdb-search-search-%d-%s-cert", clusterIndex, shard),
+				Namespace: "ns",
 				Data: map[string][]byte{
 					"tls.crt": []byte("dummy-cert"),
 					"tls.key": []byte("dummy-key"),
@@ -5421,11 +5368,9 @@ func newMCShardedFixture(t *testing.T) *mcShardedFixture {
 		out := make([]client.Object, 0, 3)
 		for _, shard := range []string{"sh-0", "sh-1", "sh-2"} {
 			out = append(out, &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      fmt.Sprintf("certs-mdb-search-search-%d-%s-cert", clusterIndex, shard),
-					Namespace: "ns",
-				},
-				Data: map[string][]byte{"tls.crt": []byte("dummy-cert"), "tls.key": []byte("dummy-key")},
+				Name:      fmt.Sprintf("certs-mdb-search-search-%d-%s-cert", clusterIndex, shard),
+				Namespace: "ns",
+				Data:      map[string][]byte{"tls.crt": []byte("dummy-cert"), "tls.key": []byte("dummy-key")},
 			})
 		}
 		return out
@@ -5563,12 +5508,10 @@ func readyDeploymentStatus(desired int32) appsv1.DeploymentStatus {
 func markEnvoyDeploymentReady(t *testing.T, c kubernetesClient.Client, search *searchv1.MongoDBSearch, clusterIndex int) {
 	t.Helper()
 	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      search.LoadBalancerDeploymentNameForCluster(clusterIndex),
-			Namespace: search.Namespace,
-		},
-		Spec:   appsv1.DeploymentSpec{Replicas: new(int32(1))},
-		Status: readyDeploymentStatus(1),
+		Name:      search.LoadBalancerDeploymentNameForCluster(clusterIndex),
+		Namespace: search.Namespace,
+		Spec:      appsv1.DeploymentSpec{Replicas: new(int32(1))},
+		Status:    readyDeploymentStatus(1),
 	}
 	require.NoError(t, c.Create(t.Context(), dep))
 }
@@ -5579,12 +5522,10 @@ func markEnvoyDeploymentReady(t *testing.T, c kubernetesClient.Client, search *s
 func markMetricsForwarderDeploymentReady(t *testing.T, c kubernetesClient.Client, search *searchv1.MongoDBSearch, clusterIndex int) {
 	t.Helper()
 	dep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      search.MetricsForwarderDeploymentNameForCluster(clusterIndex),
-			Namespace: search.Namespace,
-		},
-		Spec:   appsv1.DeploymentSpec{Replicas: new(int32(1))},
-		Status: readyDeploymentStatus(1),
+		Name:      search.MetricsForwarderDeploymentNameForCluster(clusterIndex),
+		Namespace: search.Namespace,
+		Spec:      appsv1.DeploymentSpec{Replicas: new(int32(1))},
+		Status:    readyDeploymentStatus(1),
 	}
 	require.NoError(t, c.Create(t.Context(), dep))
 }
@@ -5781,7 +5722,7 @@ func TestReconcileShardedMC_MissingMemberClusterClient(t *testing.T) {
 	t.Run("partial miss deploys registered clusters and pends", func(t *testing.T) {
 		fx := newMCShardedFixture(t)
 		fx.search.UID = "search-uid"
-		stale := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		stale := &corev1.ConfigMap{
 			Name:      fx.search.MongotConfigMapForClusterShard(0, "stale-shard").Name,
 			Namespace: fx.search.Namespace,
 			Labels: map[string]string{
@@ -5789,7 +5730,7 @@ func TestReconcileShardedMC_MissingMemberClusterClient(t *testing.T) {
 				khandler.MongoDBSearchOwnerNamespaceLabel: fx.search.Namespace,
 				khandler.MongoDBSearchComponentLabel:      mongotComponent,
 			},
-		}}
+		}
 		require.NoError(t, fx.members["cluster-a"].Create(t.Context(), stale))
 		// Drop cluster-b so the helper has no client for it.
 		delete(fx.members, "cluster-b")
@@ -5845,8 +5786,8 @@ func TestCleanupStaleShardResources_MCFanOut(t *testing.T) {
 	})
 	proxySvc := func(name string, labels map[string]string) *corev1.Service {
 		return &corev1.Service{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", Labels: labels},
-			Spec:       corev1.ServiceSpec{ClusterIP: "10.0.0.1", Ports: []corev1.ServicePort{{Port: 27028}}},
+			Name: name, Namespace: "ns", Labels: labels,
+			Spec: corev1.ServiceSpec{ClusterIP: "10.0.0.1", Ports: []corev1.ServicePort{{Port: 27028}}},
 		}
 	}
 	proxyLabels := khandler.SearchOwnershipLabels(search, "", proxyServiceComponent)
@@ -5858,21 +5799,21 @@ func TestCleanupStaleShardResources_MCFanOut(t *testing.T) {
 		proxySvc("mdb-search-search-0-sh-stale-proxy-svc", proxyLabels),
 		proxySvc("mdb-search-search-0-proxy-svc", proxyLabels),
 		proxySvc("foreign-svc", map[string]string{"component": proxyServiceComponent}),
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		&corev1.Secret{
 			Name: search.TLSOperatorSecretForClusterShard(0, "sh-0").Name, Namespace: "ns", Labels: mongotOwnerLabels(search),
-		}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		},
+		&corev1.Secret{
 			Name: search.TLSOperatorSecretForClusterShard(0, "sh-stale").Name, Namespace: "ns", Labels: mongotOwnerLabels(search),
-		}},
+		},
 	).Build())
 	// cluster-b (idx 1): carries a StatefulSet whose name matches cluster-a's
 	// ACTIVE shard at index 0 — active names are scoped per physical cluster,
 	// so it is stale here and must be swept.
 	clusterB := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().WithObjects(
 		proxySvc("mdb-search-search-1-sh-0-proxy-svc", proxyLabels),
-		&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		&appsv1.StatefulSet{
 			Name: search.MongotStatefulSetForClusterShard(0, "sh-0").Name, Namespace: "ns", Labels: mongotOwnerLabels(search),
-		}},
+		},
 	).Build())
 	central := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build())
 
@@ -5965,11 +5906,11 @@ func TestReconcileSharded_StaleCleanupErrorDoesNotFailReconcile(t *testing.T) {
 			},
 		}
 	})
-	staleSvc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+	staleSvc := &corev1.Service{
 		Name:      "mdb-search-search-9-stale-svc",
 		Namespace: "ns",
 		Labels:    khandler.SearchOwnershipLabels(search, "", mongotComponent),
-	}}
+	}
 	injectedErr := fmt.Errorf("injected stale cleanup list failure")
 	base := mock.NewEmptyFakeClientBuilder().WithObjects(search, staleSvc).Build()
 	fakeClient := kubernetesClient.NewClient(interceptor.NewClient(base, interceptor.Funcs{
@@ -6087,11 +6028,9 @@ func TestReconcileSharded_RoutingSwitchOneWay(t *testing.T) {
 	objects := []client.Object{search}
 	for _, shard := range source.shardNames {
 		objects = append(objects, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("certs-mdb-search-search-0-%s-cert", shard),
-				Namespace: "ns",
-			},
-			Data: map[string][]byte{"tls.crt": []byte("dummy-cert"), "tls.key": []byte("dummy-key")},
+			Name:      fmt.Sprintf("certs-mdb-search-search-0-%s-cert", shard),
+			Namespace: "ns",
+			Data:      map[string][]byte{"tls.crt": []byte("dummy-cert"), "tls.key": []byte("dummy-key")},
 		})
 	}
 	fakeClient := newTestFakeClient(objects...)
@@ -6122,7 +6061,7 @@ func TestReconcileSharded_RoutingSwitchOneWay(t *testing.T) {
 	// STS recreate: pass 3 recreates sh-0's STS with 0 ready replicas. The switch
 	// is one-way, so sh-0 must NOT re-enter the pending set.
 	require.NoError(t, fakeClient.Delete(t.Context(), &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: stsName.Name, Namespace: stsName.Namespace},
+		Name: stsName.Name, Namespace: stsName.Namespace,
 	}))
 	helper.Reconcile(t.Context(), zap.S())
 	recreated, err := fakeClient.GetStatefulSet(t.Context(), stsName)
@@ -6166,11 +6105,9 @@ func TestReconcileSharded_SwitchErrorsAggregatedAcrossUnits(t *testing.T) {
 	objects := []client.Object{search}
 	for _, shard := range source.shardNames {
 		objects = append(objects, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      fmt.Sprintf("certs-mdb-search-search-0-%s-cert", shard),
-				Namespace: "ns",
-			},
-			Data: map[string][]byte{"tls.crt": []byte("dummy-cert"), "tls.key": []byte("dummy-key")},
+			Name:      fmt.Sprintf("certs-mdb-search-search-0-%s-cert", shard),
+			Namespace: "ns",
+			Data:      map[string][]byte{"tls.crt": []byte("dummy-cert"), "tls.key": []byte("dummy-key")},
 		})
 	}
 	// Fail any state-CM write that would flip sh-0's switch; sh-1's writes pass through.
@@ -6408,7 +6345,7 @@ func TestReconcileRSMC_FailingClusterDoesNotBlockOthers(t *testing.T) {
 func TestValidateSearchSourceAuth(t *testing.T) {
 	enterpriseSource := func(modes ...mdbv1.AuthMode) SearchSourceDBResource {
 		return NewEnterpriseResourceSearchSource(&mdbv1.MongoDB{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-mongodb", Namespace: "test-ns"},
+			Name: "test-mongodb", Namespace: "test-ns",
 			Spec: mdbv1.MongoDbSpec{
 				DbCommonSpec: mdbv1.DbCommonSpec{
 					Security: &mdbv1.Security{
@@ -6420,7 +6357,7 @@ func TestValidateSearchSourceAuth(t *testing.T) {
 	}
 	communitySource := func(modes ...mdbcv1.AuthMode) SearchSourceDBResource {
 		return NewCommunityResourceSearchSource(&mdbcv1.MongoDBCommunity{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-mongodb", Namespace: "test-ns"},
+			Name: "test-mongodb", Namespace: "test-ns",
 			Spec: mdbcv1.MongoDBCommunitySpec{
 				Security: mdbcv1.Security{
 					Authentication: mdbcv1.Authentication{Modes: modes},

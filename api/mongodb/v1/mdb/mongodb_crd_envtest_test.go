@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/role"
@@ -27,7 +26,7 @@ func TestMain(m *testing.M) {
 func newMongoDB(t *testing.T, mutate func(*mdbv1.MongoDB)) *mdbv1.MongoDB {
 	t.Helper()
 	rs := &mdbv1.MongoDB{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cel-", Namespace: "default"},
+		GenerateName: "test-cel-", Namespace: "default",
 		Spec: mdbv1.MongoDbSpec{
 			DbCommonSpec: mdbv1.DbCommonSpec{
 				Version:      "6.0.0",

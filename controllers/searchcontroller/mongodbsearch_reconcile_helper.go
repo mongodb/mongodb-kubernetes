@@ -36,6 +36,7 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
+	"github.com/mongodb/mongodb-kubernetes/controllers/operator/construct"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/workflow"
 	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
@@ -861,6 +862,7 @@ func (r *MongoDBSearchReconcileHelper) applyReconcileUnit(
 		oidcStsModification,
 		mods.embeddingConfigSts,
 		stsOverride,
+		statefulset.WithPodSpecTemplate(construct.WithOperatorImagePullSecrets()),
 		withSearchOwnerLabels(r.mdbSearch),
 	)
 	if err != nil {
@@ -1316,7 +1318,7 @@ func (r *MongoDBSearchReconcileHelper) searchImageAndVersion() (string, string) 
 }
 
 func (r *MongoDBSearchReconcileHelper) createOrUpdateStatefulSet(ctx context.Context, log *zap.SugaredLogger, kubeClient kubernetesClient.Client, stsName types.NamespacedName, ownerReferences []metav1.OwnerReference, modifications ...statefulset.Modification) (*appsv1.StatefulSet, error) {
-	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: stsName.Name, Namespace: stsName.Namespace}}
+	sts := &appsv1.StatefulSet{Name: stsName.Name, Namespace: stsName.Namespace}
 	op, err := controllerutil.CreateOrUpdate(ctx, kubeClient, sts, func() error {
 		statefulset.Apply(modifications...)(sts)
 		sts.OwnerReferences = ownerReferences
@@ -1332,7 +1334,7 @@ func (r *MongoDBSearchReconcileHelper) createOrUpdateStatefulSet(ctx context.Con
 }
 
 func (r *MongoDBSearchReconcileHelper) ensureSearchService(ctx context.Context, log *zap.SugaredLogger, kubeClient kubernetesClient.Client, svcName types.NamespacedName, desired corev1.Service) error {
-	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: svcName.Name, Namespace: svcName.Namespace}}
+	svc := &corev1.Service{Name: svcName.Name, Namespace: svcName.Namespace}
 	op, err := controllerutil.CreateOrUpdate(ctx, kubeClient, svc, func() error {
 		resourceVersion := svc.ResourceVersion
 		existingClusterIP := svc.Spec.ClusterIP
@@ -1373,7 +1375,7 @@ func (r *MongoDBSearchReconcileHelper) ensureMongotConfig(ctx context.Context, l
 		return "", err
 	}
 
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cmName.Name, Namespace: cmName.Namespace}, Data: map[string]string{}}
+	cm := &corev1.ConfigMap{Name: cmName.Name, Namespace: cmName.Namespace, Data: map[string]string{}}
 	op, err := controllerutil.CreateOrUpdate(ctx, kubeClient, cm, func() error {
 		resourceVersion := cm.ResourceVersion
 		for key, data := range configEntries {

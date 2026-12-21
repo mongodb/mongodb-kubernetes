@@ -76,7 +76,7 @@ func enqueueUsersForMongoDBRef(ctx context.Context, c client.Client, ns, name st
 	}
 	reqs := make([]reconcile.Request, 0, len(userList.Items))
 	for _, u := range userList.Items {
-		reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: u.Namespace, Name: u.Name}})
+		reqs = append(reqs, reconcile.Request{Namespace: u.Namespace, Name: u.Name})
 	}
 	return reqs
 }

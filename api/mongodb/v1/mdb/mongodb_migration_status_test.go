@@ -29,7 +29,7 @@ func rsMigrationTestResource(ext []ExternalMember, dryRun bool) *MongoDB {
 		ann[util.MigrationDryRunAnnotation] = strconv.FormatBool(dryRun)
 	}
 	m := &MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Annotations: ann},
+		Annotations: ann,
 		Spec: MongoDbSpec{
 			DbCommonSpec:    DbCommonSpec{ResourceType: ReplicaSet},
 			ExternalMembers: ext,
@@ -197,7 +197,7 @@ func shardedMigrationTestResource(ext []ExternalMember, dryRun bool) *MongoDB {
 		ann[util.MigrationDryRunAnnotation] = strconv.FormatBool(dryRun)
 	}
 	m := &MongoDB{
-		ObjectMeta: metav1.ObjectMeta{Annotations: ann},
+		Annotations: ann,
 		Spec: MongoDbSpec{
 			DbCommonSpec:    DbCommonSpec{ResourceType: ShardedCluster},
 			ExternalMembers: ext,

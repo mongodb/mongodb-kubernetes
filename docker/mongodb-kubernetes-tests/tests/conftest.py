@@ -63,7 +63,7 @@ from kubetester.awss3client import AwsS3Client
 from kubetester.helm import helm_chart_path_and_version, helm_install_from_chart, helm_repo_add
 from kubetester.kubetester import KubernetesTester
 from kubetester.kubetester import fixture as _fixture
-from kubetester.kubetester import kube_config_proxy_url, running_locally
+from kubetester.kubetester import kube_config_proxy_url, running_locally, with_custom_env_var
 from kubetester.multicluster_client import MultiClusterClient
 from kubetester.omtester import OMContext, OMTester
 from kubetester.operator import Operator
@@ -136,7 +136,7 @@ def get_operator_installation_config(namespace):
     """Returns the ConfigMap containing configuration data for the Operator to be created.
     Created in the single_e2e.sh"""
     config = KubernetesTester.read_configmap(namespace, "operator-installation-config")
-    config["customEnvVars"] = f"OPS_MANAGER_MONITOR_APPDB={MONITOR_APPDB_E2E_DEFAULT}"
+    with_custom_env_var(config, "OPS_MANAGER_MONITOR_APPDB", MONITOR_APPDB_E2E_DEFAULT)
     if os.getenv("OM_DEBUG_HTTP") == "true":
         logger.debug("Adding OM_DEBUG_HTTP=true to operator_installation_config")
         config["customEnvVars"] += "\&OM_DEBUG_HTTP=true"
@@ -152,7 +152,7 @@ def monitored_appdb_operator_installation_config(operator_installation_config: d
     and for the AppDB to be monitored.
     Created in the single_e2e.sh"""
     config = operator_installation_config
-    config["customEnvVars"] = "OPS_MANAGER_MONITOR_APPDB=true"
+    with_custom_env_var(config, "OPS_MANAGER_MONITOR_APPDB", "true")
     return config
 
 
@@ -164,7 +164,7 @@ def get_multi_cluster_operator_installation_config(namespace: str) -> dict[str, 
         "operator-installation-config",
         api_client=get_central_cluster_client(),
     )
-    config["customEnvVars"] = f"OPS_MANAGER_MONITOR_APPDB={MONITOR_APPDB_E2E_DEFAULT}"
+    with_custom_env_var(config, "OPS_MANAGER_MONITOR_APPDB", MONITOR_APPDB_E2E_DEFAULT)
     return config
 
 
@@ -181,8 +181,7 @@ def multi_cluster_monitored_appdb_operator_installation_config(
     namespace: str,
     multi_cluster_operator_installation_config: dict[str, str],
 ) -> dict[str, str]:
-    multi_cluster_operator_installation_config["customEnvVars"] = f"OPS_MANAGER_MONITOR_APPDB=true"
-    return multi_cluster_operator_installation_config
+    return with_custom_env_var(multi_cluster_operator_installation_config, "OPS_MANAGER_MONITOR_APPDB", "true")
 
 
 @fixture(scope="module")
@@ -1015,6 +1014,9 @@ def install_official_operator(
     logger.debug(
         f"Installing latest released {'multi' if is_multi_cluster() else 'single'} cluster operator from helm charts"
     )
+    from kubetester.kubetester import released_agent_config
+
+    operator_installation_config = released_agent_config(operator_installation_config)
 
     # When running in Openshift "managedSecurityContext" will be true.
     # When running in kind "managedSecurityContext" will be false, but still use the ubi images.

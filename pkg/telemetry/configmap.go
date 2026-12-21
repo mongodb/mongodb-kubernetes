@@ -13,7 +13,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	v2 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kubeclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
@@ -103,10 +102,8 @@ func createInitialConfigmap(namespace string) (string, *corev1.ConfigMap) {
 	// ConfigMap does not exist or does not contain uuid; create one
 	newUUID := uuid.NewString()
 	newConfigMap := &corev1.ConfigMap{
-		ObjectMeta: v2.ObjectMeta{
-			Name:      OperatorConfigMapTelemetryConfigMapName,
-			Namespace: namespace,
-		},
+		Name:      OperatorConfigMapTelemetryConfigMapName,
+		Namespace: namespace,
 		Data: map[string]string{
 			UUIDKey: newUUID,
 		},

@@ -28,7 +28,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	mdbmultiv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdbmulti"
@@ -564,32 +563,41 @@ func (r *ReconcileMongoDbMultiReplicaSet) managedCABundleRolloutComplete(ctx con
 	return true, nil
 }
 
-// isScalingDown returns true if the MongoDBMultiCluster is attempting to scale down.
+// isScalingDown returns true if this reconciliation removes a member from any cluster, which is when the members for
+// this reconciliation are lower than the members of the last achieved spec in that cluster.
 func isScalingDown(mrs *mdbmultiv1.MongoDBMultiCluster) (bool, error) {
-	desiredSpec := mrs.Spec.GetClusterSpecList()
+	lastSpec, err := mrs.ReadLastAchievedSpec()
+	if err != nil {
+		return false, err
+	}
+	if lastSpec == nil {
+		return false, nil
+	}
+	lastMembers := map[string]int{}
+	for _, item := range lastSpec.GetClusterSpecList() {
+		lastMembers[item.ClusterName] = item.Members
+	}
 
 	specThisReconciliation, err := mrs.GetClusterSpecItems()
 	if err != nil {
 		return false, err
 	}
 
-	if len(desiredSpec) < len(specThisReconciliation) {
-		return true, nil
-	}
-
-	for i := range specThisReconciliation {
-		specItem := desiredSpec[i]
-		reconciliationItem := specThisReconciliation[i]
-
-		if specItem.Members < reconciliationItem.Members {
-			// when failover is happening, the clusterspec list will always have fewer members
-			// than the specs for the reconcile.
-			if _, ok := mdbmultiv1.HasClustersToFailOver(mrs.Annotations); ok {
-				return false, nil
-			}
+	// The specs for this reconciliation follow the order of the last achieved spec, and keep removed clusters with 0
+	// members, so they are compared by cluster name.
+	for _, reconciliationItem := range specThisReconciliation {
+		if reconciliationItem.Members >= lastMembers[reconciliationItem.ClusterName] {
+			continue
+		}
+		// a cluster removed from the spec is scaled down even when failover is happening
+		if mrs.GetClusterSpecByName(reconciliationItem.ClusterName) == nil {
 			return true, nil
 		}
-
+		// when failover is happening, members are moved out of the failed clusters.
+		if _, ok := mdbmultiv1.HasClustersToFailOver(mrs.Annotations); ok {
+			return false, nil
+		}
+		return true, nil
 	}
 
 	return false, nil
@@ -662,7 +670,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) validateAppDBForwardMigration(ctx cont
 		return workflow.OK()
 	}
 
-	if wasTLSSecretMounted(ctx, secretGetter, sts, mdb.MongoDB{ObjectMeta: metav1.ObjectMeta{Namespace: mrs.Namespace}}, log) {
+	if wasTLSSecretMounted(ctx, secretGetter, sts, mdb.MongoDB{Namespace: mrs.Namespace}, log) {
 		if !mrs.Spec.Security.IsTLSEnabled() {
 			return workflow.Invalid(appDBForwardMigrationViolationFmt, "spec.security.tls.enabled must remain true")
 		}
@@ -1021,11 +1029,9 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 		// Secret watch does not trigger another reconciliation for data that is already present.
 		apiKeySecretName := mdb.AgentAPIKeySecretName(conn.GroupID())
 		secretObject := corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      apiKeySecretName,
-				Namespace: mrs.Namespace,
-				Labels:    mrs.GetOwnerLabels(),
-			},
+			Name:      apiKeySecretName,
+			Namespace: mrs.Namespace,
+			Labels:    mrs.GetOwnerLabels(),
 		}
 		if err := syncAgentAPIKeySecret(ctx, r.client, memberClient, secretObject); err != nil {
 			return workflow.Failed(err)
@@ -1101,7 +1107,7 @@ func (r *ReconcileMongoDbMultiReplicaSet) reconcileStatefulSets(ctx context.Cont
 		)
 
 		if deleteSts {
-			sts := appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: mrs.MultiStatefulsetName(clusterNum), Namespace: mrs.Namespace}}
+			sts := appsv1.StatefulSet{Name: mrs.MultiStatefulsetName(clusterNum), Namespace: mrs.Namespace}
 			if err := memberClient.Delete(ctx, &sts); err != nil && !apiErrors.IsNotFound(err) {
 				return workflow.Failed(xerrors.Errorf("failed to delete StatefulSet in cluster: %s, err: %w", item.ClusterName, err))
 			}

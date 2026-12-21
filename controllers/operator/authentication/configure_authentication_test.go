@@ -64,10 +64,8 @@ func TestConfigureX509(t *testing.T) {
 		Mechanisms:         []string{"X509"},
 		AgentMechanism:     "X509",
 		ClientCertificates: util.RequireClientCertificates,
-		UserOptions: UserOptions{
-			AutomationSubject: validSubject("automation"),
-		},
-		MongoDBResource: mongoDBResource,
+		AutomationSubject:  validSubject("automation"),
+		MongoDBResource:    mongoDBResource,
 	}
 
 	if err := Configure(ctx, kubeClient, conn, opts, false, zap.S()); err != nil {
@@ -150,10 +148,8 @@ func TestConfigureX509_ClientCertificateModeChange_WhenAgentAlreadyConfigured(t 
 				Mechanisms:         tc.initialMechanisms,
 				AgentMechanism:     "X509",
 				ClientCertificates: tc.initialClientCertificates,
-				UserOptions: UserOptions{
-					AutomationSubject: validSubject("automation"),
-				},
-				MongoDBResource: types.NamespacedName{Namespace: "test", Name: "test"},
+				AutomationSubject:  validSubject("automation"),
+				MongoDBResource:    types.NamespacedName{Namespace: "test", Name: "test"},
 			}
 			require.NoError(t, Configure(ctx, kubeClient, mockedConn, opts, false, zap.S()))
 
@@ -221,14 +217,12 @@ func TestConfigureMultipleAuthenticationMechanisms(t *testing.T) {
 	conn := om.NewMockedOmConnection(dep)
 
 	opts := Options{
-		AuthoritativeSet: true,
-		ProcessNames:     []string{"process-1", "process-2", "process-3"},
-		Mechanisms:       []string{"X509", "SCRAM"},
-		AgentMechanism:   "SCRAM",
-		UserOptions: UserOptions{
-			AutomationSubject: validSubject("automation"),
-		},
-		MongoDBResource: mongoDBResource,
+		AuthoritativeSet:  true,
+		ProcessNames:      []string{"process-1", "process-2", "process-3"},
+		Mechanisms:        []string{"X509", "SCRAM"},
+		AgentMechanism:    "SCRAM",
+		AutomationSubject: validSubject("automation"),
+		MongoDBResource:   mongoDBResource,
 	}
 
 	if err := Configure(ctx, kubeClient, conn, opts, false, zap.S()); err != nil {

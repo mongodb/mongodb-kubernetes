@@ -10,7 +10,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	fake2 "k8s.io/client-go/discovery/fake"
 	clientFake "k8s.io/client-go/kubernetes/fake"
 	kubeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,17 +37,13 @@ func TestGetKubernetesClusterProperty(t *testing.T) {
 			}(),
 			uncachedClient: fake.NewFakeClient(
 				&corev1.Namespace{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "kube-system",
-						UID:  "mock-cluster-uuid",
-					},
+					Name: "kube-system",
+					UID:  "mock-cluster-uuid",
 				},
 				&corev1.Node{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-node",
-						Labels: map[string]string{
-							"eks.amazonaws.com/nodegroup": "default",
-						},
+					Name: "test-node",
+					Labels: map[string]string{
+						"eks.amazonaws.com/nodegroup": "default",
 					},
 				},
 			),
@@ -61,10 +56,8 @@ func TestGetKubernetesClusterProperty(t *testing.T) {
 			discoveryClient: nil,
 			uncachedClient: fake.NewFakeClient(
 				&corev1.Namespace{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "kube-system",
-						UID:  "mock-cluster-uuid",
-					},
+					Name: "kube-system",
+					UID:  "mock-cluster-uuid",
 				},
 			),
 			expectedClusterID:  "mock-cluster-uuid",
@@ -80,17 +73,13 @@ func TestGetKubernetesClusterProperty(t *testing.T) {
 			}(),
 			uncachedClient: fake.NewFakeClient(
 				&corev1.Namespace{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "kube-system",
-						UID:  "mock-cluster-uuid-gke",
-					},
+					Name: "kube-system",
+					UID:  "mock-cluster-uuid-gke",
 				},
 				&corev1.Node{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-node",
-						Labels: map[string]string{
-							"cloud.google.com/gke-nodepool": "default-pool",
-						},
+					Name: "test-node",
+					Labels: map[string]string{
+						"cloud.google.com/gke-nodepool": "default-pool",
 					},
 				},
 			),
@@ -107,17 +96,13 @@ func TestGetKubernetesClusterProperty(t *testing.T) {
 			}(),
 			uncachedClient: fake.NewFakeClient(
 				&corev1.Namespace{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "kube-system",
-						UID:  "mock-cluster-uuid-aks",
-					},
+					Name: "kube-system",
+					UID:  "mock-cluster-uuid-aks",
 				},
 				&corev1.Node{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-node",
-						Labels: map[string]string{
-							"kubernetes.azure.com/agentpool": "default-pool",
-						},
+					Name: "test-node",
+					Labels: map[string]string{
+						"kubernetes.azure.com/agentpool": "default-pool",
 					},
 				},
 			),
@@ -134,17 +119,13 @@ func TestGetKubernetesClusterProperty(t *testing.T) {
 			}(),
 			uncachedClient: fake.NewFakeClient(
 				&corev1.Namespace{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "kube-system",
-						UID:  "mock-cluster-uuid-openshift",
-					},
+					Name: "kube-system",
+					UID:  "mock-cluster-uuid-openshift",
 				},
 				&corev1.Node{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-node",
-						Labels: map[string]string{
-							"node.openshift.io/os_id": "rhcos",
-						},
+					Name: "test-node",
+					Labels: map[string]string{
+						"node.openshift.io/os_id": "rhcos",
 					},
 				},
 			),
@@ -197,11 +178,9 @@ func TestDetectKubernetesFlavour(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			node := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test",
-					Namespace: "test",
-					Labels:    tt.labels,
-				},
+				Name:      "test",
+				Namespace: "test",
+				Labels:    tt.labels,
 			}
 
 			fakeClient := fake.NewClientBuilder().WithObjects(node).Build()
@@ -216,10 +195,8 @@ func TestGetKubernetesClusterUUID(t *testing.T) {
 	ctx := context.Background()
 
 	namespace := &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "kube-system",
-			UID:  "fake-uuid",
-		},
+		Name: "kube-system",
+		UID:  "fake-uuid",
 	}
 
 	fakeClient := fake.NewClientBuilder().WithObjects(namespace).Build()

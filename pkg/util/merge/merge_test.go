@@ -584,8 +584,8 @@ func TestMergeSecurityContext(t *testing.T) {
 
 func TestMergeVolumesSecret(t *testing.T) {
 	permission := int32(416)
-	vol0 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}}
-	vol1 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{DefaultMode: &permission}}}}
+	vol0 := []corev1.Volume{{Name: "volume", Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}
+	vol1 := []corev1.Volume{{Name: "volume", Secret: &corev1.SecretVolumeSource{DefaultMode: &permission}}}
 	mergedVolumes := Volumes(vol0, vol1)
 	assert.Len(t, mergedVolumes, 1)
 	volume := mergedVolumes[0]
@@ -596,8 +596,8 @@ func TestMergeVolumesSecret(t *testing.T) {
 func TestMergeNonNilValueNotFilledByOperator(t *testing.T) {
 	// Tests that providing a custom volume with a volume source
 	// That the operator does not manage overwrites the original
-	vol0 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}}
-	vol1 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{GCEPersistentDisk: &corev1.GCEPersistentDiskVolumeSource{}}}}
+	vol0 := []corev1.Volume{{Name: "volume", Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}
+	vol1 := []corev1.Volume{{Name: "volume", GCEPersistentDisk: &corev1.GCEPersistentDiskVolumeSource{}}}
 	mergedVolumes := Volumes(vol0, vol1)
 	assert.Len(t, mergedVolumes, 1)
 	volume := mergedVolumes[0]
@@ -610,8 +610,8 @@ func TestMergeNonNilValueFilledByOperatorButDifferent(t *testing.T) {
 	// Tests that providing a custom volume with a volume source
 	// That the operator does manage, but different from the one
 	// That already exists, overwrites the original
-	vol0 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}}
-	vol1 := []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	vol0 := []corev1.Volume{{Name: "volume", Secret: &corev1.SecretVolumeSource{SecretName: "Secret-name"}}}
+	vol1 := []corev1.Volume{{Name: "volume", EmptyDir: &corev1.EmptyDirVolumeSource{}}}
 	mergedVolumes := Volumes(vol0, vol1)
 	assert.Len(t, mergedVolumes, 1)
 	volume := mergedVolumes[0]
@@ -621,8 +621,8 @@ func TestMergeNonNilValueFilledByOperatorButDifferent(t *testing.T) {
 }
 
 func TestMergeVolumeAddVolume(t *testing.T) {
-	vol0 := []corev1.Volume{{Name: "volume0", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{}}}}
-	vol1 := []corev1.Volume{{Name: "volume1", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	vol0 := []corev1.Volume{{Name: "volume0", Secret: &corev1.SecretVolumeSource{}}}
+	vol1 := []corev1.Volume{{Name: "volume1", EmptyDir: &corev1.EmptyDirVolumeSource{}}}
 	mergedVolumes := Volumes(vol0, vol1)
 	assert.Len(t, mergedVolumes, 2)
 	volume0 := mergedVolumes[0]

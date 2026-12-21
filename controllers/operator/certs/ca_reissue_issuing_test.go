@@ -25,7 +25,7 @@ func TestSetConditionIssuing(t *testing.T) {
 			ObservedGeneration: 2,
 		}
 		cert := &certmanagerv1.Certificate{
-			ObjectMeta: metav1.ObjectMeta{Name: "leaf", Generation: 3},
+			Name: "leaf", Generation: 3,
 			Status: certmanagerv1.CertificateStatus{Conditions: []certmanagerv1.CertificateCondition{
 				ready,
 				{
@@ -57,7 +57,7 @@ func TestSetConditionIssuing(t *testing.T) {
 
 	t.Run("appends the Issuing condition when there is none", func(t *testing.T) {
 		cert := &certmanagerv1.Certificate{
-			ObjectMeta: metav1.ObjectMeta{Name: "leaf", Generation: 1},
+			Name: "leaf", Generation: 1,
 			Status: certmanagerv1.CertificateStatus{Conditions: []certmanagerv1.CertificateCondition{
 				{Type: certmanagerv1.CertificateConditionReady, Status: cmmeta.ConditionTrue},
 			}},

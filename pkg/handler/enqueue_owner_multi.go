@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -58,5 +57,5 @@ func getOwnerMDBCRD(annotations map[string]string, namespace string) reconcile.R
 	if !ok {
 		return reconcile.Request{}
 	}
-	return reconcile.Request{NamespacedName: types.NamespacedName{Name: val, Namespace: namespace}}
+	return reconcile.Request{Name: val, Namespace: namespace}
 }

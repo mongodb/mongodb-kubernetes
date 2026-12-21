@@ -59,14 +59,12 @@ func (b *builder) SetData(data map[string]string) *builder {
 
 func (b builder) Build() corev1.ConfigMap {
 	return corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            b.name,
-			Namespace:       b.namespace,
-			OwnerReferences: b.ownerReferences,
-			Labels:          b.labels,
-			Annotations:     b.annotations,
-		},
-		Data: b.data,
+		Name:            b.name,
+		Namespace:       b.namespace,
+		OwnerReferences: b.ownerReferences,
+		Labels:          b.labels,
+		Annotations:     b.annotations,
+		Data:            b.data,
 	}
 }
 

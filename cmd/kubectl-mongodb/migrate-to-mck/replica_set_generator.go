@@ -5,7 +5,6 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -39,7 +38,7 @@ func generateReplicaSetSingleCluster(ac *om.AutomationConfig, opts GenerateOptio
 		return nil, fmt.Errorf("failed to build MongoDB spec: %w", err)
 	}
 	return &mdbv1.MongoDB{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "mongodb.com/v1", Kind: "MongoDB"},
+		APIVersion: "mongodb.com/v1", Kind: "MongoDB",
 		ObjectMeta: buildCRObjectMeta(resourceName, opts.Namespace),
 		Spec:       spec,
 	}, nil

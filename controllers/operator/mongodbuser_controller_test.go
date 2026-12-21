@@ -32,8 +32,8 @@ import (
 )
 
 func TestSettingUserStatus_ToPending_IsFilteredOut(t *testing.T) {
-	userInUpdatedPhase := &userv1.MongoDBUser{ObjectMeta: metav1.ObjectMeta{Name: "mms-user", Namespace: mock.TestNamespace}, Status: userv1.MongoDBUserStatus{Common: status.Common{Phase: status.PhaseUpdated}}}
-	userInPendingPhase := &userv1.MongoDBUser{ObjectMeta: metav1.ObjectMeta{Name: "mms-user", Namespace: mock.TestNamespace}, Status: userv1.MongoDBUserStatus{Common: status.Common{Phase: status.PhasePending}}}
+	userInUpdatedPhase := &userv1.MongoDBUser{Name: "mms-user", Namespace: mock.TestNamespace, Status: userv1.MongoDBUserStatus{Common: status.Common{Phase: status.PhaseUpdated}}}
+	userInPendingPhase := &userv1.MongoDBUser{Name: "mms-user", Namespace: mock.TestNamespace, Status: userv1.MongoDBUserStatus{Common: status.Common{Phase: status.PhasePending}}}
 
 	predicates := watch.PredicatesForUser()
 	updateEvent := event.UpdateEvent{
@@ -344,7 +344,7 @@ func AssertAuthModeTest(ctx context.Context, t *testing.T, mode mdbv1.AuthMode) 
 	actual, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: kube.ObjectKey(user.Namespace, user.Name)})
 
 	// reconciles if a $external user creation is attempted with no configured backends.
-	expected := reconcile.Result{Requeue: false, RequeueAfter: 10 * time.Second}
+	expected := reconcile.Result{RequeueAfter: 10 * time.Second}
 
 	assert.NoError(t, err)
 	assert.Equal(t, expected, actual)
@@ -777,7 +777,7 @@ func BuildAuthenticationEnabledReplicaSet(ctx context.Context, t *testing.T, aut
 // createUserControllerConfigMap creates a configmap with credentials present
 func createUserControllerConfigMap(ctx context.Context, client client.Client) {
 	_ = client.Create(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: om.TestGroupName, Namespace: mock.TestNamespace},
+		Name: om.TestGroupName, Namespace: mock.TestNamespace,
 		Data: map[string]string{
 			util.OmBaseUrl:     om.TestURL,
 			util.OmOrgId:       om.TestOrgID,
@@ -802,7 +802,7 @@ func createPasswordSecret(ctx context.Context, client client.Client, secretRef u
 
 func createPasswordSecretInNamespace(ctx context.Context, client client.Client, secretRef userv1.SecretKeyRef, password string, namespace string) {
 	_ = client.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: secretRef.Name, Namespace: namespace},
+		Name: secretRef.Name, Namespace: namespace,
 		Data: map[string][]byte{
 			secretRef.Key: []byte(password),
 		},
@@ -914,10 +914,8 @@ func (b *MongoDBUserBuilder) Build() *userv1.MongoDBUser {
 	}
 
 	return &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      b.resourceName,
-			Namespace: b.namespace,
-		},
+		Name:      b.resourceName,
+		Namespace: b.namespace,
 		Spec: userv1.MongoDBUserSpec{
 			Roles:                      b.roles,
 			PasswordSecretKeyRef:       b.passwordRef,
@@ -972,7 +970,7 @@ func TestMdbUserIndexBuilder(t *testing.T) {
 	}{
 		"explicit namespace and name": {
 			user: &userv1.MongoDBUser{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "user-ns", Name: "u"},
+				Namespace: "user-ns", Name: "u",
 				Spec: userv1.MongoDBUserSpec{
 					MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "foo", Namespace: "bar"},
 				},
@@ -981,7 +979,7 @@ func TestMdbUserIndexBuilder(t *testing.T) {
 		},
 		"empty namespace defaults to user's own namespace": {
 			user: &userv1.MongoDBUser{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "user-ns", Name: "u"},
+				Namespace: "user-ns", Name: "u",
 				Spec: userv1.MongoDBUserSpec{
 					MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "foo"},
 				},
@@ -990,8 +988,8 @@ func TestMdbUserIndexBuilder(t *testing.T) {
 		},
 		"empty name returns nil": {
 			user: &userv1.MongoDBUser{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "user-ns", Name: "u"},
-				Spec:       userv1.MongoDBUserSpec{},
+				Namespace: "user-ns", Name: "u",
+				Spec: userv1.MongoDBUserSpec{},
 			},
 			want: nil,
 		},
@@ -1008,21 +1006,21 @@ func TestEnqueueUsersForMongoDBRef(t *testing.T) {
 	ctx := context.Background()
 
 	userA1 := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "u-a-1", Namespace: "ns-1"},
+		Name: "u-a-1", Namespace: "ns-1",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "alice",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-a", Namespace: "ns-1"},
 		},
 	}
 	userA2 := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "u-a-2", Namespace: "ns-1"},
+		Name: "u-a-2", Namespace: "ns-1",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "alex",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-a", Namespace: "ns-1"},
 		},
 	}
 	userB := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "u-b-1", Namespace: "ns-1"},
+		Name: "u-b-1", Namespace: "ns-1",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "bob",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-b", Namespace: "ns-1"},
@@ -1046,7 +1044,7 @@ func TestEnqueueUsersForMongoDBRef_NoMatch_ReturnsEmpty(t *testing.T) {
 	ctx := context.Background()
 
 	user := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "u-1", Namespace: "ns-1"},
+		Name: "u-1", Namespace: "ns-1",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "alice",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-a", Namespace: "ns-1"},
@@ -1069,7 +1067,7 @@ func TestEnqueueUsersForMongoDBRef_CrossNamespace(t *testing.T) {
 	// User lives in user-ns but references an MDB in mdb-ns. The index
 	// builder must store the ref's namespace, not the user's.
 	user := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "cross-u", Namespace: "user-ns"},
+		Name: "cross-u", Namespace: "user-ns",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "alice",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-x", Namespace: "mdb-ns"},
@@ -1077,7 +1075,7 @@ func TestEnqueueUsersForMongoDBRef_CrossNamespace(t *testing.T) {
 	}
 	// Decoy user in user-ns referencing a same-named MDB in user-ns.
 	decoy := &userv1.MongoDBUser{
-		ObjectMeta: metav1.ObjectMeta{Name: "decoy-u", Namespace: "user-ns"},
+		Name: "decoy-u", Namespace: "user-ns",
 		Spec: userv1.MongoDBUserSpec{
 			Username:           "bob",
 			MongoDBResourceRef: userv1.MongoDBResourceRef{Name: "mdb-x", Namespace: "user-ns"},
@@ -1113,10 +1111,8 @@ func TestUpdateConnectionStringSecret_RejectsUnownedPreExistingSecret(t *testing
 	// Pre-create a Secret with the custom name, no controller owner at all,
 	// containing canary data that should NOT be overwritten.
 	preExistingSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "victim-app-secret",
-			Namespace: mock.TestNamespace,
-		},
+		Name:      "victim-app-secret",
+		Namespace: mock.TestNamespace,
 		Data: map[string][]byte{
 			"original-data": []byte("do-not-overwrite"),
 		},

@@ -2,7 +2,7 @@ import pytest
 from kubernetes.client.rest import ApiException
 from kubetester import read_service, wait_for_webhook
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import get_default_architecture
+from kubetester.kubetester import get_configured_default_architecture
 from kubetester.mongodb import MongoDB
 from kubetester.opsmanager import MongoDBOpsManager
 from tests.constants import OPERATOR_NAME
@@ -32,7 +32,7 @@ def test_upgrade_operator_only(namespace: str, version_id: str):
     )
     catalog_source_resource.update()
 
-    static_value = get_default_architecture()
+    static_value = get_configured_default_architecture()
     subscription = get_subscription_custom_object(
         OPERATOR_NAME,
         namespace,

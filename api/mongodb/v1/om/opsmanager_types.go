@@ -78,13 +78,11 @@ func (om *MongoDBOpsManager) GetAppDBProjectConfig(ctx context.Context, client k
 		}
 		ca := cm.Data["mms-ca.crt"]
 		return mdbv1.ProjectConfig{
-			BaseURL:     om.CentralURL(),
-			ProjectName: om.AppDBName(),
-			SSLProjectConfig: env.SSLProjectConfig{
-				SSLRequireValidMMSServerCertificates: true,
-				SSLMMSCAConfigMap:                    opsManagerCA,
-				SSLMMSCAConfigMapContents:            ca,
-			},
+			BaseURL:                              om.CentralURL(),
+			ProjectName:                          om.AppDBName(),
+			SSLRequireValidMMSServerCertificates: true,
+			SSLMMSCAConfigMap:                    opsManagerCA,
+			SSLMMSCAConfigMapContents:            ca,
 		}, nil
 	}
 
@@ -777,8 +775,8 @@ type MongoDBUserRef struct {
 }
 
 func (om *MongoDBOpsManager) UnmarshalJSON(data []byte) error {
-	type MongoDBJSON *MongoDBOpsManager
-	if err := json.Unmarshal(data, (MongoDBJSON)(om)); err != nil {
+	type MongoDBJSON MongoDBOpsManager
+	if err := json.Unmarshal(data, (*MongoDBJSON)(om)); err != nil {
 		return err
 	}
 	om.InitDefaultFields()

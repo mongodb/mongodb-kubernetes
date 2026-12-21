@@ -182,12 +182,10 @@ func (s Builder) Build() (appsv1.StatefulSet, error) {
 	copy(volumeClaimsTemplates, s.volumeClaimsTemplates)
 
 	sts := appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            s.name,
-			Namespace:       s.namespace,
-			Labels:          copyMap(s.labels),
-			OwnerReferences: ownerReference,
-		},
+		Name:            s.name,
+		Namespace:       s.namespace,
+		Labels:          copyMap(s.labels),
+		OwnerReferences: ownerReference,
 		Spec: appsv1.StatefulSetSpec{
 			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
 				Type: s.updateStrategyType,

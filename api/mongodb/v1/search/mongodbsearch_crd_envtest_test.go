@@ -11,7 +11,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
@@ -29,7 +28,7 @@ func TestMain(m *testing.M) {
 func TestMongoDBSearchServiceMetadataPersistence(t *testing.T) {
 	k8sClient := env.Shared(t).Client
 	search := &searchv1.MongoDBSearch{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: "service-metadata-", Namespace: "default"},
+		GenerateName: "service-metadata-", Namespace: "default",
 		Spec: searchv1.MongoDBSearchSpec{
 			Source: &searchv1.MongoDBSource{ExternalMongoDBSource: &searchv1.ExternalMongoDBSource{
 				ShardedCluster: &searchv1.ExternalShardedClusterConfig{
@@ -73,8 +72,8 @@ func TestMongoDBSearchCELValidation(t *testing.T) {
 
 	newSearch := func(clusters ...searchv1.ClusterSpec) *searchv1.MongoDBSearch {
 		return &searchv1.MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cel-", Namespace: "default"},
-			Spec:       searchv1.MongoDBSearchSpec{Clusters: clusters},
+			GenerateName: "test-cel-", Namespace: "default",
+			Spec: searchv1.MongoDBSearchSpec{Clusters: clusters},
 		}
 	}
 
@@ -179,8 +178,8 @@ func TestMongoDBSearchCELValidationSourceOIDC(t *testing.T) {
 
 	newOIDCSearch := func(source *searchv1.MongoDBSource) *searchv1.MongoDBSearch {
 		return &searchv1.MongoDBSearch{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cel-oidc-", Namespace: "default"},
-			Spec:       searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{}}, Source: source},
+			GenerateName: "test-cel-oidc-", Namespace: "default",
+			Spec: searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{}}, Source: source},
 		}
 	}
 

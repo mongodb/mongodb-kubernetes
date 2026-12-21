@@ -21,7 +21,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sClient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
@@ -46,11 +45,9 @@ const (
 
 func newTestReplicaSet() mdbv1.MongoDBCommunity {
 	return mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "my-rs",
-			Namespace:   "my-ns",
-			Annotations: map[string]string{},
-		},
+		Name:        "my-rs",
+		Namespace:   "my-ns",
+		Annotations: map[string]string{},
 		Spec: mdbv1.MongoDBCommunitySpec{
 			Members: 3,
 			Version: "6.0.5",
@@ -65,11 +62,9 @@ func newTestReplicaSet() mdbv1.MongoDBCommunity {
 
 func newTestReplicaSetWithSystemLogAndLogRotate() mdbv1.MongoDBCommunity {
 	return mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "my-rs",
-			Namespace:   "my-ns",
-			Annotations: map[string]string{},
-		},
+		Name:        "my-rs",
+		Namespace:   "my-ns",
+		Annotations: map[string]string{},
 		Spec: mdbv1.MongoDBCommunitySpec{
 			Members: 3,
 			Version: "6.0.5",
@@ -96,11 +91,9 @@ func newTestReplicaSetWithSystemLogAndLogRotate() mdbv1.MongoDBCommunity {
 
 func newScramReplicaSet(users ...mdbv1.MongoDBUser) mdbv1.MongoDBCommunity {
 	return mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "my-rs",
-			Namespace:   "my-ns",
-			Annotations: map[string]string{},
-		},
+		Name:        "my-rs",
+		Namespace:   "my-ns",
+		Annotations: map[string]string{},
 		Spec: mdbv1.MongoDBCommunitySpec{
 			Users:   users,
 			Members: 3,
@@ -125,11 +118,9 @@ func newTestReplicaSetWithTLS() mdbv1.MongoDBCommunity {
 
 func newTestReplicaSetWithTLSCaCertificateReferences(caConfigMap, caCertificateSecret *corev1.LocalObjectReference) mdbv1.MongoDBCommunity {
 	return mdbv1.MongoDBCommunity{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "my-rs",
-			Namespace:   "my-ns",
-			Annotations: map[string]string{},
-		},
+		Name:        "my-rs",
+		Namespace:   "my-ns",
+		Annotations: map[string]string{},
 		Spec: mdbv1.MongoDBCommunitySpec{
 			Members: 3,
 			Version: "4.2.2",
@@ -158,7 +149,7 @@ func TestKubernetesResources_AreCreated(t *testing.T) {
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
 
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	s := corev1.Secret{}
@@ -177,7 +168,7 @@ func TestAgentSettingsConfigMap_IsCreated(t *testing.T) {
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
 
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	cm := corev1.ConfigMap{}
@@ -193,7 +184,7 @@ func TestStatefulSet_IsCorrectlyConfigured(t *testing.T) {
 	mdb := newTestReplicaSet()
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "docker.io/mongodb", "mongodb-community-server", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	sts := appsv1.StatefulSet{}
@@ -358,7 +349,7 @@ func TestChangingVersion_ResultsInRollingUpdateStrategyType(t *testing.T) {
 	_ = mgrClient.Get(ctx, mdb.NamespacedName(), &sts)
 
 	// reconcilliation is successful
-	res, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err = r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	sts = appsv1.StatefulSet{}
@@ -411,7 +402,7 @@ func TestService_isCorrectlyCreatedAndUpdated(t *testing.T) {
 
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	svc := corev1.Service{}
@@ -422,7 +413,7 @@ func TestService_isCorrectlyCreatedAndUpdated(t *testing.T) {
 	assert.Len(t, svc.Spec.Ports, 1)
 	assert.Equal(t, svc.Spec.Ports[0], corev1.ServicePort{Port: 27017, Name: "mongodb"})
 
-	res, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err = r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 }
 
@@ -436,7 +427,7 @@ func TestService_usesCustomMongodPortWhenSpecified(t *testing.T) {
 
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	svc := corev1.Service{}
@@ -447,7 +438,7 @@ func TestService_usesCustomMongodPortWhenSpecified(t *testing.T) {
 	assert.Len(t, svc.Spec.Ports, 1)
 	assert.Equal(t, svc.Spec.Ports[0], corev1.ServicePort{Port: 1000, Name: "mongodb"})
 
-	res, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err = r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 }
 
@@ -462,12 +453,10 @@ func createOrUpdatePodsWithVersions(ctx context.Context, t *testing.T, c k8sClie
 
 func createPodWithAgentAnnotation(ctx context.Context, t *testing.T, c k8sClient.Client, name types.NamespacedName, versionStr string) {
 	pod := corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name.Name,
-			Namespace: name.Namespace,
-			Annotations: map[string]string{
-				"agent.mongodb.com/version": versionStr,
-			},
+		Name:      name.Name,
+		Namespace: name.Namespace,
+		Annotations: map[string]string{
+			"agent.mongodb.com/version": versionStr,
 		},
 	}
 
@@ -615,7 +604,7 @@ func TestService_changesMongodPortOnRunningClusterWithArbiters(t *testing.T) {
 		createOrUpdatePodsWithVersions(ctx, t, mgr.GetClient(), namespacedName, []string{"4", "4", "4"})
 		createOrUpdatePodsWithVersions(ctx, t, mgr.GetClient(), arbiterNamespacedName, []string{"4"})
 
-		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+		res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 		assert.NoError(t, err)
 		assert.True(t, res.RequeueAfter > 0)
 		currentAc := assertAutomationConfigVersion(ctx, t, mgr.Client, mdb, 5)
@@ -726,7 +715,7 @@ func TestService_connectionStringSecretAnnotationsAreApplied(t *testing.T) {
 	assert.NoError(t, err)
 
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 	assertConnectionStringSecretAnnotations(ctx, t, mgr.Client, mdb, secretAnnotations)
 }
@@ -753,8 +742,8 @@ func TestConnectionStringSecret_ForeignSecretFailsReconcileAndIsNotDeleted(t *te
 
 	// a Secret that belongs to someone else, not managed by this MongoDBCommunity
 	victim := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: victimSecretName, Namespace: mdb.Namespace},
-		Data:       map[string][]byte{"original-data": []byte("do-not-touch")},
+		Name: victimSecretName, Namespace: mdb.Namespace,
+		Data: map[string][]byte{"original-data": []byte("do-not-touch")},
 	}
 	require.NoError(t, mgr.Client.Create(ctx, &victim))
 
@@ -825,8 +814,8 @@ func TestConnectionStringSecret_ForeignSecretForOneUserPreventsWritesForAllUsers
 
 	// the second user's target belongs to someone else
 	victim := corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: victimSecretName, Namespace: mdb.Namespace},
-		Data:       map[string][]byte{"original-data": []byte("do-not-touch")},
+		Name: victimSecretName, Namespace: mdb.Namespace,
+		Data: map[string][]byte{"original-data": []byte("do-not-touch")},
 	}
 	require.NoError(t, mgr.Client.Create(ctx, &victim))
 
@@ -910,7 +899,7 @@ func TestService_configuresPrometheusCustomPorts(t *testing.T) {
 
 	assert.NoError(t, err)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	svc := corev1.Service{}
@@ -924,7 +913,7 @@ func TestService_configuresPrometheusCustomPorts(t *testing.T) {
 
 	assert.Equal(t, svc.Labels["app"], mdb.ServiceName())
 
-	res, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err = r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 }
 
@@ -947,7 +936,7 @@ func TestService_configuresPrometheus(t *testing.T) {
 	assert.NoError(t, err)
 
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	svc := corev1.Service{}
@@ -973,7 +962,7 @@ func TestAutomationConfig_versionIsBumpedOnChange(t *testing.T) {
 
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err := automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -984,7 +973,7 @@ func TestAutomationConfig_versionIsBumpedOnChange(t *testing.T) {
 	makeStatefulSetReady(ctx, t, mgr.GetClient(), mdb)
 
 	_ = mgr.GetClient().Update(ctx, &mdb)
-	res, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err = r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err = automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -998,14 +987,14 @@ func TestAutomationConfig_versionIsNotBumpedWithNoChanges(t *testing.T) {
 
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err := automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
 	assert.NoError(t, err)
 	assert.Equal(t, currentAc.Version, 1)
 
-	res, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err = r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err = automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -1019,7 +1008,7 @@ func TestAutomationConfigFCVIsNotIncreasedWhenUpgradingMinorVersion(t *testing.T
 	mdb.Spec.Version = "4.2.2"
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err := automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -1031,7 +1020,7 @@ func TestAutomationConfigFCVIsNotIncreasedWhenUpgradingMinorVersion(t *testing.T
 	mdbRef := &mdb
 	mdbRef.Spec.Version = "4.4.0"
 	_ = mgr.Client.Update(ctx, mdbRef)
-	res, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err = r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err = automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -1052,7 +1041,7 @@ func TestAutomationConfig_CustomMongodConfig(t *testing.T) {
 
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err := automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -1096,7 +1085,7 @@ func TestExistingPasswordAndKeyfile_AreUsedWhenTheSecretExists(t *testing.T) {
 	assert.NoError(t, err)
 
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err := automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -1126,7 +1115,7 @@ func TestReplicaSet_IsScaledDown_OneMember_AtATime_WhenItAlreadyExists(t *testin
 
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	err = mgr.GetClient().Get(ctx, mdb.NamespacedName(), &mdb)
@@ -1170,7 +1159,7 @@ func TestReplicaSet_IsScaledUp_OneMember_AtATime_WhenItAlreadyExists(t *testing.
 
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	err = mgr.GetClient().Get(ctx, mdb.NamespacedName(), &mdb)
@@ -1209,6 +1198,83 @@ func TestReplicaSet_IsScaledUp_OneMember_AtATime_WhenItAlreadyExists(t *testing.
 	assert.Equal(t, 5, mdb.Status.CurrentMongoDBMembers)
 }
 
+func TestReplicaSet_IsScaledDownToZeroMembers_AndBackUp(t *testing.T) {
+	ctx := context.Background()
+	mdb := newScramReplicaSet(mdbv1.MongoDBUser{
+		Name: "my-user",
+		PasswordSecretRef: v1.SecretKeyReference{
+			Name: "my-user-password-secret",
+		},
+		ScramCredentialsSecretName: "my-user-scram-credentials",
+		ConnectionStringSecretName: "my-user-connection-string",
+	})
+	mdb.Spec.Members = 1
+	mdb.UID = "mdb-uid"
+
+	mgr := client.NewManager(ctx, &mdb)
+	require.NoError(t, createUserPasswordSecret(ctx, mgr.Client, mdb, "my-user-password-secret", "pass"))
+	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
+	request := reconcile.Request{NamespacedName: mdb.NamespacedName()}
+
+	res, err := r.Reconcile(ctx, request)
+	assertReconciliationSuccessful(t, res, err)
+
+	require.NoError(t, mgr.GetClient().Get(ctx, mdb.NamespacedName(), &mdb))
+	require.Equal(t, 1, mdb.Status.CurrentMongoDBMembers)
+	mongoURI := mdb.Status.MongoURI
+	require.Contains(t, mongoURI, "my-rs-0.")
+
+	connectionStringSecretName := types.NamespacedName{Name: "my-user-connection-string", Namespace: mdb.Namespace}
+	connectionStringSecret, err := mgr.Client.GetSecret(ctx, connectionStringSecretName)
+	require.NoError(t, err)
+	connectionString := string(connectionStringSecret.Data["connectionString.standard"])
+	require.Contains(t, connectionString, "my-rs-0.")
+
+	// scale the members from one to zero
+	mdb.Spec.Members = 0
+	require.NoError(t, mgr.GetClient().Update(ctx, &mdb))
+	makeStatefulSetReady(ctx, t, mgr.GetClient(), mdb)
+
+	res, err = r.Reconcile(ctx, request)
+	assertReconciliationSuccessful(t, res, err)
+
+	require.NoError(t, mgr.GetClient().Get(ctx, mdb.NamespacedName(), &mdb))
+	assert.Equal(t, mdbv1.Running, mdb.Status.Phase)
+	assert.Equal(t, 0, mdb.Status.CurrentMongoDBMembers)
+	assert.Equal(t, 0, mdb.Status.CurrentStatefulSetReplicas)
+	assert.Equal(t, mongoURI, mdb.Status.MongoURI, "the status must keep the last URI while there is no member")
+
+	sts, err := mgr.Client.GetStatefulSet(ctx, mdb.NamespacedName())
+	require.NoError(t, err)
+	assert.Equal(t, int32(0), *sts.Spec.Replicas)
+
+	connectionStringSecret, err = mgr.Client.GetSecret(ctx, connectionStringSecretName)
+	require.NoError(t, err)
+	assert.Equal(t, connectionString, string(connectionStringSecret.Data["connectionString.standard"]), "the connection string must keep the last hosts while there is no member")
+
+	// scale the members back from zero to one
+	mdb.Spec.Members = 1
+	require.NoError(t, mgr.GetClient().Update(ctx, &mdb))
+
+	res, err = r.Reconcile(ctx, request)
+	assert.NoError(t, err)
+	assert.True(t, res.RequeueAfter > 0, "the reconciliation must wait for the StatefulSet to be ready")
+
+	makeStatefulSetReady(ctx, t, mgr.GetClient(), mdb)
+	res, err = r.Reconcile(ctx, request)
+	assertReconciliationSuccessful(t, res, err)
+
+	require.NoError(t, mgr.GetClient().Get(ctx, mdb.NamespacedName(), &mdb))
+	assert.Equal(t, mdbv1.Running, mdb.Status.Phase)
+	assert.Equal(t, 1, mdb.Status.CurrentMongoDBMembers)
+	assert.Equal(t, 1, mdb.Status.CurrentStatefulSetReplicas)
+	assert.Equal(t, mongoURI, mdb.Status.MongoURI)
+
+	sts, err = mgr.Client.GetStatefulSet(ctx, mdb.NamespacedName())
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), *sts.Spec.Replicas)
+}
+
 func TestIgnoreUnknownUsers(t *testing.T) {
 	ctx := context.Background()
 	t.Run("Ignore Unkown Users set to true", func(t *testing.T) {
@@ -1239,7 +1305,7 @@ func TestAnnotationsAreAppliedToResource(t *testing.T) {
 
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	err = mgr.GetClient().Get(ctx, mdb.NamespacedName(), &mdb)
@@ -1255,7 +1321,7 @@ func TestAnnotationsAreAppliedToResource(t *testing.T) {
 func assertAuthoritativeSet(ctx context.Context, t *testing.T, mdb mdbv1.MongoDBCommunity, expectedValue bool) {
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	s, err := mgr.Client.GetSecret(ctx, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -1271,7 +1337,7 @@ func assertAuthoritativeSet(ctx context.Context, t *testing.T, mdb mdbv1.MongoDB
 func assertReplicaSetIsConfiguredWithScram(ctx context.Context, t *testing.T, mdb mdbv1.MongoDBCommunity) {
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err := automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -1305,7 +1371,7 @@ func assertReplicaSetIsConfiguredWithScramTLS(ctx context.Context, t *testing.T,
 	err = createTLSConfigMap(ctx, newClient, mdb)
 	assert.NoError(t, err)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err := automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -1345,7 +1411,7 @@ func assertReplicaSetIsConfiguredWithX509(ctx context.Context, t *testing.T, mdb
 	assert.NoError(t, err)
 
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	currentAc, err := automationconfig.ReadFromSecret(ctx, mgr.Client, types.NamespacedName{Name: mdb.AutomationConfigSecretName(), Namespace: mdb.Namespace})
@@ -1405,7 +1471,7 @@ func TestReplicaSet_IsScaledUpToDesiredMembers_WhenFirstCreated(t *testing.T) {
 
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	res, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assertReconciliationSuccessful(t, res, err)
 
 	err = mgr.GetClient().Get(ctx, mdb.NamespacedName(), &mdb)
@@ -1508,7 +1574,7 @@ func TestInconsistentReplicas(t *testing.T) {
 
 	mgr := client.NewManager(ctx, &mdb)
 	r := NewReconciler(mgr, "fake-mongodbRepoUrl", "fake-mongodbImage", "ubi8", AgentImage, "fake-versionUpgradeHookImage", "fake-readinessProbeImage")
-	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: mdb.Namespace, Name: mdb.Name}})
+	_, err := r.Reconcile(ctx, reconcile.Request{Namespace: mdb.Namespace, Name: mdb.Name})
 	assert.NoError(t, err)
 }
 

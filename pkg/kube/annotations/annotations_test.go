@@ -12,7 +12,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func newScheme(t *testing.T) *runtime.Scheme {
@@ -24,11 +23,9 @@ func newScheme(t *testing.T) *runtime.Scheme {
 
 func newCM(annos map[string]string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "cm",
-			Namespace:   "ns",
-			Annotations: annos,
-		},
+		Name:        "cm",
+		Namespace:   "ns",
+		Annotations: annos,
 	}
 }
 

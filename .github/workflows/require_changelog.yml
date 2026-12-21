@@ -14,7 +14,7 @@ on:
 jobs:
   validate-changelog:
     name: Check for valid changelog entry
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -30,7 +30,7 @@ jobs:
       - name: Setup host
         uses: ./.github/actions/setup-ubuntu-host
         with:
-          python-version: '${{ vars.PYTHON_VERSION }}'
+          python-version: ${{ env.PYTHON_VERSION }}
       - name: Check if changelog entry file was added in this PR
         run: |
           set -o pipefail
