@@ -36,10 +36,8 @@ check_mongo_process_alive() {
     check_mongod_alive || check_mongos_alive
 }
 
-# One of 2 conditions is sufficient to state that a Pod is "Alive":
-#
-# 1. There is an agent process running
-# 2. There is a `mongod` or `mongos` process running
+# A dead agent must fail the probe. A live mongod or mongos is not enough: the
+# agent can panic while that process keeps running, and the container then stays up.
 #
 # In static-ga mongod runs in the database container as a child of the mongodb-proxy, so this container can
 # only observe the agent. The proxy command line contains "mongodb-proxy", which would also match the mongod
@@ -47,5 +45,5 @@ check_mongo_process_alive() {
 if [ "${MDB_STATIC_CONTAINERS_ARCHITECTURE:-}" = "static-ga" ]; then
     check_agent_alive
 else
-    check_agent_alive || check_mongo_process_alive
+    check_agent_alive
 fi

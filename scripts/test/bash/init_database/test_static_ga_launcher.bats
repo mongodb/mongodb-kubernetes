@@ -185,12 +185,12 @@ teardown() {
     [ "${status}" -eq 0 ]
 }
 
-@test "the legacy probe accepts the agent or the mongod process" {
+@test "the legacy probe requires the agent even when mongod is running" {
     export MDB_STATIC_CONTAINERS_ARCHITECTURE="true"
     printf 'root 1 mongod --config /etc/mongod.conf\n' > "${FIXTURE_ROOT}/ps-output"
     run bash "${FIXTURE_ROOT}/scripts/probe.sh"
-    [ "${status}" -eq 0 ]
-    printf 'root 1 mongodb-mms-automation-agent\n' > "${FIXTURE_ROOT}/ps-output"
+    [ "${status}" -ne 0 ]
+    printf 'root 1 mongodb-mms-automation-agent\nroot 2 mongod --config /etc/mongod.conf\n' > "${FIXTURE_ROOT}/ps-output"
     run bash "${FIXTURE_ROOT}/scripts/probe.sh"
     [ "${status}" -eq 0 ]
     : > "${FIXTURE_ROOT}/ps-output"
