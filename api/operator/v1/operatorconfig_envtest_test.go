@@ -27,24 +27,54 @@ func TestOperatorConfigValidation(t *testing.T) {
 		}
 	}
 
+	defaultSpec := operatorv1.OperatorConfigSpec{
+		DefaultArchitecture:     operatorv1.ArchitectureNonStatic,
+		MaxConcurrentReconciles: 1,
+	}
+	enabledSpec := defaultSpec
+	enabledSpec.Search = &operatorv1.SearchConfig{Mode: operatorv1.SearchModeEnabled}
+	localOnlySpec := defaultSpec
+	localOnlySpec.Search = &operatorv1.SearchConfig{Mode: operatorv1.SearchModeLocalOnly}
+
 	tests := []struct {
-		name string
-		spec operatorv1.OperatorConfigSpec
-		// errorContains is the expected validation message; empty means the
-		// create must succeed.
+		name          string
+		spec          operatorv1.OperatorConfigSpec
+		wantSpec      operatorv1.OperatorConfigSpec
 		errorContains string
 	}{
 		{
-			name: "empty spec is accepted",
-			spec: operatorv1.OperatorConfigSpec{},
+			name:     "empty spec is accepted without defaulting absent blocks",
+			wantSpec: defaultSpec,
+		},
+		{
+			name:     "empty search block is defaulted to Enabled",
+			spec:     operatorv1.OperatorConfigSpec{Search: &operatorv1.SearchConfig{}},
+			wantSpec: enabledSpec,
+		},
+		{
+			name:     "search mode Enabled is accepted",
+			spec:     operatorv1.OperatorConfigSpec{Search: &operatorv1.SearchConfig{Mode: operatorv1.SearchModeEnabled}},
+			wantSpec: enabledSpec,
+		},
+		{
+			name:     "search mode LocalOnly is accepted and preserved",
+			spec:     operatorv1.OperatorConfigSpec{Search: &operatorv1.SearchConfig{Mode: operatorv1.SearchModeLocalOnly}},
+			wantSpec: localOnlySpec,
+		},
+		{
+			name:          "unsupported search mode is rejected",
+			spec:          operatorv1.OperatorConfigSpec{Search: &operatorv1.SearchConfig{Mode: "Disabled"}},
+			errorContains: `spec.search.mode: Unsupported value: "Disabled": supported values: "Enabled", "LocalOnly"`,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := k8sClient.Create(ctx, newOperatorConfig(tc.spec))
+			operatorConfig := newOperatorConfig(tc.spec)
+			err := k8sClient.Create(ctx, operatorConfig)
 
 			if tc.errorContains == "" {
 				require.NoError(t, err)
+				assert.Equal(t, tc.wantSpec, operatorConfig.Spec)
 				return
 			}
 			require.Error(t, err)

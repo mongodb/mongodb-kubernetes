@@ -1,14 +1,7 @@
-"""KUBE-814: registering the operator's own cluster on Day 2 must not change an existing single-cluster Search.
+"""Registering the operator's own cluster on Day 2 preserves a running single-cluster Search.
 
-The Search is the documented shape: one unnamed spec.clusters entry without an index. Day 2 applies the generated
-member identity and RBAC to the cluster the operator runs on, registers it with its own operator and opts in to
-ClusterMongoDBRole: no reinstall, no Search edit. The Search, its StatefulSet and, in the second lane, its managed
-Envoy and metrics forwarder must stay the same healthy objects, and a later edit that pins index 0 must still roll out.
-
-Two existing lanes select it, so no task is added: e2e_search_enterprise_basic (plain Search) and
-e2e_search_enterprise_metrics_forwarder_replicaset (Ops Manager only; Envoy and forwarder active). Each lane's sibling
-suite shares the namespace, and runs after this module in the forwarder lane, so Day 2 is undone in teardown, on
-failure too. Day 2 objects that already exist are never deleted: the test skips. Evergreen recreates kind per task.
+The basic Search Evergreen task uses an unnamed cluster entry without an index. The metrics-forwarder task also
+checks managed Envoy and metrics forwarding. Both undo the Day 2 setup so the other tests can reuse the namespace.
 """
 
 import copy
@@ -159,8 +152,10 @@ def member_service_account_may(namespace: str, verb: str) -> bool:
 
 
 def deploy_search(namespace: str, features: bool, undo: ExitStack) -> MongoDBSearch:
-    """The documented shape, plus a managed Envoy for the second lane. The sibling suite's Search, same name and shape,
-    is restored afterwards; a Search this test created is deleted."""
+    """Deploy the documented shape, with managed Envoy in the metrics-forwarder task.
+
+    Restore a Search from the other tests, or delete it if this test created it.
+    """
     mdbs = MongoDBSearch.from_yaml(yaml_fixture("search-minimal.yaml"), namespace=namespace, name=MDB)
     original = copy.deepcopy(mdbs["spec"]) if try_load(mdbs) else None
     if features:

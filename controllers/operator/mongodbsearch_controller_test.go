@@ -33,6 +33,7 @@ import (
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
@@ -229,66 +230,56 @@ func TestOperatorClusterNotInSearchSpec(t *testing.T) {
 	}
 }
 
-// selfRegisteredMemberProvider builds the member-cluster registry shape of simulated
-// multi-cluster mode: exactly one registered MemberCluster — this cluster itself,
-// keyed by the operator's identity.
 func selfRegisteredMemberProvider(identity string, c client.Client) *multicluster.Provider {
 	return multiClusterProviderFromClientMap(map[string]client.Client{identity: c})
 }
 
-func TestIsSimulatedMultiCluster(t *testing.T) {
-	entries := func(names ...string) map[string]multicluster.Entry {
-		m := make(map[string]multicluster.Entry, len(names))
-		for _, name := range names {
-			m[name] = multicluster.Entry{}
-		}
-		return m
-	}
+func TestNewSearchTopology(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		identity string
-		entries  map[string]multicluster.Entry
-		want     bool
+		name        string
+		mode        operatorv1.SearchMode
+		identity    string
+		wantCluster string
+		wantMembers bool
+		wantInvalid string
 	}{
 		{
-			name:     "no identity with one self-registered member",
-			identity: "",
-			entries:  entries("cluster-a"),
-			want:     false,
+			name:        "default with identity",
+			identity:    "cluster-a",
+			wantMembers: true,
 		},
 		{
-			name:     "identity with no registered members",
-			identity: "cluster-a",
-			entries:  entries(),
-			want:     false,
+			name:        "enabled with identity",
+			mode:        operatorv1.SearchModeEnabled,
+			identity:    "cluster-a",
+			wantMembers: true,
 		},
 		{
-			name:     "identity whose single registered member is this cluster",
-			identity: "cluster-a",
-			entries:  entries("cluster-a"),
-			want:     true,
+			name:        "local only with identity",
+			mode:        operatorv1.SearchModeLocalOnly,
+			identity:    "cluster-a",
+			wantCluster: "cluster-a",
 		},
 		{
-			name:     "identity whose single registered member is another cluster",
-			identity: "cluster-a",
-			entries:  entries("cluster-b"),
-			want:     false,
+			name:        "local only without identity",
+			mode:        operatorv1.SearchModeLocalOnly,
+			wantInvalid: "generate-resources --member-cluster",
 		},
 		{
-			name:     "identity among several members (hub-spoke central)",
-			identity: "cluster-a",
-			entries:  entries("cluster-a", "cluster-b"),
-			want:     false,
-		},
-		{
-			name:     "identity not among several members",
-			identity: "cluster-a",
-			entries:  entries("cluster-b", "cluster-c"),
-			want:     false,
+			name:        "unsupported mode",
+			mode:        "Disabled",
+			wantInvalid: "not supported",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, isSimulatedMultiCluster(tc.identity, tc.entries))
+			topology := NewSearchTopology(tc.mode, tc.identity)
+			assert.Equal(t, tc.wantCluster, topology.clusterName)
+			assert.Equal(t, tc.wantMembers, topology.usesMemberClusters())
+			if tc.wantInvalid == "" {
+				assert.Empty(t, topology.InvalidReason())
+			} else {
+				assert.Contains(t, topology.InvalidReason(), tc.wantInvalid)
+			}
 		})
 	}
 }
@@ -337,7 +328,13 @@ func TestMongoDBSearchOnDelete_SweepsOwnedResourcesAndDependentWatches(t *testin
 	memberA := newClusterClient(fixtureA, failStsSweep)
 	memberB := newClusterClient(fixtureB, interceptor.Funcs{})
 	centralClient := newClusterClient(centralFixture, interceptor.Funcs{})
-	reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, multiClusterProviderFromClientMap(map[string]client.Client{"member-a": memberA, "member-b": memberB}), "")
+	provider := multiClusterProviderFromClientMap(map[string]client.Client{"member-a": memberA, "member-b": memberB})
+	localOnly := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, provider, "member-a")
+	require.NoError(t, localOnly.OnDelete(ctx, deletedSearch, zap.S()))
+	require.NoError(t, memberB.Get(ctx, client.ObjectKeyFromObject(fixtureB.ownedSts), &appsv1.StatefulSet{}), "LocalOnly must not sweep members")
+	require.NoError(t, memberB.Get(ctx, client.ObjectKeyFromObject(fixtureB.ownedDep), &appsv1.Deployment{}))
+
+	reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, provider, "")
 	otherSearchKey := types.NamespacedName{Name: "other-search", Namespace: mock.TestNamespace}
 	sharedSecret := types.NamespacedName{Name: "shared-secret", Namespace: mock.TestNamespace}
 	reconciler.watch.AddWatchedResourceIfNotAdded(sharedSecret.Name, sharedSecret.Namespace, watch.Secret, searchKey)
@@ -1269,7 +1266,7 @@ func newSimulatedSearchReconciler(
 		}
 	}
 	centralClient := builder.Build()
-	return newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, selfRegisteredMemberProvider(identity, centralClient), identity), centralClient
+	return newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), identity), centralClient
 }
 
 // driveSearchReconcileToRunning loops Reconcile up to maxPasses, seeding LoadBalancer
@@ -1907,6 +1904,7 @@ var singleClusterSelfRegistrationCases = []struct {
 // spec reconciles: its unnamed entry stays local, with or without an index.
 func TestReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
 	const identity = "cluster-a"
+	enabled := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
 	for _, tc := range singleClusterSelfRegistrationCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -1921,7 +1919,7 @@ func TestReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testi
 			c := mock.NewEmptyFakeClientBuilder().WithObjects(search, stateCM).Build()
 
 			// An identity alone, with no registered member cluster, reconciles the legacy spec as usual.
-			reconciler := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), identity)
+			reconciler := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), enabled.clusterName)
 			got := driveSearchReconcileToRunning(ctx, t, reconciler, c, search, 5)
 			require.Equal(t, status.PhaseRunning, got.Status.Phase,
 				"the legacy spec must reconcile before registration; got %q (msg=%q)", got.Status.Phase, got.Status.Message)
@@ -1940,7 +1938,7 @@ func TestReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testi
 			}
 
 			// Register the operator's own cluster, and only that one, against the same resources.
-			registered := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, selfRegisteredMemberProvider(identity, c), identity)
+			registered := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, selfRegisteredMemberProvider(identity, c), enabled.clusterName)
 			got = driveSearchReconcileToRunning(ctx, t, registered, c, search, 5)
 
 			assert.Equal(t, status.PhaseRunning, got.Status.Phase,
@@ -1948,6 +1946,27 @@ func TestReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testi
 			// The phase can be left over from before registration, so check the resources themselves.
 			for _, l := range live {
 				assert.NoError(t, c.Get(ctx, l.key, l.obj), "%s must survive self-registration", l.kind)
+			}
+
+			for _, invalid := range []struct {
+				identity string
+				message  string
+			}{
+				{
+					identity: identity,
+					message:  "requires named spec.clusters entries",
+				},
+				{
+					message: "generate-resources --member-cluster",
+				},
+			} {
+				registered.topology = NewSearchTopology(operatorv1.SearchModeLocalOnly, invalid.identity)
+				got = driveSearchReconcileToRunning(ctx, t, registered, c, search, 1)
+				assert.Equal(t, status.PhaseFailed, got.Status.Phase)
+				assert.Contains(t, got.Status.Message, invalid.message)
+				for _, l := range live {
+					assert.NoError(t, c.Get(ctx, l.key, l.obj), "%s must survive rejected LocalOnly configuration", l.kind)
+				}
 			}
 		})
 	}

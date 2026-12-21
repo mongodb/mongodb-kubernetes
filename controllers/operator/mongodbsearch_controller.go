@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -27,6 +28,7 @@ import (
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/workflow"
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
@@ -77,49 +79,59 @@ func operatorClusterNotInSearchSpec(search *searchv1.MongoDBSearch, operatorClus
 	return true
 }
 
-// isSimulatedMultiCluster reports whether this operator runs in the MongoDBSearch
-// simulated multi-cluster topology: it has a cluster identity and the only registered
-// MemberCluster is its own cluster. A hub-spoke central operator also carries the
-// identity ConfigMap (it is part of the member render), so identity alone is not
-// sufficient.
-func isSimulatedMultiCluster(identity string, entries map[string]multicluster.Entry) bool {
-	if identity == "" || len(entries) != 1 {
-		return false
-	}
-	_, ok := entries[identity]
-	return ok
+// SearchTopology is resolved at startup, independently of member registration.
+// Its zero value is Enabled; a cluster name selects LocalOnly.
+type SearchTopology struct {
+	clusterName string
+	invalid     string
 }
 
-// newPrepareSearch picks the gates for one reconcile so the reconcile path never
-// branches on the operator mode. validate must see the full spec: once
-// spec.clusters is narrowed to one entry, the multi-cluster validators skip
-// themselves and would let a bad multi-cluster spec through.
-func newPrepareSearch(operatorClusterName string) prepareSearchFuncs {
-	validateSpec := func(search *searchv1.MongoDBSearch) workflow.Status {
-		if vErr := search.ValidateSpec(); vErr != nil {
-			return workflow.Invalid("%s", vErr.Error())
+func NewSearchTopology(mode operatorv1.SearchMode, identity string) SearchTopology {
+	switch mode {
+	case "", operatorv1.SearchModeEnabled:
+		return SearchTopology{}
+	case operatorv1.SearchModeLocalOnly:
+		if identity != "" {
+			return SearchTopology{clusterName: identity}
 		}
-		return workflow.OK()
+		return SearchTopology{invalid: "OperatorConfig spec.search.mode is LocalOnly but the operator has no cluster identity. " +
+			"Apply the ConfigMap from 'kubectl mongodb cluster generate-resources --member-cluster <name>' to this cluster"}
+	default:
+		return SearchTopology{invalid: fmt.Sprintf("OperatorConfig spec.search.mode %q is not supported", mode)}
 	}
-	if operatorClusterName == "" {
-		return prepareSearchFuncs{
-			validate:          validateSpec,
-			shouldSkipCluster: func(*searchv1.MongoDBSearch, *zap.SugaredLogger) bool { return false },
-		}
-	}
+}
+
+func (t SearchTopology) InvalidReason() string { return t.invalid }
+
+func (t SearchTopology) usesMemberClusters() bool { return t.clusterName == "" && t.invalid == "" }
+
+func newPrepareSearch(topology SearchTopology) prepareSearchFuncs {
 	return prepareSearchFuncs{
 		validate: func(search *searchv1.MongoDBSearch) workflow.Status {
-			if st := validateSpec(search); !st.IsOK() {
-				return st
+			if topology.invalid != "" {
+				return workflow.Invalid("%s", topology.invalid)
 			}
-			if vErr := search.ValidateOperatorPerClusterIndices(); vErr != nil {
+			if vErr := search.ValidateSpec(); vErr != nil {
 				return workflow.Invalid("%s", vErr.Error())
+			}
+			if topology.clusterName != "" {
+				for _, cluster := range search.Spec.Clusters {
+					if cluster.Name == "" {
+						return workflow.Invalid("OperatorConfig spec.search.mode LocalOnly requires named spec.clusters entries")
+					}
+				}
+				if vErr := search.ValidateOperatorPerClusterIndices(); vErr != nil {
+					return workflow.Invalid("%s", vErr.Error())
+				}
 			}
 			return workflow.OK()
 		},
 		shouldSkipCluster: func(search *searchv1.MongoDBSearch, log *zap.SugaredLogger) bool {
-			if !search.LocalizeToCluster(operatorClusterName) {
-				log.Infof("spec.clusters does not list this operator's cluster %q; skipping (another operator owns this CR)", operatorClusterName)
+			if topology.clusterName == "" {
+				return false
+			}
+			if !search.LocalizeToCluster(topology.clusterName) {
+				log.Infof("spec.clusters does not list this operator's cluster %q; skipping (another operator owns this CR)", topology.clusterName)
 				return true
 			}
 			return false
@@ -133,14 +145,14 @@ type MongoDBSearchReconciler struct {
 	operatorSearchConfig searchcontroller.OperatorSearchConfig
 
 	memberClustersProvider *multicluster.Provider
-	clusterIdentity        string
+	topology               SearchTopology
 }
 
 func newMongoDBSearchReconciler(
 	kubeClient client.Client,
 	operatorSearchConfig searchcontroller.OperatorSearchConfig,
 	memberClustersProvider *multicluster.Provider,
-	clusterIdentity string,
+	operatorClusterName string,
 ) *MongoDBSearchReconciler {
 	central := kubernetesClient.NewClient(kubeClient)
 	return &MongoDBSearchReconciler{
@@ -148,7 +160,7 @@ func newMongoDBSearchReconciler(
 		watch:                  watch.NewResourceWatcher(),
 		operatorSearchConfig:   operatorSearchConfig,
 		memberClustersProvider: memberClustersProvider,
-		clusterIdentity:        clusterIdentity,
+		topology:               SearchTopology{clusterName: operatorClusterName},
 	}
 }
 
@@ -177,15 +189,14 @@ func (r *MongoDBSearchReconciler) Reconcile(ctx context.Context, request reconci
 		return reconcile.Result{}, nil
 	}
 
-	// Live snapshot of the member-cluster registry for this reconcile.
-	memberClusterEntries := r.memberClustersProvider.Entries()
+	var memberClusterEntries map[string]multicluster.Entry
+	if r.topology.usesMemberClusters() {
+		memberClusterEntries = r.memberClustersProvider.Entries()
+	}
 	memberClients := memberClusterClients(memberClusterEntries)
 
-	operatorClusterName := r.clusterIdentity
-	if !isSimulatedMultiCluster(r.clusterIdentity, memberClusterEntries) {
-		operatorClusterName = ""
-	}
-	prepareSearch := newPrepareSearch(operatorClusterName)
+	operatorClusterName := r.topology.clusterName
+	prepareSearch := newPrepareSearch(r.topology)
 
 	// Short-circuit: the disable-reconciliation annotation allows to
 	// pause reconciliation on a single CR so owned objects can be mutated
@@ -206,9 +217,9 @@ func (r *MongoDBSearchReconciler) Reconcile(ctx context.Context, request reconci
 	// mark sibling clusters as removed). Best-effort: failures are logged, never
 	// fail the reconcile, and are retried on the next reconcile of the live CR.
 	// The two checks split the cleanup by mode: the member map is only populated
-	// in hub-and-spoke, so this call covers that mode; in operator-per-cluster
-	// the map is empty and the operatorClusterNotInSearchSpec check below lets
-	// each operator clean up its own cluster.
+	// in Enabled mode, so this call covers hub-and-spoke; in LocalOnly the map is
+	// empty and the operatorClusterNotInSearchSpec check below lets each operator
+	// clean up its own cluster.
 	if err := deleteRemovedMemberClusterResources(ctx, mdbSearch, memberClients, deleteMemberSearchResources, log); err != nil {
 		log.Warnf("Failed to clean up Search resources on removed member clusters: %v", err)
 	}
@@ -357,6 +368,11 @@ func (r *MongoDBSearchReconciler) OnDelete(ctx context.Context, obj runtime.Obje
 		return xerrors.Errorf("expected a deleted MongoDBSearch, got %T", obj)
 	}
 
+	defer r.watch.RemoveDependentWatchedResources(search.NamespacedName())
+	if !r.topology.usesMemberClusters() {
+		return nil
+	}
+
 	memberClusterEntries := r.memberClustersProvider.Entries()
 	for _, clusterName := range slices.Sorted(maps.Keys(memberClusterEntries)) {
 		memberClient := kubernetesClient.NewClient(memberClusterEntries[clusterName].Client)
@@ -371,7 +387,6 @@ func (r *MongoDBSearchReconciler) OnDelete(ctx context.Context, obj runtime.Obje
 		}
 	}
 
-	r.watch.RemoveDependentWatchedResources(search.NamespacedName())
 	return nil
 }
 
@@ -635,7 +650,7 @@ func AddMongoDBSearchController(
 	mgr manager.Manager,
 	operatorSearchConfig searchcontroller.OperatorSearchConfig,
 	memberClustersProvider *multicluster.Provider,
-	clusterIdentity string,
+	topology SearchTopology,
 	maxConcurrentReconciles int,
 	memberClusterClientTimeout int,
 	requiredHealthyStreak int,
@@ -648,8 +663,9 @@ func AddMongoDBSearchController(
 		mgr.GetClient(),
 		operatorSearchConfig,
 		memberClustersProvider,
-		clusterIdentity,
+		topology.clusterName,
 	)
+	r.topology.invalid = topology.invalid
 
 	c, err := controller.New(util.MongoDbSearchController, mgr, controller.Options{
 		Reconciler:              r,
@@ -663,6 +679,10 @@ func AddMongoDBSearchController(
 		if err := c.Watch(source.Kind[client.Object](mgr.GetCache(), w.obj, w.handler, w.predicates...)); err != nil {
 			return xerrors.Errorf("failed to set MongoDBSearch central watch for %T: %w", w.obj, err)
 		}
+	}
+
+	if !topology.usesMemberClusters() {
+		return nil
 	}
 
 	// Per-member-cluster watches follow member-cluster engagement: on every cluster add attach

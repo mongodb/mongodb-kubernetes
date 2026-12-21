@@ -30,6 +30,7 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
@@ -2177,9 +2178,13 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 	search.Spec.Security.TLS = &searchv1.TLS{CertsSecretPrefix: "certs"}
 	search.Spec.Source.ExternalMongoDBSource.TLS = &searchv1.ExternalMongodTLS{CA: &corev1.LocalObjectReference{Name: "source-ca"}}
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-	// Simulated multi-cluster: the single registered member is this cluster itself
-	// (cluster-b), so its work item stays local and falls back to kubeClient (= central).
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider("cluster-b", central), "cluster-b")
+	remoteDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: "remote-envoy", Namespace: search.Namespace,
+		Labels: khandler.SearchOwnershipLabels(search, "", searchProxyComponent),
+	}}
+	remote := fake.NewClientBuilder().WithScheme(scheme).WithObjects(remoteDeployment).Build()
+	members := multiClusterProviderFromClientMap(map[string]client.Client{"cluster-b": remote, "unrelated": remote})
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, members, "cluster-b")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
 	require.NoError(t, err)
@@ -2201,6 +2206,7 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 		"Envoy ConfigMap must render at pinned index 7")
 
 	assertSearchOwnerLabels(t, search, true, dep, cm)
+	assert.NoError(t, remote.Get(ctx, client.ObjectKeyFromObject(remoteDeployment), &appsv1.Deployment{}), "LocalOnly must not sweep an unrelated member")
 
 	expectedWatches := map[watch.Object][]types.NamespacedName{
 		{ResourceType: watch.ConfigMap, Resource: types.NamespacedName{Name: searchcontroller.SearchStateCMName(search), Namespace: search.Namespace}}: {search.NamespacedName()},
@@ -2260,12 +2266,13 @@ func TestEnvoyReconcile_OperatorPerCluster_MissingClusterIndex_Invalid(t *testin
 func TestEnvoyReconcile_UnregisteredCluster_SkippedAndNoCentralWrites(t *testing.T) {
 	ctx := context.Background()
 	scheme := envoyTestScheme(t)
+	hub := NewSearchTopology(operatorv1.SearchModeEnabled, "cluster-a")
 
 	newFixture := func(t *testing.T, members map[string]client.Client) (*MongoDBSearchEnvoyReconciler, client.Client, *searchv1.MongoDBSearch) {
 		t.Helper()
 		search := newMCEnvoySearch("mdb-search", "ns", "", pinnedCluster("cluster-a", 0), pinnedCluster("cluster-b", 1))
 		central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-		return newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(members), ""), central, search
+		return newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(members), hub.clusterName), central, search
 	}
 
 	t.Run("registered cluster reconciles while the unregistered one is skipped", func(t *testing.T) {
@@ -2341,6 +2348,7 @@ func TestEnvoyReconcile_ValidationFailure_NoLBConfigured_NoLBStatusWrite(t *test
 // or without an index.
 func TestEnvoyReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
 	const identity = "cluster-a"
+	enabled := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
 	for _, tc := range singleClusterSelfRegistrationCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -2351,7 +2359,7 @@ func TestEnvoyReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *
 			central := fake.NewClientBuilder().WithScheme(envoyTestScheme(t)).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
 
 			// An identity alone, with no registered member cluster, reconciles the legacy spec as usual.
-			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), identity)
+			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), enabled.clusterName)
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
 			require.NoError(t, err)
 			got := &searchv1.MongoDBSearch{}
@@ -2372,7 +2380,7 @@ func TestEnvoyReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *
 			}
 
 			// Register the operator's own cluster, and only that one, against the same resources.
-			registered := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider(identity, central), identity)
+			registered := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider(identity, central), enabled.clusterName)
 			_, err = registered.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
 			require.NoError(t, err)
 
@@ -2383,6 +2391,17 @@ func TestEnvoyReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *
 			// The phase can be left over from before registration, so check the resources themselves.
 			for _, l := range live {
 				assert.NoError(t, central.Get(ctx, l.key, l.obj), "%s must survive self-registration", l.kind)
+			}
+
+			registered.topology = NewSearchTopology(operatorv1.SearchModeLocalOnly, identity)
+			_, err = registered.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+			require.NoError(t, err)
+			require.NoError(t, central.Get(ctx, search.NamespacedName(), got))
+			require.NotNil(t, got.Status.LoadBalancer)
+			assert.Equal(t, status.PhaseFailed, got.Status.LoadBalancer.Phase)
+			assert.Contains(t, got.Status.LoadBalancer.Message, "requires named spec.clusters entries")
+			for _, l := range live {
+				assert.NoError(t, central.Get(ctx, l.key, l.obj), "%s must survive rejected LocalOnly spec", l.kind)
 			}
 		})
 	}
