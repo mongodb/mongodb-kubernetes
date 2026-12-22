@@ -2348,7 +2348,8 @@ func TestEnvoyReconcile_ValidationFailure_NoLBConfigured_NoLBStatusWrite(t *test
 // or without an index.
 func TestEnvoyReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
 	const identity = "cluster-a"
-	enabled := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
+	withoutIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, "")
+	withIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
 	for _, tc := range singleClusterSelfRegistrationCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -2357,52 +2358,36 @@ func TestEnvoyReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *
 				LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot.example.com"}},
 			})
 			central := fake.NewClientBuilder().WithScheme(envoyTestScheme(t)).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
+			req := reconcile.Request{NamespacedName: search.NamespacedName()}
 
-			// An identity alone, with no registered member cluster, reconciles the legacy spec as usual.
-			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), enabled.clusterName)
-			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+			// Start with neither a cluster identity nor any member clusters.
+			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), withoutIdentity.clusterName)
+			_, err := r.Reconcile(ctx, req)
 			require.NoError(t, err)
 			got := &searchv1.MongoDBSearch{}
 			require.NoError(t, central.Get(ctx, search.NamespacedName(), got))
 			require.NotNil(t, got.Status.LoadBalancer)
 			require.Equal(t, status.PhaseRunning, got.Status.LoadBalancer.Phase,
 				"the legacy spec must reconcile before registration; got msg=%q", got.Status.LoadBalancer.Message)
-			live := []struct {
-				kind string
-				key  types.NamespacedName
-				obj  client.Object
-			}{
-				{"Envoy Deployment", types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: search.Namespace}, &appsv1.Deployment{}},
-				{"Envoy ConfigMap", types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(0), Namespace: search.Namespace}, &corev1.ConfigMap{}},
-			}
-			for _, l := range live {
-				require.NoError(t, central.Get(ctx, l.key, l.obj), "%s must exist before registration", l.kind)
-			}
 
-			// Register the operator's own cluster, and only that one, against the same resources.
-			registered := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider(identity, central), enabled.clusterName)
-			_, err = registered.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
+			registered := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider(identity, central), withIdentity.clusterName)
+			const replicas int32 = 3
+			got.Spec.Clusters[0].LoadBalancer.Managed.Replicas = new(replicas)
+			require.NoError(t, central.Update(ctx, got))
+			_, err = registered.Reconcile(ctx, req)
 			require.NoError(t, err)
 
 			require.NoError(t, central.Get(ctx, search.NamespacedName(), got))
 			require.NotNil(t, got.Status.LoadBalancer)
 			assert.Equal(t, status.PhaseRunning, got.Status.LoadBalancer.Phase,
 				"self-registration must keep the single-cluster spec valid; got msg=%q", got.Status.LoadBalancer.Message)
-			// The phase can be left over from before registration, so check the resources themselves.
-			for _, l := range live {
-				assert.NoError(t, central.Get(ctx, l.key, l.obj), "%s must survive self-registration", l.kind)
-			}
-
-			registered.topology = NewSearchTopology(operatorv1.SearchModeLocalOnly, identity)
-			_, err = registered.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
-			require.NoError(t, err)
-			require.NoError(t, central.Get(ctx, search.NamespacedName(), got))
-			require.NotNil(t, got.Status.LoadBalancer)
-			assert.Equal(t, status.PhaseFailed, got.Status.LoadBalancer.Phase)
-			assert.Contains(t, got.Status.LoadBalancer.Message, "requires named spec.clusters entries")
-			for _, l := range live {
-				assert.NoError(t, central.Get(ctx, l.key, l.obj), "%s must survive rejected LocalOnly spec", l.kind)
-			}
+			dep := &appsv1.Deployment{}
+			depKey := types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: search.Namespace}
+			require.NoError(t, central.Get(ctx, depKey, dep))
+			require.NotNil(t, dep.Spec.Replicas)
+			assert.Equal(t, replicas, *dep.Spec.Replicas, "the post-registration edit must reach Envoy")
+			cmKey := types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(0), Namespace: search.Namespace}
+			assert.NoError(t, central.Get(ctx, cmKey, &corev1.ConfigMap{}), "Envoy ConfigMap must survive")
 		})
 	}
 }

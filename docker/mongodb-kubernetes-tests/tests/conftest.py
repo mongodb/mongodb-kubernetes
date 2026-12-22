@@ -1622,8 +1622,8 @@ def wait_for_registered_member_clusters(
     run_periodically(registered, timeout=180, sleep_time=5, msg="member cluster registration")
 
 
-def register_own_cluster(operator: Operator) -> None:
-    """Register the operator's own cluster without reinstalling."""
+def register_own_cluster(operator: Operator) -> str:
+    """Apply the operator's own cluster registration and return its logical cluster name."""
     _, current_context = config.list_kube_config_contexts()
     assert (
         current_context and current_context["name"] != LEGACY_CENTRAL_CLUSTER_NAME
@@ -1636,12 +1636,32 @@ def register_own_cluster(operator: Operator) -> None:
     restarts = (
         None if local_operator() else wait_for_operator_pod_present(namespace, operator_name, api_client=api_client)
     )
-    generate_and_apply_member_resources([cluster], namespace)
+    configure_multi_cluster_members([cluster], namespace, namespace, cluster)
     wait_for_operator_pod_restart(namespace, operator_name, restarts, api_client=api_client, retries=180)
     operator.wait_for_operator_ready()
     operator.wait_for_operator_webhook_ready()
-    generate_and_apply_member_registration([cluster], namespace, central_cluster=cluster)
-    wait_for_registered_member_clusters(namespace, {cluster}, api_client=api_client)
+
+    if restarts is not None:
+        # Make sure the current operator has registered the expected cluster.
+        _wait_for_member_cluster_registration_log(operator, cluster)
+    return cluster
+
+
+def _wait_for_member_cluster_registration_log(operator: Operator, cluster: str) -> None:
+    registration_message = f'Member cluster "{cluster}" registered'
+
+    def loaded_by_current_operator() -> bool:
+        pods = operator.list_operator_pods()
+        if len(pods) != 1:
+            return False
+        logs = KubernetesTester.read_pod_logs(
+            operator.namespace, pods[0].metadata.name, operator.name, api_client=operator.api_client
+        )
+        return registration_message in logs
+
+    run_periodically(
+        loaded_by_current_operator, timeout=180, sleep_time=5, msg=f"the current operator to register {cluster}"
+    )
 
 
 def get_api_servers_from_kubeconfig_secret(

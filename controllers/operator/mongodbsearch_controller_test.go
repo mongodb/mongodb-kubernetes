@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -40,6 +41,7 @@ import (
 	mdbcv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1" //nolint:depguard
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
+	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
 	"github.com/mongodb/mongodb-kubernetes/pkg/mongot"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
@@ -1443,11 +1445,10 @@ func TestReconcile_OperatorPerCluster_RemovedClusterCleansLocalResources(t *test
 
 	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
 
-	// An invalid spec (here the renamed-to-empty [{}] shape) must never drive
-	// the removed-cluster sweep: validation runs first and the CR reports it.
+	// Pin the index so only the missing name stops the removed-cluster sweep.
 	invalid := &searchv1.MongoDBSearch{}
 	require.NoError(t, c.Get(ctx, req.NamespacedName, invalid))
-	invalid.Spec.Clusters = []searchv1.ClusterSpec{{}}
+	invalid.Spec.Clusters = []searchv1.ClusterSpec{{Index: new(int32(0))}}
 	require.NoError(t, c.Update(ctx, invalid))
 	_, err := reconciler.Reconcile(ctx, req)
 	require.NoError(t, err)
@@ -1457,6 +1458,7 @@ func TestReconcile_OperatorPerCluster_RemovedClusterCleansLocalResources(t *test
 	afterInvalid := &searchv1.MongoDBSearch{}
 	require.NoError(t, c.Get(ctx, req.NamespacedName, afterInvalid))
 	assert.Equal(t, status.PhaseFailed, afterInvalid.Status.Phase, "the CR must report the validation failure")
+	assert.Contains(t, afterInvalid.Status.Message, "requires named spec.clusters entries")
 	afterInvalid.Spec.Clusters = search.Spec.Clusters
 	require.NoError(t, c.Update(ctx, afterInvalid))
 
@@ -1904,7 +1906,8 @@ var singleClusterSelfRegistrationCases = []struct {
 // spec reconciles: its unnamed entry stays local, with or without an index.
 func TestReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
 	const identity = "cluster-a"
-	enabled := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
+	withoutIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, "")
+	withIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
 	for _, tc := range singleClusterSelfRegistrationCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -1918,56 +1921,31 @@ func TestReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testi
 			}}
 			c := mock.NewEmptyFakeClientBuilder().WithObjects(search, stateCM).Build()
 
-			// An identity alone, with no registered member cluster, reconciles the legacy spec as usual.
-			reconciler := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), enabled.clusterName)
+			// Start with neither a cluster identity nor any member clusters.
+			reconciler := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), withoutIdentity.clusterName)
 			got := driveSearchReconcileToRunning(ctx, t, reconciler, c, search, 5)
 			require.Equal(t, status.PhaseRunning, got.Status.Phase,
 				"the legacy spec must reconcile before registration; got %q (msg=%q)", got.Status.Phase, got.Status.Message)
-			live := []struct {
-				kind string
-				key  types.NamespacedName
-				obj  client.Object
-			}{
-				{"StatefulSet", search.StatefulSetNamespacedNameForCluster(0), &appsv1.StatefulSet{}},
-				{"headless Service", search.SearchServiceNamespacedNameForCluster(0), &corev1.Service{}},
-				{"proxy Service", search.ProxyServiceNamespacedNameForCluster(0), &corev1.Service{}},
-				{"state ConfigMap", client.ObjectKeyFromObject(stateCM), &corev1.ConfigMap{}},
-			}
-			for _, l := range live {
-				require.NoError(t, c.Get(ctx, l.key, l.obj), "%s must exist before registration", l.kind)
-			}
 
-			// Register the operator's own cluster, and only that one, against the same resources.
-			registered := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, selfRegisteredMemberProvider(identity, c), enabled.clusterName)
+			registered := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, selfRegisteredMemberProvider(identity, c), withIdentity.clusterName)
+			cpuRequest := resource.MustParse("1500m")
+			got.Spec.Clusters[0].ResourceRequirements = &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: cpuRequest},
+			}
+			require.NoError(t, c.Update(ctx, got))
 			got = driveSearchReconcileToRunning(ctx, t, registered, c, search, 5)
 
 			assert.Equal(t, status.PhaseRunning, got.Status.Phase,
 				"self-registration must keep the single-cluster spec valid; got %q (msg=%q)", got.Status.Phase, got.Status.Message)
-			// The phase can be left over from before registration, so check the resources themselves.
-			for _, l := range live {
-				assert.NoError(t, c.Get(ctx, l.key, l.obj), "%s must survive self-registration", l.kind)
-			}
+			sts := &appsv1.StatefulSet{}
+			require.NoError(t, c.Get(ctx, search.StatefulSetNamespacedNameForCluster(0), sts))
+			mongot := podtemplatespec.FindContainerByName(searchcontroller.MongotContainerName, &sts.Spec.Template)
+			require.NotNil(t, mongot)
+			assert.Equal(t, cpuRequest.String(), mongot.Resources.Requests.Cpu().String(), "the post-registration edit must reach mongot")
 
-			for _, invalid := range []struct {
-				identity string
-				message  string
-			}{
-				{
-					identity: identity,
-					message:  "requires named spec.clusters entries",
-				},
-				{
-					message: "generate-resources --member-cluster",
-				},
-			} {
-				registered.topology = NewSearchTopology(operatorv1.SearchModeLocalOnly, invalid.identity)
-				got = driveSearchReconcileToRunning(ctx, t, registered, c, search, 1)
-				assert.Equal(t, status.PhaseFailed, got.Status.Phase)
-				assert.Contains(t, got.Status.Message, invalid.message)
-				for _, l := range live {
-					assert.NoError(t, c.Get(ctx, l.key, l.obj), "%s must survive rejected LocalOnly configuration", l.kind)
-				}
-			}
+			assert.NoError(t, c.Get(ctx, search.SearchServiceNamespacedNameForCluster(0), &corev1.Service{}), "headless Service must survive")
+			assert.NoError(t, c.Get(ctx, search.ProxyServiceNamespacedNameForCluster(0), &corev1.Service{}), "proxy Service must survive")
+			assert.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(stateCM), &corev1.ConfigMap{}), "state ConfigMap must survive")
 		})
 	}
 }

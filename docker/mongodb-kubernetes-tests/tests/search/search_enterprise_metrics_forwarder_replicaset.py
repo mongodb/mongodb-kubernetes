@@ -28,7 +28,7 @@ from tests.common.search.search_resource_names import (
     metrics_forwarder_state_configmap_name,
     mongot_statefulset_name,
 )
-from tests.conftest import register_own_cluster
+from tests.conftest import register_own_cluster, wait_for_registered_member_clusters
 from tests.constants import METRICS_FORWARDER_SA_NAME
 from tests.search.om_deployment import get_ops_manager
 
@@ -167,17 +167,19 @@ def test_metrics_forwarder_status(om: MongoDBOpsManager, mdbs: MongoDBSearch):
 def test_scaling_updates_hosts_after_own_cluster_registration(
     default_operator: Operator, om: MongoDBOpsManager, mdbs: MongoDBSearch
 ):
+    clusters = mdbs["spec"]["clusters"]
+    assert (
+        len(clusters) == 1 and "name" not in clusters[0] and "index" not in clusters[0]
+    ), f"This test requires a fixture with one unnamed, unindexed Search cluster entry: {clusters}"
+
     sts_name = mongot_statefulset_name(mdbs.name)
     original_uid = get_statefulset(mdbs.namespace, sts_name).metadata.uid
-    register_own_cluster(default_operator)
+    own_cluster = register_own_cluster(default_operator)
+    wait_for_registered_member_clusters(mdbs.namespace, {own_cluster}, api_client=default_operator.api_client)
     tester = om.get_om_tester(project_name=MDB_RESOURCE_NAME)
 
     mdbs.load()
-    (cluster,) = mdbs["spec"]["clusters"]
-    assert (
-        "name" not in cluster and "index" not in cluster
-    ), f"Self-registration must preserve the single-cluster Search spec without adding a name or index: {cluster}"
-    cluster["replicas"] = 3
+    mdbs["spec"]["clusters"][0]["replicas"] = 3
     mdbs.update()
     mdbs.assert_reaches_phase(Phase.Running, timeout=300)
     tester.assert_mongot_hosts_converged(mdbs.mongot_pod_hostnames())

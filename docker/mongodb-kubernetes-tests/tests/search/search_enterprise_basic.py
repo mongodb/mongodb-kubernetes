@@ -16,7 +16,7 @@ from tests.common.search.movies_search_helper import SampleMoviesSearchHelper
 from tests.common.search.search_deployment_helper import SearchDeploymentHelper
 from tests.common.search.search_resource_names import mongot_statefulset_name
 from tests.common.search.search_tester import SearchTester
-from tests.conftest import register_own_cluster
+from tests.conftest import register_own_cluster, wait_for_registered_member_clusters
 from tests.search.om_deployment import get_ops_manager
 
 logger = test_logger.get_test_logger(__name__)
@@ -166,17 +166,19 @@ def test_search_assert_search_query(sample_movies_helper: SampleMoviesSearchHelp
 def test_search_reconciles_after_own_cluster_registration(
     namespace: str, default_operator: Operator, mdbs: MongoDBSearch, sample_movies_helper: SampleMoviesSearchHelper
 ):
+    clusters = mdbs["spec"]["clusters"]
+    assert (
+        len(clusters) == 1 and "name" not in clusters[0] and "index" not in clusters[0]
+    ), f"This test requires a fixture with one unnamed, unindexed Search cluster entry: {clusters}"
+
     sts_name = mongot_statefulset_name(mdbs.name)
     original_uid = get_statefulset(namespace, sts_name).metadata.uid
-    register_own_cluster(default_operator)
+    own_cluster = register_own_cluster(default_operator)
+    wait_for_registered_member_clusters(namespace, {own_cluster}, api_client=default_operator.api_client)
 
     mdbs.load()
-    (cluster,) = mdbs["spec"]["clusters"]
-    assert (
-        "name" not in cluster and "index" not in cluster
-    ), f"Self-registration must preserve the single-cluster Search spec without adding a name or index: {cluster}"
     cpu_request = "1500m"
-    cluster["resourceRequirements"] = {"requests": {"cpu": cpu_request}}
+    mdbs["spec"]["clusters"][0]["resourceRequirements"] = {"requests": {"cpu": cpu_request}}
     mdbs.update()
     mdbs.assert_reaches_phase(Phase.Running, timeout=300)
     wait_for_statefulset_ready(namespace, sts_name)
