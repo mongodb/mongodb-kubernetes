@@ -128,8 +128,8 @@ func readVersion(spec launchSpec) (string, []string) {
 	if err != nil {
 		return "", nil
 	}
-	defer stdout.Close()
-	defer writer.Close()
+	defer func() { _ = stdout.Close() }()
+	defer func() { _ = writer.Close() }()
 	// Bound both the process and stdout, even if a descendant inherits the pipe.
 	if err := stdout.SetReadDeadline(deadline); err != nil {
 		return "", nil
