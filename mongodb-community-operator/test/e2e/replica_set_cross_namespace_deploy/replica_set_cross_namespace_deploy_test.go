@@ -73,6 +73,8 @@ func TestCrossNamespaceDeploy(t *testing.T) {
 func createDatabaseServiceAccountRoleAndRoleBinding(ctx context.Context, t *testing.T, namespace string) error {
 	sa := corev1.ServiceAccount{}
 	mckServiceAccountName := "mongodb-kubernetes-appdb"
+	// The Role and RoleBinding are named after the operator namespace and name, not the ServiceAccount.
+	mckRoleName := fmt.Sprintf("mck:base:appdb:%s:%s", e2eutil.OperatorNamespace, setup.MCKHelmChartAndDeploymentName)
 	err := e2eutil.TestClient.Get(ctx, types.NamespacedName{Name: mckServiceAccountName, Namespace: e2eutil.OperatorNamespace}, &sa)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +89,7 @@ func createDatabaseServiceAccountRoleAndRoleBinding(ctx context.Context, t *test
 	}
 
 	role := rbacv1.Role{}
-	err = e2eutil.TestClient.Get(ctx, types.NamespacedName{Name: mckServiceAccountName, Namespace: e2eutil.OperatorNamespace}, &role)
+	err = e2eutil.TestClient.Get(ctx, types.NamespacedName{Name: mckRoleName, Namespace: e2eutil.OperatorNamespace}, &role)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +103,7 @@ func createDatabaseServiceAccountRoleAndRoleBinding(ctx context.Context, t *test
 	}
 
 	rolebinding := rbacv1.RoleBinding{}
-	err = e2eutil.TestClient.Get(ctx, types.NamespacedName{Name: mckServiceAccountName, Namespace: e2eutil.OperatorNamespace}, &rolebinding)
+	err = e2eutil.TestClient.Get(ctx, types.NamespacedName{Name: mckRoleName, Namespace: e2eutil.OperatorNamespace}, &rolebinding)
 	if err != nil {
 		t.Fatal(err)
 	}

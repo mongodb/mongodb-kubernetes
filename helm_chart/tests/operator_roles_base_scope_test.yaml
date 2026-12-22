@@ -71,6 +71,15 @@ tests:
           path: roleRef.kind
           value: Role
         documentIndex: 5
+      # the Role in every watched namespace has the same name, matching its binding
+      - equal:
+          path: metadata.name
+          value: mck:base:operator:NAMESPACE:mongodb-kubernetes-operator
+        documentIndex: 2
+      - equal:
+          path: roleRef.name
+          value: mck:base:operator:NAMESPACE:mongodb-kubernetes-operator
+        documentIndex: 3
       # namespaces list/watch is only granted when watching all namespaces
       - notExists:
           path: rules[11]
@@ -114,21 +123,21 @@ tests:
             verbs: [deletecollection]
         documentIndex: 0
 
-  - it: namespaced Role and RoleBinding names do not include the namespace
+  - it: namespaced Role and RoleBinding names include the operator namespace and operator name
     set:
       operator.namespace: ns-a
     asserts:
       - equal:
           path: metadata.name
-          value: mongodb-kubernetes-operator
+          value: mck:base:operator:ns-a:mongodb-kubernetes-operator
         documentIndex: 0
       - equal:
           path: metadata.name
-          value: mongodb-kubernetes-operator
+          value: mck:base:operator:ns-a:mongodb-kubernetes-operator
         documentIndex: 1
       - equal:
           path: roleRef.name
-          value: mongodb-kubernetes-operator
+          value: mck:base:operator:ns-a:mongodb-kubernetes-operator
         documentIndex: 1
 
   # Cluster-scoped names must differ between releases in different namespaces.

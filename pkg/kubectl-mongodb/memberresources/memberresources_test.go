@@ -74,15 +74,15 @@ type resourceNames struct {
 	// ClusterMongoDBRole RBAC, rendered only when operatorClusterMongoDBRole is true.
 	clusterMongoDBRoleClusterRole string
 
-	// Database-workload RBAC, also named mck-member-* in
-	// member mode so it is additive to the base installation's fixed-name workload RBAC.
-	workloadAppdbSA      string
-	workloadDatabaseSA   string
-	workloadOpsManagerSA string
-	workloadAppdbRole    string
-	workloadAppdbBinding string
-	// The search metrics forwarder ServiceAccount, Role and RoleBinding share this name.
-	workloadMetricsForwarder string
+	// Database-workload RBAC, named in member mode so it is additive to the base installation's
+	// workload RBAC. The Roles share their name with their RoleBindings; the ServiceAccounts
+	// keep mck-member-* names that pods reference.
+	workloadAppdbSA              string
+	workloadDatabaseSA           string
+	workloadOpsManagerSA         string
+	workloadMetricsForwarderSA   string
+	workloadAppdbRole            string
+	workloadMetricsForwarderRole string
 }
 
 func expectedNames(operatorNamespace string) resourceNames {
@@ -96,13 +96,13 @@ func expectedNames(operatorNamespace string) resourceNames {
 
 		clusterMongoDBRoleClusterRole: "mck:member:clustermongodbrole:" + operatorNamespace,
 
-		workloadAppdbSA:      prefix + "appdb",
-		workloadDatabaseSA:   prefix + "database-pods",
-		workloadOpsManagerSA: prefix + "ops-manager",
-		workloadAppdbRole:    prefix + "appdb",
-		workloadAppdbBinding: prefix + "appdb",
+		workloadAppdbSA:            prefix + "appdb",
+		workloadDatabaseSA:         prefix + "database-pods",
+		workloadOpsManagerSA:       prefix + "ops-manager",
+		workloadMetricsForwarderSA: prefix + "metrics-forwarder",
 
-		workloadMetricsForwarder: prefix + "metrics-forwarder",
+		workloadAppdbRole:            "mck:member:appdb:" + operatorNamespace,
+		workloadMetricsForwarderRole: "mck:member:metrics-forwarder:" + operatorNamespace,
 	}
 }
 
@@ -123,7 +123,7 @@ func resourceIDs(rs []*unstructured.Unstructured) []resourceID {
 	return out
 }
 
-// workloadResources returns the fixed-name database-workload RBAC resources Render emits in
+// workloadResources returns the database-workload RBAC resources Render emits in
 // each of the given namespaces: four ServiceAccounts, two Roles and two RoleBindings.
 func workloadResources(n resourceNames, namespaces ...string) []resourceID {
 	var out []resourceID
@@ -132,11 +132,11 @@ func workloadResources(n resourceNames, namespaces ...string) []resourceID {
 			resourceID{Kind: "ServiceAccount", Name: n.workloadAppdbSA, Namespace: ns},
 			resourceID{Kind: "ServiceAccount", Name: n.workloadDatabaseSA, Namespace: ns},
 			resourceID{Kind: "ServiceAccount", Name: n.workloadOpsManagerSA, Namespace: ns},
-			resourceID{Kind: "ServiceAccount", Name: n.workloadMetricsForwarder, Namespace: ns},
+			resourceID{Kind: "ServiceAccount", Name: n.workloadMetricsForwarderSA, Namespace: ns},
 			resourceID{Kind: "Role", Name: n.workloadAppdbRole, Namespace: ns},
-			resourceID{Kind: "Role", Name: n.workloadMetricsForwarder, Namespace: ns},
-			resourceID{Kind: "RoleBinding", Name: n.workloadAppdbBinding, Namespace: ns},
-			resourceID{Kind: "RoleBinding", Name: n.workloadMetricsForwarder, Namespace: ns},
+			resourceID{Kind: "Role", Name: n.workloadMetricsForwarderRole, Namespace: ns},
+			resourceID{Kind: "RoleBinding", Name: n.workloadAppdbRole, Namespace: ns},
+			resourceID{Kind: "RoleBinding", Name: n.workloadMetricsForwarderRole, Namespace: ns},
 		)
 	}
 	return out
@@ -526,6 +526,8 @@ func TestBaseInstallClusterScopedNamesDoNotCollide(t *testing.T) {
 	assert.Contains(t, seen, "ClusterRole//mck:base:telemetry:mongodb:mongodb-kubernetes-operator", "telemetry ClusterRole not rendered")
 	assert.Contains(t, seen, "ClusterRole//mck:base:telemetry:east-role-prod:team", "telemetry ClusterRole not rendered")
 	assert.Contains(t, seen, "ClusterRole//mck:base:operator:prod:team-telemetry-east", "cluster-wide operator ClusterRole not rendered")
+	assert.Contains(t, seen, "Role/east-role-prod/mck:base:operator:east-role-prod:team", "namespaced operator Role not rendered")
+	assert.Contains(t, seen, "RoleBinding/east-role-prod/mck:base:appdb:east-role-prod:team", "appdb RoleBinding not rendered")
 	assert.Contains(t, seen, "ClusterRole//mck:base:webhook:mongodb:mongodb-kubernetes-operator", "webhook ClusterRole not rendered")
 	assert.Contains(t, seen, "ClusterRoleBinding//mck:base:webhook:mongodb:mongodb-kubernetes-operator", "webhook ClusterRoleBinding not rendered")
 }
@@ -693,10 +695,12 @@ func TestHelmTemplateParity(t *testing.T) {
 		{
 			template: "templates/database-roles.yaml",
 			names: map[string]bool{
-				names.workloadAppdbSA:          true,
-				names.workloadDatabaseSA:       true,
-				names.workloadOpsManagerSA:     true,
-				names.workloadMetricsForwarder: true,
+				names.workloadAppdbSA:              true,
+				names.workloadDatabaseSA:           true,
+				names.workloadOpsManagerSA:         true,
+				names.workloadMetricsForwarderSA:   true,
+				names.workloadAppdbRole:            true,
+				names.workloadMetricsForwarderRole: true,
 			},
 		},
 		{
