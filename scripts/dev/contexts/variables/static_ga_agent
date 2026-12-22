@@ -4,6 +4,11 @@ if [[ "${MDB_STATIC_GA_INTERNAL:-false}" != "true" ]]; then
   return 0
 fi
 
+# An Evergreen parameter already selected the Agent. Do not replace it.
+if [[ -n "${MDB_CUSTOM_AGENT_URL:-}" ]]; then
+  return 0
+fi
+
 # Agent built from mms-automation PR 14967 at 3a9523e7a439. The tarball
 # filename carries the image tag the operator derives, so the pipeline builds
 # mongodb-agent:110.0.0.9567-1 from this URL.
