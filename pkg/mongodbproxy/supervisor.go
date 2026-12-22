@@ -2,11 +2,13 @@ package mongodbproxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -108,8 +110,37 @@ func (s *Supervisor) statusLocked(e *Execution) Status {
 	} else {
 		launchEnv := e.launchEnv
 		st.LaunchEnvironment = &launchEnv
+		st.Version, st.Modules = readVersion(e.cmd.Args[0])
 	}
 	return st
+}
+
+func readVersion(binary string) (string, []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), waitDelay)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "--version") //nolint:gosec
+	cmd.WaitDelay = waitDelay
+	output, err := cmd.Output()
+	if err != nil {
+		return "", nil
+	}
+	text := string(output)
+	if _, buildInfo, ok := strings.Cut(text, "Build Info:"); ok {
+		var info struct {
+			Version string   `json:"version"`
+			Modules []string `json:"modules"`
+		}
+		if json.NewDecoder(strings.NewReader(buildInfo)).Decode(&info) == nil {
+			return info.Version, info.Modules
+		}
+		return "", nil
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if version, ok := strings.CutPrefix(line, "db version v"); ok {
+			return strings.TrimSpace(version), nil
+		}
+	}
+	return "", nil
 }
 
 // Start launches the child and returns right after the process was spawned.

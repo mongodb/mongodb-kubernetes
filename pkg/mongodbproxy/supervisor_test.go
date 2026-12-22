@@ -26,6 +26,9 @@ import (
 //
 // Long-running modes create "<config>.ready" once their signal handling is set up.
 const fakeMongod = `#!/bin/sh
+if [ "$1" = --version ]; then
+  exec /bin/cat "$0.version"
+fi
 mode=$(cat "$2")
 case "$mode" in
   exit:*) echo "exiting with ${mode#exit:}"; exit "${mode#exit:}";;

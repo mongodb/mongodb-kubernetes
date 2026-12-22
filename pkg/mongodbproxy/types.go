@@ -108,4 +108,6 @@ type Status struct {
 	PID *int `json:"pid,omitempty"`
 	// LaunchEnvironment is present only while the child is running.
 	LaunchEnvironment *LaunchEnvironment `json:"launchEnvironment,omitempty"`
+	Version           string             `json:"version,omitempty"`
+	Modules           []string           `json:"modules,omitempty"`
 }

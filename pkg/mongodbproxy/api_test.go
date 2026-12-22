@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +79,59 @@ func TestAPIStartGetStop(t *testing.T) {
 	require.NotNil(t, exited.PID)
 	assert.Equal(t, pid, *exited.PID)
 	assert.Nil(t, exited.LaunchEnvironment)
+}
+
+func TestAPIProcessVersion(t *testing.T) {
+	f, srv := newServer(t)
+	versionFile := filepath.Join(f.dir, BinaryMongos+".version")
+	status := func(state State) map[string]any {
+		t.Helper()
+		resp, err := srv.Client().Get(srv.URL + "/v1/process") //nolint:gosec,noctx
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		assert.Equal(t, string(state), body["state"])
+		return body
+	}
+	const versionOutput = `db version v8.0.0
+Build Info: {
+    "version": "8.0.4",
+    "modules": ["enterprise"]
+}
+`
+	require.NoError(t, os.WriteFile(versionFile, []byte(versionOutput), 0o600))
+	idle := status(StateIdle)
+	assert.NotContains(t, idle, "version")
+	assert.NotContains(t, idle, "modules")
+
+	cfg := f.config("main", "run")
+	var started Status
+	require.Equal(t, http.StatusOK, post(t, srv.URL+"/v1/process/start",
+		StartRequest{ConfigPath: cfg, Role: RoleMain, Other: Other{Binary: BinaryMongos}}, &started))
+	f.waitReady(cfg)
+	running := status(StateRunning)
+	assert.Equal(t, "8.0.4", running["version"])
+	assert.Equal(t, []any{"enterprise"}, running["modules"])
+
+	require.NoError(t, os.WriteFile(versionFile, []byte("db version v8.0.5\n"), 0o600))
+	fallback := status(StateRunning)
+	assert.Equal(t, "8.0.5", fallback["version"])
+	assert.NotContains(t, fallback, "modules")
+
+	require.NoError(t, os.Remove(versionFile))
+	failedProbe := status(StateRunning)
+	assert.NotContains(t, failedProbe, "version")
+	assert.NotContains(t, failedProbe, "modules")
+
+	require.NotNil(t, started.PID)
+	require.Equal(t, http.StatusOK, post(t, srv.URL+"/v1/process/stop",
+		StopRequest{PID: *started.PID, TimeoutSeconds: 5, Role: RoleMain}, nil))
+	require.NoError(t, os.WriteFile(versionFile, []byte(versionOutput), 0o600))
+	exited := status(StateExited)
+	assert.NotContains(t, exited, "version")
+	assert.NotContains(t, exited, "modules")
 }
 
 func TestAPIStartWaitForExitReturnsExitStatus(t *testing.T) {
