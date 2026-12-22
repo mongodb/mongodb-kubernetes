@@ -1,11 +1,12 @@
 import yaml
-from kubetester import try_load
+from kubetester import get_statefulset, try_load, wait_for_statefulset_ready
 from kubetester.kubetester import KubernetesTester
 from kubetester.kubetester import fixture as yaml_fixture
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_search import MongoDBSearch
 from kubetester.mongodb_user import MongoDBUser
 from kubetester.omtester import skip_if_cloud_manager
+from kubetester.operator import Operator
 from kubetester.phase import Phase
 from pytest import fixture, mark
 from tests import test_logger
@@ -13,8 +14,9 @@ from tests.common.mongodb_tools_pod import mongodb_tools_pod
 from tests.common.search import movies_search_helper
 from tests.common.search.movies_search_helper import SampleMoviesSearchHelper
 from tests.common.search.search_deployment_helper import SearchDeploymentHelper
+from tests.common.search.search_resource_names import mongot_statefulset_name
 from tests.common.search.search_tester import SearchTester
-from tests.conftest import get_default_operator
+from tests.conftest import register_own_cluster
 from tests.search.om_deployment import get_ops_manager
 
 logger = test_logger.get_test_logger(__name__)
@@ -75,9 +77,8 @@ def mongot_user(helper: SearchDeploymentHelper, mdbs: MongoDBSearch) -> MongoDBU
 
 
 @mark.e2e_search_enterprise_basic
-def test_install_operator(namespace: str, operator_installation_config: dict[str, str]):
-    operator = get_default_operator(namespace, operator_installation_config=operator_installation_config)
-    operator.wait_for_operator_ready()
+def test_install_operator(default_operator: Operator):
+    default_operator.wait_for_operator_ready()
 
 
 @mark.e2e_search_enterprise_basic
@@ -158,4 +159,29 @@ def test_search_create_search_index(sample_movies_helper: SampleMoviesSearchHelp
 
 @mark.e2e_search_enterprise_basic
 def test_search_assert_search_query(sample_movies_helper: SampleMoviesSearchHelper):
+    sample_movies_helper.assert_search_query(retry_timeout=60)
+
+
+@mark.e2e_search_enterprise_basic
+def test_search_reconciles_after_own_cluster_registration(
+    namespace: str, default_operator: Operator, mdbs: MongoDBSearch, sample_movies_helper: SampleMoviesSearchHelper
+):
+    sts_name = mongot_statefulset_name(mdbs.name)
+    original_uid = get_statefulset(namespace, sts_name).metadata.uid
+    register_own_cluster(default_operator)
+
+    mdbs.load()
+    (cluster,) = mdbs["spec"]["clusters"]
+    assert (
+        "name" not in cluster and "index" not in cluster
+    ), f"Self-registration must preserve the single-cluster Search spec without adding a name or index: {cluster}"
+    cpu_request = "1500m"
+    cluster["resourceRequirements"] = {"requests": {"cpu": cpu_request}}
+    mdbs.update()
+    mdbs.assert_reaches_phase(Phase.Running, timeout=300)
+    wait_for_statefulset_ready(namespace, sts_name)
+    sts = get_statefulset(namespace, sts_name)
+    assert sts.metadata.uid == original_uid, "Day 2 setup must not recreate the mongot StatefulSet"
+    mongot = next(c for c in sts.spec.template.spec.containers if c.name == "mongot")
+    assert mongot.resources.requests["cpu"] == cpu_request
     sample_movies_helper.assert_search_query(retry_timeout=60)
