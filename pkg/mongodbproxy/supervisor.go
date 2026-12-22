@@ -154,7 +154,6 @@ func readVersion(spec launchSpec) (string, []string) {
 		if json.NewDecoder(strings.NewReader(buildInfo)).Decode(&info) == nil && info.Version != "" {
 			return info.Version, info.Modules
 		}
-		return "", nil
 	}
 	for line := range strings.SplitSeq(text, "\n") {
 		if version, ok := strings.CutPrefix(line, "db version v"); ok {
