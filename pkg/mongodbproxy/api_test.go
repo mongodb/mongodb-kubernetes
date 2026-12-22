@@ -83,7 +83,8 @@ func TestAPIStartGetStop(t *testing.T) {
 
 func TestAPIProcessVersion(t *testing.T) {
 	f, srv := newServer(t)
-	versionFile := filepath.Join(f.dir, BinaryMongos+".version")
+	mongod := filepath.Join(f.dir, BinaryMongod)
+	mongos := filepath.Join(f.dir, BinaryMongos)
 	status := func(state State) map[string]any {
 		t.Helper()
 		resp, err := srv.Client().Get(srv.URL + "/v1/process") //nolint:gosec,noctx
@@ -95,43 +96,72 @@ func TestAPIProcessVersion(t *testing.T) {
 		assert.Equal(t, string(state), body["state"])
 		return body
 	}
-	const versionOutput = `db version v8.0.0
+	start := func(binary string, env ...string) Status {
+		t.Helper()
+		var started Status
+		require.Equal(t, http.StatusOK, post(t, srv.URL+"/v1/process/start", StartRequest{
+			ConfigPath: f.config(binary, "run"), Role: RoleMain, Other: Other{Binary: binary, Env: env},
+		}, &started))
+		f.waitReady(started.ConfigPath)
+		return started
+	}
+	stop := func(started Status) {
+		t.Helper()
+		require.NotNil(t, started.PID)
+		require.Equal(t, http.StatusOK, post(t, srv.URL+"/v1/process/stop",
+			StopRequest{PID: *started.PID, TimeoutSeconds: 5, Role: RoleMain}, nil))
+	}
+	write := func(path, contents string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+	}
+	write(mongod+".version", "db version v8.0.3\n")
+	write(mongos+".version", `db version v8.0.0
 Build Info: {
     "version": "8.0.4",
     "modules": ["enterprise"]
 }
-`
-	require.NoError(t, os.WriteFile(versionFile, []byte(versionOutput), 0o600))
+`)
 	idle := status(StateIdle)
 	assert.NotContains(t, idle, "version")
 	assert.NotContains(t, idle, "modules")
 
-	cfg := f.config("main", "run")
-	var started Status
-	require.Equal(t, http.StatusOK, post(t, srv.URL+"/v1/process/start",
-		StartRequest{ConfigPath: cfg, Role: RoleMain, Other: Other{Binary: BinaryMongos}}, &started))
-	f.waitReady(cfg)
+	first := start(BinaryMongod)
 	running := status(StateRunning)
+	assert.Equal(t, "8.0.3", running["version"])
+	assert.NotContains(t, running, "modules")
+	stop(first)
+
+	const tunables = "glibc.pthread.rseq=0"
+	write(mongos+".tunables", tunables)
+	second := start(BinaryMongos, "GLIBC_TUNABLES="+tunables)
+	write(mongos+".slow", "")
+	beforePolling := time.Now()
+	running = status(StateRunning)
 	assert.Equal(t, "8.0.4", running["version"])
 	assert.Equal(t, []any{"enterprise"}, running["modules"])
+	assert.Equal(t, second.PID, start(BinaryMongos).PID)
+	assert.Equal(t, "8.0.4", status(StateRunning)["version"])
+	stop(second)
+	assert.Less(t, time.Since(beforePolling), 2*waitDelay, "status polling must not delay stop")
+	assert.NoFileExists(t, mongos+".reprobed", "status and same-role start must not run a slow probe")
 
-	require.NoError(t, os.WriteFile(versionFile, []byte("db version v8.0.5\n"), 0o600))
-	fallback := status(StateRunning)
-	assert.Equal(t, "8.0.5", fallback["version"])
-	assert.NotContains(t, fallback, "modules")
-
-	require.NoError(t, os.Remove(versionFile))
-	failedProbe := status(StateRunning)
-	assert.NotContains(t, failedProbe, "version")
-	assert.NotContains(t, failedProbe, "modules")
-
-	require.NotNil(t, started.PID)
-	require.Equal(t, http.StatusOK, post(t, srv.URL+"/v1/process/stop",
-		StopRequest{PID: *started.PID, TimeoutSeconds: 5, Role: RoleMain}, nil))
-	require.NoError(t, os.WriteFile(versionFile, []byte(versionOutput), 0o600))
 	exited := status(StateExited)
 	assert.NotContains(t, exited, "version")
 	assert.NotContains(t, exited, "modules")
+
+	write(mongod+".version", `Build Info: {"version":"","modules":["enterprise"]}`)
+	third := start(BinaryMongod)
+	empty := status(StateRunning)
+	assert.NotContains(t, empty, "version")
+	assert.NotContains(t, empty, "modules")
+	stop(third)
+
+	require.NoError(t, os.Remove(mongod+".version"))
+	start(BinaryMongod)
+	failedProbe := status(StateRunning)
+	assert.NotContains(t, failedProbe, "version")
+	assert.NotContains(t, failedProbe, "modules")
 }
 
 func TestAPIStartWaitForExitReturnsExitStatus(t *testing.T) {

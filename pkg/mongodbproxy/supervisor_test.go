@@ -27,6 +27,13 @@ import (
 // Long-running modes create "<config>.ready" once their signal handling is set up.
 const fakeMongod = `#!/bin/sh
 if [ "$1" = --version ]; then
+  if [ -f "$0.slow" ]; then
+    : > "$0.reprobed"
+    exec /bin/sleep 10
+  fi
+  if [ -f "$0.tunables" ] && [ "$GLIBC_TUNABLES" != "$(/bin/cat "$0.tunables")" ]; then
+    exit 1
+  fi
   exec /bin/cat "$0.version"
 fi
 mode=$(cat "$2")
