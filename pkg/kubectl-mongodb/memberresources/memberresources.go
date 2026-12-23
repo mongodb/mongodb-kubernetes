@@ -20,18 +20,14 @@ import (
 // memberTemplates are the chart templates rendered into the output, in order. Everything a
 // member cluster needs must be present:
 //
-//   - member-cluster-sa.yaml: the member-specific resources — the member ServiceAccount
-//     and token Secret (credentials), and mck-member-role-multicluster
-//     holding the rules the operator needs only because of multi-cluster operation
-//     (deletecollection cleanup; the serviceaccounts get self-read for the parked
-//     rbac-version validation was removed with that scaffolding).
+//   - member-cluster-sa.yaml: the member-specific credentials — the member ServiceAccount
+//     and token Secret.
 //   - member-cluster-identity.yaml: the mck-member-cluster ConfigMap carrying the
 //     logical name of the member cluster this render is for (data.clusterName) — the
 //     operator's identity for the cluster it runs on.
-//   - operator-roles-base.yaml: dual-mode; in member mode it renders
-//     mck-member-role-base — the operator's shared workload-management
-//     rules (including PVC resize), identical to the base installation's role, from a
-//     single unconditional source in the template.
+//   - operator-roles-base.yaml: dual-mode; in member mode it renders the operator's role
+//     and binding: the shared workload-management rules (including PVC resize) plus the
+//     deletecollection rules needed only for multi-cluster operation.
 //   - database-roles.yaml: RBAC for the MongoDB pods. Dual-mode; in member mode it renders
 //     member-scoped names (mck-member-*).
 //   - operator-roles-telemetry.yaml: telemetry ClusterRole/ClusterRoleBinding. Dual-mode; in
@@ -41,10 +37,9 @@ import (
 //     mode); in member mode renders mck-member-cluster-mongodb-role bound to the member
 //     SA when operatorClusterMongoDBRole is true.
 //
-// All member resources use the distinct fixed mck-member-* naming so they are
-// additive to the base-installation RBAC and never collide with it — including when the
-// operator's own cluster is also configured as a member cluster. One render can be applied
-// to every member cluster.
+// All member resources use distinct member-specific naming (mck-member-*, mck:member:*) so
+// they are additive to the base-installation RBAC and never collide with it — including when
+// the operator's own cluster is also configured as a member cluster.
 var memberTemplates = []string{
 	"member-cluster-sa.yaml",
 	"member-cluster-identity.yaml",
@@ -60,7 +55,7 @@ var memberTemplates = []string{
 //   - memberClusterName: logical name of the member cluster this render is for (any non-empty
 //     string).
 //   - workloadNamespaces: namespaces where workloads run on the member cluster; workload
-//     ServiceAccounts/Roles are seeded in each, and (unless operatorClusterScoped) each operator
+//     ServiceAccounts/Roles are seeded in each, and (unless operatorClusterScoped) the operator
 //     role is rendered as a namespaced Role once per binding namespace — the union of the
 //     workload namespaces and the member namespace — with a RoleBinding per namespace pointing
 //     at the co-located Role (a RoleBinding cannot reference a Role in another namespace).

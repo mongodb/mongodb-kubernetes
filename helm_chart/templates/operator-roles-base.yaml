@@ -7,17 +7,14 @@ Template used directly by Helm and by kubectl plugin when rendering RBAC for mem
 {{- $operatorNamespace := include "mongodb-kubernetes-operator.namespace" . -}}
 
 {{- $name := .Values.operator.name -}}
-{{- $bindingName := .Values.operator.name -}}
 {{- $saName := .Values.operator.name -}}
 {{- if $memberMode -}}
     {{- /*
     In member mode, change resource names. Member RBAC must never
     override RBAC from base installation (usually managed by Helm or OLM).
     */ -}}
-    {{- $memberPrefix := "mck-member" -}}
-    {{- $name = printf "%s-role-base" $memberPrefix -}}
-    {{- $bindingName = printf "%s-role-base-binding" $memberPrefix -}}
-    {{- $saName = printf "%s-sa" $memberPrefix -}}
+    {{- $name = include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "operator") -}}
+    {{- $saName = "mck-member-sa" -}}
 {{- end -}}
 
 {{- $watchNamespace := list $operatorNamespace -}}
@@ -210,11 +207,35 @@ rules:
       - watch
 {{- end}}
 {{- end }}
+{{- if $memberMode }}
+{{- /*
+    deletecollection is required for multi-cluster operation: owner references
+    don't work across clusters, so removing a multi-cluster workload (or a whole member
+    cluster) deletes its resources via DeleteAllOf. Single-cluster deletion relies on
+    Kubernetes garbage collection instead, so the base installation role (Helm/OLM)
+    doesn't grant this verb on these resources.
+*/}}
+  - apiGroups:
+      - ''
+    resources:
+      - secrets
+      - configmaps
+      - services
+    verbs:
+      - deletecollection
+  - apiGroups:
+      - apps
+    resources:
+      - statefulsets
+      - deployments
+    verbs:
+      - deletecollection
+{{- end }}
 ---
 kind: {{ $roleScope }}Binding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: {{ $bindingName }}
+  name: {{ $name }}
 {{- if eq $roleScope "Role" }}
   namespace: {{ $namespace }}
 {{- end }}

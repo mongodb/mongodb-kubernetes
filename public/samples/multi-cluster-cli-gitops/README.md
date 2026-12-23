@@ -24,7 +24,7 @@ For users who cannot run the plugin, the [rbac](./resources/rbac) directory cont
 - [namespace_scoped_member_cluster.yaml](./resources/rbac/namespace_scoped_member_cluster.yaml) — Member-cluster resources for a member cluster watching a single namespace (the default).
 - [cluster_scoped_member_cluster.yaml](./resources/rbac/cluster_scoped_member_cluster.yaml) — Member-cluster resources for a member cluster when the operator is installed cluster-wide (`--operator-cluster-scoped`).
 
-Adjust the namespaces for your clusters and apply (or commit) the file on each member cluster — the resource names are unified (`mck-member-*`), so the same file works on every member cluster.
+The checked-in files are rendered for the operator namespace `mongodb`. For another namespace, render them with the plugin: the namespace is part of the RBAC names, so editing the files by hand would require changing every name consistently.
 
 ### 3. Manage the credential Secret and MemberCluster CR per member cluster in Git
 The operator learns about each member cluster from a credential Secret (a single-context kubeconfig authenticating as the member ServiceAccount created in step 2) and a `MemberCluster` CR referencing it, both in the operator's namespace on the central cluster. Both can be managed in Git:
@@ -85,7 +85,7 @@ Commit the output (or apply it) per member cluster. Note the Secret contains cre
 To recover a member cluster (or re-onboard after losing the central cluster), re-apply the `MemberCluster` CRs and credential Secrets from Git — the operator reconciles the member clusters from them.
 
 ## RBAC Settings for the Member clusters
-The RBAC settings for the member clusters are typically created using the CLI. In cases where it is not possible, you can adjust and apply the YAML files from the [rbac](./resources/rbac) directory.
+The RBAC settings for the member clusters are typically created using the CLI. In cases where it is not possible, you can apply the YAML files from the [rbac](./resources/rbac) directory, which are rendered for the operator namespace `mongodb`.
 
 ### Build the multi-cluster CLI image
 You can build a minimal image containing the CLI executable using the `Dockerfile` [provided in this path](../../../cmd/kubectl-mongodb/Dockerfile).

@@ -92,3 +92,24 @@ tests:
       - isKind:
           of: ClusterRoleBinding
         documentIndex: 1
+
+  # deletecollection on these resources is granted only to the member-cluster role; the
+  # base installation (Helm/OLM) relies on Kubernetes garbage collection instead.
+  - it: base install role has no deletecollection on workload resources
+    set:
+      operator.watchNamespace: "*"
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ['']
+            resources: [secrets, configmaps, services]
+            verbs: [deletecollection]
+        documentIndex: 0
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [apps]
+            resources: [statefulsets, deployments]
+            verbs: [deletecollection]
+        documentIndex: 0
