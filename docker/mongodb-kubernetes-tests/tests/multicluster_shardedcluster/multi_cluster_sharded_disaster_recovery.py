@@ -1,5 +1,6 @@
 import os
 from typing import Optional
+from uuid import uuid4
 
 import kubernetes
 import kubernetes.client
@@ -13,7 +14,11 @@ from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
 from pytest import fixture, mark
 from tests import test_logger
-from tests.conftest import get_central_cluster_client, get_member_cluster_api_client
+from tests.conftest import (
+    get_central_cluster_client,
+    get_member_cluster_api_client,
+    wait_for_registered_member_clusters,
+)
 from tests.multicluster.conftest import cluster_spec_list
 from tests.shardedcluster.conftest import enable_multi_cluster_deployment, get_all_sharded_cluster_process_names
 
@@ -125,7 +130,8 @@ def config_version_store():
 
 @mark.e2e_multi_cluster_sharded_disaster_recovery
 class TestDeployShardedClusterWithFailedCluster:
-    def test_create_sharded_cluster(self, sc: MongoDB, config_version_store):
+    def test_create_sharded_cluster(self, sc: MongoDB, config_version_store, member_cluster_names: list[str]):
+        wait_for_registered_member_clusters(sc.namespace, set(member_cluster_names), api_client=sc.api.api_client)
         sc.update()
         sc.assert_reaches_phase(Phase.Running, timeout=1200)
         config_version_store.version = sc.get_automation_config_tester().automation_config["version"]
@@ -149,9 +155,28 @@ class TestDeployShardedClusterWithFailedCluster:
             namespace=namespace,
         )
 
-    def test_delete_all_statefulsets_in_failed_cluster(
-        self, sc: MongoDB, central_cluster_client: kubernetes.client.ApiClient
-    ):
+    def test_delete_all_statefulsets_in_failed_cluster(self, sc: MongoDB):
+        missing_cluster_warning = f"contains clusters not registered with the operator: [{FAILED_MEMBER_CLUSTER_NAME}]"
+
+        def sharded_reconcile_observed_member_removal() -> tuple[bool, str]:
+            resource = sc.api.patch_namespaced_custom_object(
+                group=sc.group,
+                version=sc.version,
+                namespace=sc.namespace,
+                plural=sc.plural,
+                name=sc.name,
+                body={"metadata": {"annotations": {"e2e.mongodb.com/reconcile": uuid4().hex}}},
+            )
+            status = resource.get("status", {})
+            warnings = status.get("warnings", [])
+            matched = any(missing_cluster_warning in warning for warning in warnings)
+            return matched, f"phase={status.get('phase')}, warnings={warnings}"
+
+        run_periodically(
+            sharded_reconcile_observed_member_removal,
+            timeout=120,
+            msg=f"sharded reconciliation to observe removal of {FAILED_MEMBER_CLUSTER_NAME}",
+        )
         shards_sts_names = [
             sc.shard_statefulset_name(shard_idx, FAILED_MEMBER_CLUSTER_INDEX)
             for shard_idx in range(sc["spec"]["shardCount"])
