@@ -12388,6 +12388,22 @@ spec:
                     - NoPropagation
                     type: string
                 type: object
+              search:
+                description: Search contains MongoDBSearch settings.
+                properties:
+                  mode:
+                    default: Enabled
+                    description: |-
+                      Mode controls how MongoDBSearch is reconciled. Enabled supports single-cluster and
+                      hub-and-spoke deployments: unnamed spec.clusters entries run on the operator's own cluster
+                      and named entries on their registered member clusters. LocalOnly runs one operator per
+                      cluster: each operator requires a cluster identity and reconciles only the named, indexed
+                      spec.clusters entry for its own cluster, using its own Kubernetes client.
+                    enum:
+                    - Enabled
+                    - LocalOnly
+                    type: string
+                type: object
             type: object
         type: object
     served: true

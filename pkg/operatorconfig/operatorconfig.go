@@ -69,5 +69,14 @@ func withDefaults(cfg operatorv1.OperatorConfig) operatorv1.OperatorConfig {
 	if cfg.Spec.Proxy.EnvPropagationPolicy == "" {
 		cfg.Spec.Proxy.EnvPropagationPolicy = operatorv1.ProxyEnvPropagationPolicyNoPropagation
 	}
+	// Search is a pointer, so an omitted block leaves the API server's nested default (mode=Enabled)
+	// unapplied. Ensure the block exists and default the mode so that an operator without an explicit
+	// setting never reconciles MongoDBSearch as one operator per cluster.
+	if cfg.Spec.Search == nil {
+		cfg.Spec.Search = &operatorv1.SearchConfig{}
+	}
+	if cfg.Spec.Search.Mode == "" {
+		cfg.Spec.Search.Mode = operatorv1.SearchModeEnabled
+	}
 	return cfg
 }

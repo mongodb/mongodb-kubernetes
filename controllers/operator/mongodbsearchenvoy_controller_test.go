@@ -30,6 +30,7 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
@@ -2171,9 +2172,13 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 	search.Spec.Security.TLS = &searchv1.TLS{CertsSecretPrefix: "certs"}
 	search.Spec.Source.ExternalMongoDBSource.TLS = &searchv1.ExternalMongodTLS{CA: &corev1.LocalObjectReference{Name: "source-ca"}}
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-	// Simulated multi-cluster: the single registered member is this cluster itself
-	// (cluster-b), so its work item stays local and falls back to kubeClient (= central).
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider("cluster-b", central), "cluster-b")
+	remoteDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: "remote-envoy", Namespace: search.Namespace,
+		Labels: khandler.SearchOwnershipLabels(search, "", searchProxyComponent),
+	}}
+	remote := fake.NewClientBuilder().WithScheme(scheme).WithObjects(remoteDeployment).Build()
+	members := multiClusterProviderFromClientMap(map[string]client.Client{"cluster-b": remote, "unrelated": remote})
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, members, "cluster-b")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
@@ -2195,6 +2200,7 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 		"Envoy ConfigMap must render at pinned index 7")
 
 	assertSearchOwnerLabels(t, search, true, dep, cm)
+	assert.NoError(t, remote.Get(ctx, client.ObjectKeyFromObject(remoteDeployment), &appsv1.Deployment{}), "LocalOnly must not sweep an unrelated member")
 
 	expectedWatches := map[watch.Object][]types.NamespacedName{
 		{ResourceType: watch.ConfigMap, Resource: types.NamespacedName{Name: searchcontroller.SearchStateCMName(search), Namespace: search.Namespace}}: {search.NamespacedName()},
@@ -2254,12 +2260,13 @@ func TestEnvoyReconcile_OperatorPerCluster_MissingClusterIndex_Invalid(t *testin
 func TestEnvoyReconcile_UnregisteredCluster_SkippedAndNoCentralWrites(t *testing.T) {
 	ctx := context.Background()
 	scheme := envoyTestScheme(t)
+	hub := NewSearchTopology(operatorv1.SearchModeEnabled, "cluster-a")
 
 	newFixture := func(t *testing.T, members map[string]client.Client) (*MongoDBSearchEnvoyReconciler, client.Client, *searchv1.MongoDBSearch) {
 		t.Helper()
 		search := newMCEnvoySearch("mdb-search", "ns", "", pinnedCluster("cluster-a", 0), pinnedCluster("cluster-b", 1))
 		central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-		return newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(members), ""), central, search
+		return newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(members), hub.clusterName), central, search
 	}
 
 	t.Run("registered cluster reconciles while the unregistered one is skipped", func(t *testing.T) {
@@ -2328,6 +2335,55 @@ func TestEnvoyReconcile_ValidationFailure_NoLBConfigured_NoLBStatusWrite(t *test
 	require.NoError(t, central.Get(ctx, types.NamespacedName{Name: "mdb-search", Namespace: "ns"}, patched))
 	assert.Nil(t, patched.Status.LoadBalancer,
 		"validation failure on a CR without spec.loadBalancer must not create a loadBalancer sub-status")
+}
+
+// Registering only this operator's own cluster must not change how a single-cluster
+// spec with a managed load balancer reconciles: its unnamed entry stays local, with
+// or without an index.
+func TestEnvoyReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
+	const identity = "cluster-a"
+	withoutIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, "")
+	withIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
+	for _, tc := range singleClusterSelfRegistrationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			search := newMCEnvoySearch("mdb-search", "ns", "search-uid", searchv1.ClusterSpec{
+				Index:        tc.index,
+				LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot.example.com"}},
+			})
+			central := fake.NewClientBuilder().WithScheme(envoyTestScheme(t)).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
+			req := reconcile.Request{NamespacedName: search.NamespacedName()}
+
+			// Start with neither a cluster identity nor any member clusters.
+			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), withoutIdentity.clusterName)
+			_, err := r.Reconcile(ctx, req)
+			require.NoError(t, err)
+			got := &searchv1.MongoDBSearch{}
+			require.NoError(t, central.Get(ctx, search.NamespacedName(), got))
+			require.NotNil(t, got.Status.LoadBalancer)
+			require.Equal(t, status.PhaseRunning, got.Status.LoadBalancer.Phase,
+				"the legacy spec must reconcile before registration; got msg=%q", got.Status.LoadBalancer.Message)
+
+			registered := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider(identity, central), withIdentity.clusterName)
+			const replicas int32 = 3
+			got.Spec.Clusters[0].LoadBalancer.Managed.Replicas = new(replicas)
+			require.NoError(t, central.Update(ctx, got))
+			_, err = registered.Reconcile(ctx, req)
+			require.NoError(t, err)
+
+			require.NoError(t, central.Get(ctx, search.NamespacedName(), got))
+			require.NotNil(t, got.Status.LoadBalancer)
+			assert.Equal(t, status.PhaseRunning, got.Status.LoadBalancer.Phase,
+				"self-registration must keep the single-cluster spec valid; got msg=%q", got.Status.LoadBalancer.Message)
+			dep := &appsv1.Deployment{}
+			depKey := types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: search.Namespace}
+			require.NoError(t, central.Get(ctx, depKey, dep))
+			require.NotNil(t, dep.Spec.Replicas)
+			assert.Equal(t, replicas, *dep.Spec.Replicas, "the post-registration edit must reach Envoy")
+			cmKey := types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(0), Namespace: search.Namespace}
+			assert.NoError(t, central.Get(ctx, cmKey, &corev1.ConfigMap{}), "Envoy ConfigMap must survive")
+		})
+	}
 }
 
 func TestReconcileForCluster_OperatorPerCluster_ShardedSource_RendersToProvidedClient(t *testing.T) {

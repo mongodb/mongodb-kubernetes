@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -26,18 +27,21 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
 	mdbcv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1" //nolint:depguard
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
+	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
 	"github.com/mongodb/mongodb-kubernetes/pkg/mongot"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
@@ -226,66 +230,56 @@ func TestOperatorClusterNotInSearchSpec(t *testing.T) {
 	}
 }
 
-// selfRegisteredMemberProvider builds the member-cluster registry shape of simulated
-// multi-cluster mode: exactly one registered MemberCluster — this cluster itself,
-// keyed by the operator's identity.
 func selfRegisteredMemberProvider(identity string, c client.Client) *multicluster.Provider {
 	return multiClusterProviderFromClientMap(map[string]client.Client{identity: c})
 }
 
-func TestIsSimulatedMultiCluster(t *testing.T) {
-	entries := func(names ...string) map[string]multicluster.Entry {
-		m := make(map[string]multicluster.Entry, len(names))
-		for _, name := range names {
-			m[name] = multicluster.Entry{}
-		}
-		return m
-	}
+func TestNewSearchTopology(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		identity string
-		entries  map[string]multicluster.Entry
-		want     bool
+		name        string
+		mode        operatorv1.SearchMode
+		identity    string
+		wantCluster string
+		wantMembers bool
+		wantInvalid string
 	}{
 		{
-			name:     "no identity with one self-registered member",
-			identity: "",
-			entries:  entries("cluster-a"),
-			want:     false,
+			name:        "default with identity",
+			identity:    "cluster-a",
+			wantMembers: true,
 		},
 		{
-			name:     "identity with no registered members",
-			identity: "cluster-a",
-			entries:  entries(),
-			want:     false,
+			name:        "enabled with identity",
+			mode:        operatorv1.SearchModeEnabled,
+			identity:    "cluster-a",
+			wantMembers: true,
 		},
 		{
-			name:     "identity whose single registered member is this cluster",
-			identity: "cluster-a",
-			entries:  entries("cluster-a"),
-			want:     true,
+			name:        "local only with identity",
+			mode:        operatorv1.SearchModeLocalOnly,
+			identity:    "cluster-a",
+			wantCluster: "cluster-a",
 		},
 		{
-			name:     "identity whose single registered member is another cluster",
-			identity: "cluster-a",
-			entries:  entries("cluster-b"),
-			want:     false,
+			name:        "local only without identity",
+			mode:        operatorv1.SearchModeLocalOnly,
+			wantInvalid: "generate-resources --member-cluster",
 		},
 		{
-			name:     "identity among several members (hub-spoke central)",
-			identity: "cluster-a",
-			entries:  entries("cluster-a", "cluster-b"),
-			want:     false,
-		},
-		{
-			name:     "identity not among several members",
-			identity: "cluster-a",
-			entries:  entries("cluster-b", "cluster-c"),
-			want:     false,
+			name:        "unsupported mode",
+			mode:        "Disabled",
+			wantInvalid: "not supported",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, isSimulatedMultiCluster(tc.identity, tc.entries))
+			topology := NewSearchTopology(tc.mode, tc.identity)
+			assert.Equal(t, tc.wantCluster, topology.clusterName)
+			assert.Equal(t, tc.wantMembers, topology.usesMemberClusters())
+			if tc.wantInvalid == "" {
+				assert.Empty(t, topology.InvalidReason())
+			} else {
+				assert.Contains(t, topology.InvalidReason(), tc.wantInvalid)
+			}
 		})
 	}
 }
@@ -334,7 +328,13 @@ func TestMongoDBSearchOnDelete_SweepsOwnedResourcesAndDependentWatches(t *testin
 	memberA := newClusterClient(fixtureA, failStsSweep)
 	memberB := newClusterClient(fixtureB, interceptor.Funcs{})
 	centralClient := newClusterClient(centralFixture, interceptor.Funcs{})
-	reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, multiClusterProviderFromClientMap(map[string]client.Client{"member-a": memberA, "member-b": memberB}), "")
+	provider := multiClusterProviderFromClientMap(map[string]client.Client{"member-a": memberA, "member-b": memberB})
+	localOnly := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, provider, "member-a")
+	require.NoError(t, localOnly.OnDelete(ctx, deletedSearch, zap.S()))
+	require.NoError(t, memberB.Get(ctx, client.ObjectKeyFromObject(fixtureB.ownedSts), &appsv1.StatefulSet{}), "LocalOnly must not sweep members")
+	require.NoError(t, memberB.Get(ctx, client.ObjectKeyFromObject(fixtureB.ownedDep), &appsv1.Deployment{}))
+
+	reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, provider, "")
 	otherSearchKey := types.NamespacedName{Name: "other-search", Namespace: mock.TestNamespace}
 	sharedSecret := types.NamespacedName{Name: "shared-secret", Namespace: mock.TestNamespace}
 	reconciler.watch.AddWatchedResourceIfNotAdded(sharedSecret.Name, sharedSecret.Namespace, watch.Secret, searchKey)
@@ -424,6 +424,41 @@ func TestMongoDBSearchDeploymentWatchesRouteLifecycleEvents(t *testing.T) {
 				"a label-removal update must still reach the reconciler")
 		})
 	}
+}
+
+func TestLocalSearchConfigMapWatchOnlyEnqueuesOwnedDeletes(t *testing.T) {
+	require.Empty(t, localSearchConfigMapDeleteWatches(NewSearchTopology(operatorv1.SearchModeEnabled, "cluster-a")))
+	watches := localSearchConfigMapDeleteWatches(NewSearchTopology(operatorv1.SearchModeLocalOnly, "cluster-a"))
+	require.Len(t, watches, 1)
+	w := watches[0]
+	require.IsType(t, &corev1.ConfigMap{}, w.obj)
+	require.Len(t, w.predicates, 1)
+	p := w.predicates[0]
+
+	search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
+	owned := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name:      "envoy-config",
+		Namespace: search.Namespace,
+		Labels:    khandler.SearchOwnershipLabels(search, "", searchProxyComponent),
+	}}
+	updated := owned.DeepCopy()
+	updated.Data = map[string]string{"cds.json": "{}"}
+	unowned := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "user-config", Namespace: search.Namespace}}
+
+	assert.False(t, p.Create(event.CreateEvent{Object: owned}))
+	assert.False(t, p.Update(event.UpdateEvent{ObjectOld: owned, ObjectNew: updated}), "Envoy ConfigMap edits must not trigger repair")
+	assert.False(t, p.Delete(event.DeleteEvent{Object: unowned}))
+	deleted := event.DeleteEvent{Object: owned}
+	require.True(t, p.Delete(deleted))
+
+	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	defer q.ShutDown()
+	w.handler.Delete(t.Context(), deleted, q)
+	require.Equal(t, 1, q.Len())
+	req, shutdown := q.Get()
+	require.False(t, shutdown)
+	assert.Equal(t, search.NamespacedName(), req.NamespacedName)
+	q.Done(req)
 }
 
 func TestRegisterTLSResourceWatchesIncludesShardedMemberDependencies(t *testing.T) {
@@ -1266,7 +1301,7 @@ func newSimulatedSearchReconciler(
 		}
 	}
 	centralClient := builder.Build()
-	return newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, selfRegisteredMemberProvider(identity, centralClient), identity), centralClient
+	return newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), identity), centralClient
 }
 
 // driveSearchReconcileToRunning loops Reconcile up to maxPasses, seeding LoadBalancer
@@ -1441,11 +1476,10 @@ func TestReconcile_OperatorPerCluster_RemovedClusterCleansLocalResources(t *test
 
 	req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 
-	// An invalid spec (here the renamed-to-empty [{}] shape) must never drive
-	// the removed-cluster sweep: validation runs first and the CR reports it.
+	// Pin the index so only the missing name stops the removed-cluster sweep.
 	invalid := &searchv1.MongoDBSearch{}
 	require.NoError(t, c.Get(ctx, req.NamespacedName, invalid))
-	invalid.Spec.Clusters = []searchv1.ClusterSpec{{}}
+	invalid.Spec.Clusters = []searchv1.ClusterSpec{{Index: new(int32(0))}}
 	require.NoError(t, c.Update(ctx, invalid))
 	_, err := reconciler.Reconcile(ctx, req)
 	require.NoError(t, err)
@@ -1455,6 +1489,7 @@ func TestReconcile_OperatorPerCluster_RemovedClusterCleansLocalResources(t *test
 	afterInvalid := &searchv1.MongoDBSearch{}
 	require.NoError(t, c.Get(ctx, req.NamespacedName, afterInvalid))
 	assert.Equal(t, status.PhaseFailed, afterInvalid.Status.Phase, "the CR must report the validation failure")
+	assert.Contains(t, afterInvalid.Status.Message, "requires named spec.clusters entries")
 	afterInvalid.Spec.Clusters = search.Spec.Clusters
 	require.NoError(t, c.Update(ctx, afterInvalid))
 
@@ -1884,6 +1919,66 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 		assert.Contains(t, got.Status.Message, "pec.clusters must contain at least one entry",
 			"failure must come from the pre-localize validation gate")
 	})
+}
+
+// singleClusterSelfRegistrationCases drive the tests that register only this operator's
+// own cluster against a single-cluster spec. They stay separate cases: without an index
+// the self-registered operator stops at a validation failure, which would hide the
+// cleanup or finalizer drop it performs once an index is set.
+var singleClusterSelfRegistrationCases = []struct {
+	name  string
+	index *int32
+}{
+	{name: "legacy spec without index"},
+	{name: "index 0 only", index: new(int32(0))},
+}
+
+// Registering only this operator's own cluster must not change how a single-cluster
+// spec reconciles: its unnamed entry stays local, with or without an index.
+func TestReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
+	const identity = "cluster-a"
+	withoutIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, "")
+	withIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
+	for _, tc := range singleClusterSelfRegistrationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			search := newOperatorPerClusterMongoDBSearch("mdb-search", mock.TestNamespace)
+			search.Spec.Clusters = []searchv1.ClusterSpec{{Index: tc.index}} // the legacy shape: one unnamed entry
+			// Reconciling a replica set Search never creates the state ConfigMap, so seed one.
+			stateCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name:      searchcontroller.SearchStateCMName(search),
+				Namespace: search.Namespace,
+				Labels:    khandler.SearchOwnershipLabels(search, "", ""),
+			}}
+			c := mock.NewEmptyFakeClientBuilder().WithObjects(search, stateCM).Build()
+
+			// Start with neither a cluster identity nor any member clusters.
+			reconciler := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), withoutIdentity.clusterName)
+			got := driveSearchReconcileToRunning(ctx, t, reconciler, c, search, 5)
+			require.Equal(t, status.PhaseRunning, got.Status.Phase,
+				"the legacy spec must reconcile before registration; got %q (msg=%q)", got.Status.Phase, got.Status.Message)
+
+			registered := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, selfRegisteredMemberProvider(identity, c), withIdentity.clusterName)
+			cpuRequest := resource.MustParse("1500m")
+			got.Spec.Clusters[0].ResourceRequirements = &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: cpuRequest},
+			}
+			require.NoError(t, c.Update(ctx, got))
+			got = driveSearchReconcileToRunning(ctx, t, registered, c, search, 5)
+
+			assert.Equal(t, status.PhaseRunning, got.Status.Phase,
+				"self-registration must keep the single-cluster spec valid; got %q (msg=%q)", got.Status.Phase, got.Status.Message)
+			sts := &appsv1.StatefulSet{}
+			require.NoError(t, c.Get(ctx, search.StatefulSetNamespacedNameForCluster(0), sts))
+			mongot := podtemplatespec.FindContainerByName(searchcontroller.MongotContainerName, &sts.Spec.Template)
+			require.NotNil(t, mongot)
+			assert.Equal(t, cpuRequest.String(), mongot.Resources.Requests.Cpu().String(), "the post-registration edit must reach mongot")
+
+			assert.NoError(t, c.Get(ctx, search.SearchServiceNamespacedNameForCluster(0), &corev1.Service{}), "headless Service must survive")
+			assert.NoError(t, c.Get(ctx, search.ProxyServiceNamespacedNameForCluster(0), &corev1.Service{}), "proxy Service must survive")
+			assert.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(stateCM), &corev1.ConfigMap{}), "state ConfigMap must survive")
+		})
+	}
 }
 
 // Cluster-level proxy Service selector must match the label Envoy Deployment stamps on its Pods.

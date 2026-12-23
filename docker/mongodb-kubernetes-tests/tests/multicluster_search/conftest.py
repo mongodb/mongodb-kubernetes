@@ -114,10 +114,9 @@ def _install_simulated_operator(
         helm_args=helm_args,
         api_client=mcc.api_client,
     ).upgrade(multi_cluster=True)
-    operator.apply_operator_config_and_wait(multi_cluster=True)
-
     generate_and_apply_member_resources([mcc.cluster_name], namespace)
     generate_and_apply_member_registration([mcc.cluster_name], namespace, central_cluster=mcc.cluster_name)
+    operator.apply_operator_config_and_wait(multi_cluster=True, extra_spec={"search": {"mode": "LocalOnly"}})
     logger.info(
         f"installed simulated-MC operator in {mcc.cluster_name} "
         f"(identity={mcc.cluster_name} via mck-member-cluster ConfigMap, "

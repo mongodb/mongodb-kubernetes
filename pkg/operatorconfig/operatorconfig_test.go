@@ -45,6 +45,55 @@ func TestLoad_AbsentCR(t *testing.T) {
 	// Proxy is a pointer; withDefaults must materialise it and default the policy
 	require.NotNil(t, cfg.Spec.Proxy)
 	assert.Equal(t, operatorv1.ProxyEnvPropagationPolicyNoPropagation, cfg.Spec.Proxy.EnvPropagationPolicy)
+	// Search is a pointer; withDefaults must materialise it and default the mode, so an operator
+	// without an OperatorConfig never reconciles MongoDBSearch as one operator per cluster
+	require.NotNil(t, cfg.Spec.Search)
+	assert.Equal(t, operatorv1.SearchModeEnabled, cfg.Spec.Search.Mode)
+}
+
+func TestLoad_Search(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		search *operatorv1.SearchConfig
+		want   operatorv1.SearchMode
+	}{
+		{
+			name: "omitted search block defaults to Enabled",
+			want: operatorv1.SearchModeEnabled,
+		},
+		{
+			name:   "empty search block defaults to Enabled",
+			search: &operatorv1.SearchConfig{},
+			want:   operatorv1.SearchModeEnabled,
+		},
+		{
+			name:   "explicit Enabled is preserved",
+			search: &operatorv1.SearchConfig{Mode: operatorv1.SearchModeEnabled},
+			want:   operatorv1.SearchModeEnabled,
+		},
+		{
+			name:   "explicit LocalOnly is preserved",
+			search: &operatorv1.SearchConfig{Mode: operatorv1.SearchModeLocalOnly},
+			want:   operatorv1.SearchModeLocalOnly,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cr := &operatorv1.OperatorConfig{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      util.DefaultOperatorConfigName,
+					Namespace: testNamespace,
+				},
+				Spec: operatorv1.OperatorConfigSpec{Search: tc.search},
+			}
+			c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cr).Build()
+
+			cfg, err := Load(context.Background(), c, testNamespace, util.DefaultOperatorConfigName)
+
+			require.NoError(t, err)
+			require.NotNil(t, cfg.Spec.Search)
+			assert.Equal(t, tc.want, cfg.Spec.Search.Mode)
+		})
+	}
 }
 
 func TestLoad_Proxy(t *testing.T) {

@@ -441,6 +441,15 @@ spec:
         x-descriptors:
         - urn:alm:descriptor:com.tectonic.ui:select:Propagate
         - urn:alm:descriptor:com.tectonic.ui:select:NoPropagation
+      - description: >-
+          How MongoDBSearch is reconciled. Enabled supports single-cluster and
+          hub-and-spoke deployments. LocalOnly runs one operator per cluster
+          that reconciles only the entry for its own cluster.
+        displayName: Search Mode
+        path: search.mode
+        x-descriptors:
+        - urn:alm:descriptor:com.tectonic.ui:select:Enabled
+        - urn:alm:descriptor:com.tectonic.ui:select:LocalOnly
       version: v1
     - description: MemberCluster represents a member cluster in a multi-cluster 
         MCK deployment.

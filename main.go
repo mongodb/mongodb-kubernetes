@@ -343,6 +343,11 @@ func run() error {
 
 	clusterMongoDBRolesGate := featuregate.NewClusterMongoDBRolesGate(clusterIdentity, memberClustersProvider)
 
+	searchTopology := operator.NewSearchTopology(operatorCfg.Spec.Search.Mode, clusterIdentity)
+	if reason := searchTopology.InvalidReason(); reason != "" {
+		log.Warnf("MongoDBSearch resources will not be reconciled: %s", reason)
+	}
+
 	// Setup all Controllers
 	if err := setupMongoDBCRD(
 		ctx,
@@ -378,7 +383,7 @@ func run() error {
 	if err := setupMongoDBMultiClusterCRD(ctx, mgr, imageUrls, initDatabaseNonStaticImageVersion, databaseNonStaticImageVersion, forceEnterprise, clusterMongoDBRolesGate, agentDebug, agentDebugImage, mongodbProxyImage, imagePullPolicy, defaultArchitecture, defaultImageType, propagateProxyEnv, automaticRecoveryEnabled, automaticRecoveryBackoffSeconds, requiredHealthyStreak, memberClusterClientTimeout, memberClustersProvider, clusterIdentity, omMetricsMultiplexer, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
 		return err
 	}
-	if err := setupMongoDBSearchCRD(ctx, mgr, memberClustersProvider, clusterIdentity, operatorCfg.Spec.MaxConcurrentReconciles, memberClusterClientTimeout, requiredHealthyStreak); err != nil {
+	if err := setupMongoDBSearchCRD(ctx, mgr, memberClustersProvider, searchTopology, operatorCfg.Spec.MaxConcurrentReconciles, memberClusterClientTimeout, requiredHealthyStreak); err != nil {
 		return err
 	}
 	if err := setupVoyageAICRD(ctx, mgr, operatorCfg.Spec.MaxConcurrentReconciles); err != nil {
@@ -595,7 +600,7 @@ func setupMongoDBSearchCRD(
 	ctx context.Context,
 	mgr manager.Manager,
 	memberClustersProvider *multicluster.Provider,
-	clusterIdentity string,
+	searchTopology operator.SearchTopology,
 	maxConcurrentReconciles int,
 	memberClusterClientTimeout int,
 	requiredHealthyStreak int,
@@ -606,20 +611,20 @@ func setupMongoDBSearchCRD(
 		SearchName:      env.ReadOrPanic(util.SearchNameEnv),
 		SearchVersion:   env.ReadOrPanic(util.SearchVersionEnv),
 		ImagePullPolicy: imagePullPolicy,
-	}, memberClustersProvider, clusterIdentity, maxConcurrentReconciles, memberClusterClientTimeout, requiredHealthyStreak); err != nil {
+	}, memberClustersProvider, searchTopology, maxConcurrentReconciles, memberClusterClientTimeout, requiredHealthyStreak); err != nil {
 		return err
 	}
 
 	// We cannot use ReadOrPanic here because this variable is only needed when Search is used with a managed load
 	// balancer
 	envoyImage := env.ReadOrDefault(util.EnvoyImageEnv, "")
-	if err := operator.AddMongoDBSearchEnvoyController(ctx, mgr, envoyImage, imagePullPolicy, memberClustersProvider, clusterIdentity, maxConcurrentReconciles); err != nil {
+	if err := operator.AddMongoDBSearchEnvoyController(ctx, mgr, envoyImage, imagePullPolicy, memberClustersProvider, searchTopology, maxConcurrentReconciles); err != nil {
 		return err
 	}
 
 	// Metrics forwarder controller — image is again enforced in controller
 	metricsForwarderImage := env.ReadOrDefault(util.MetricsForwarderImageEnv, "")
-	if err := operator.AddMongoDBSearchMetricsForwarderController(ctx, mgr, metricsForwarderImage, imagePullPolicy, memberClustersProvider, clusterIdentity, maxConcurrentReconciles); err != nil {
+	if err := operator.AddMongoDBSearchMetricsForwarderController(ctx, mgr, metricsForwarderImage, imagePullPolicy, memberClustersProvider, searchTopology, maxConcurrentReconciles); err != nil {
 		return err
 	}
 
