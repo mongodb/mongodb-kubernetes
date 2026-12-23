@@ -63,7 +63,7 @@ type resourceNames struct {
 	// Operator member RBAC, named mck-member-*: two roles,
 	// each with its own binding(s). role-base (the operator's shared
 	// workload-management rules, operator-roles-base.yaml) and role-multicluster (rules
-	// needed only for multi-cluster operation, member-cluster-rbac.yaml).
+	// needed only for multi-cluster operation, member-cluster-sa.yaml).
 	operatorSA              string
 	operatorToken           string
 	roleBase                string
@@ -592,7 +592,7 @@ func TestHelmTemplateParity(t *testing.T) {
 		names    map[string]bool
 	}{
 		{
-			template: "templates/member-cluster-rbac.yaml",
+			template: "templates/member-cluster-sa.yaml",
 			names: map[string]bool{
 				names.operatorSA:              true,
 				names.operatorToken:           true,
