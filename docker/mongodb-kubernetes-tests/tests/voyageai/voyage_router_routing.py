@@ -50,6 +50,9 @@ UNSELECTED_MODEL = "voyage-code-3"
 
 MODEL_REQUIRED = "request body requires a string model"
 VALID_BODY = json.dumps(inference_request(EMBED_MODEL)).encode()
+# The Voyage SDKs send the model in this header on every inference request; the Router prefers it over the
+# body-parsed model and falls back to the body when the header is absent or empty.
+MODEL_HEADER = "x-voyage-model"
 
 
 @fixture(scope="module")
@@ -123,6 +126,37 @@ def test_requests_are_balanced_across_model_backends(url: str):
 
     assert any(pod.startswith(f"{EMBED_A}-") for pod in pods), pods
     assert any(pod.startswith(f"{EMBED_B}-") for pod in pods), pods
+
+
+@pytest.mark.e2e_voyage_router_routing
+@pytest.mark.parametrize(
+    "request_args,expected",
+    [
+        pytest.param(
+            {"data": json.dumps(inference_request(RERANK_MODEL)).encode(), "headers": {MODEL_HEADER: EMBED_MODEL}},
+            EMBED_BACKENDS,
+            id="header-wins-over-body-model",
+        ),
+        pytest.param(
+            {"data": json.dumps({"input": ["hello voyage"]}).encode(), "headers": {MODEL_HEADER: EMBED_MODEL}},
+            EMBED_BACKENDS,
+            id="header-without-body-model",
+        ),
+        pytest.param({"data": VALID_BODY}, EMBED_BACKENDS, id="body-model-without-header"),
+        pytest.param(
+            {"data": VALID_BODY, "headers": {MODEL_HEADER: ""}},
+            EMBED_BACKENDS,
+            id="empty-header-falls-back-to-body",
+        ),
+        pytest.param(
+            {"data": b"not json", "headers": {MODEL_HEADER: EMBED_MODEL}},
+            EMBED_BACKENDS,
+            id="header-with-invalid-json-body",
+        ),
+    ],
+)
+def test_model_header_routing(url: str, request_args: dict, expected):
+    assert_echo_from(send(url, EMBEDDINGS, **request_args), expected, EMBEDDINGS, request_args["data"])
 
 
 @pytest.mark.e2e_voyage_router_routing
@@ -220,6 +254,13 @@ def test_large_multimodal_request_is_forwarded_intact(url: str):
             404,
             "model is not selected",
             id="unknown-model",
+        ),
+        pytest.param(
+            EMBEDDINGS,
+            {"json_body": inference_request(EMBED_MODEL), "headers": {MODEL_HEADER: "voyage-unknown"}},
+            404,
+            "model is not selected",
+            id="unknown-model-header",
         ),
         pytest.param(
             EMBEDDINGS,
