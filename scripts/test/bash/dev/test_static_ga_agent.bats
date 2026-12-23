@@ -16,6 +16,17 @@ setup() {
   [[ -n "$AGENT_VERSION" && "$MDB_CUSTOM_AGENT_URL" == *"agent-${AGENT_VERSION}."* ]]
 }
 
+@test "the agent image task publishes the static-ga pin" {
+  task=$(awk '
+    $0 ~ /^  - name: build_agent_images_ubi$/ { in_task = 1; next }
+    in_task && $0 ~ /^  - name: / { exit }
+    in_task { print }
+  ' .evergreen.yml)
+  [[ "$task" == *"scripts/dev/contexts/variables/static_ga_agent"* ]]
+  [[ "$task" == *"--platform linux/amd64"* && "$task" == *"--no-sign"* ]]
+  [[ "$task" == *"agent_version: all"* ]]
+}
+
 @test "proxy fixtures pin the agent only for their own operator installation" {
   source scripts/funcs/operator_deployment
   set +u

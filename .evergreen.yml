@@ -710,6 +710,26 @@ tasks:
           image_name: agent
           agent_version: all
           flags: "--parallel"
+      # The pin file is the only owner of the static-ga URL. A custom URL
+      # replaces the agent list, so this call stays separate from "all".
+      # The tarball is one x86_64 archive, so the build is amd64 and unsigned.
+      - command: subprocess.exec
+        params:
+          shell: bash
+          working_dir: src/github.com/mongodb/mongodb-kubernetes
+          script: |
+            set -euo pipefail
+            export MDB_STATIC_GA_INTERNAL=true
+            # shellcheck disable=SC1091
+            source scripts/dev/contexts/variables/static_ga_agent
+            if [[ -z "${MDB_CUSTOM_AGENT_URL:-}" ]]; then
+              echo "static-ga agent pin is empty" >&2
+              exit 1
+            fi
+            export IMAGE_NAME=agent
+            export BUILD_SCENARIO_OVERRIDE=staging
+            export FLAGS="--platform linux/amd64 --no-sign"
+            scripts/release/pipeline.sh
 
   - name: build_init_database_image_ubi
     commands:
