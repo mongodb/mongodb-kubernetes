@@ -13,10 +13,18 @@
 {{- end -}}
 
 {{/*
-    Name shared by a member-mode Role/ClusterRole and its binding: mck:member:<purpose>:<operator namespace>.
-    Colons can't appear in namespaces, so the fields can't be confused with each other.
+    Name shared by a Role/ClusterRole and its binding:
+    mck:member:<purpose>:<operator namespace> in member mode (kubectl plugin),
+    mck:base:<purpose>:<operator namespace>:<operator name> otherwise.
+    Colons can't appear in namespaces or operator names, so the fields can't be confused with each other.
     Expects a dict with the root context ("ctx") and the "purpose".
 */}}
 {{- define "mongodb-kubernetes-operator.rbacName" -}}
-{{- printf "mck:member:%s:%s" .purpose (include "mongodb-kubernetes-operator.namespace" .ctx) -}}
+{{- $memberCluster := .ctx.Values.memberCluster | default dict -}}
+{{- $namespace := include "mongodb-kubernetes-operator.namespace" .ctx -}}
+{{- if $memberCluster.enabled -}}
+{{- printf "mck:member:%s:%s" .purpose $namespace -}}
+{{- else -}}
+{{- printf "mck:base:%s:%s:%s" .purpose $namespace .ctx.Values.operator.name -}}
+{{- end -}}
 {{- end -}}

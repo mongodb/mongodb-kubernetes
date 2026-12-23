@@ -7,16 +7,14 @@ Template used directly by Helm and by kubectl plugin when rendering RBAC for mem
 {{- $telemetry := default dict .Values.operator.telemetry }}
 {{- $operatorNamespace := include "mongodb-kubernetes-operator.namespace" . }}
 
-{{- $clusterRoleName := printf "%s-cluster-telemetry" .Values.operator.name }}
-{{- $bindingName := printf "%s-%s-cluster-telemetry-binding" .Values.operator.name $operatorNamespace }}
+{{- $clusterRoleName := include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "telemetry") }}
+{{- $bindingName := $clusterRoleName }}
 {{- $saName := .Values.operator.name }}
 {{- if $memberMode }}
     {{- /*
     In member mode, change resource names. Member RBAC must never
     override RBAC from base installation (usually managed by Helm or OLM).
     */ -}}
-    {{- $clusterRoleName = include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "telemetry") }}
-    {{- $bindingName = $clusterRoleName }}
     {{- $saName = "mck-member-sa" }}
 {{- end }}
 
