@@ -158,7 +158,7 @@ metadata:
 kind: Role
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: mck-member-appdb
+  name: mck:member:appdb:mongodb
   namespace: mongodb
   annotations:
     mongodb.com/rbac-version: "2.0.0"
@@ -182,14 +182,14 @@ rules:
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: mck-member-appdb
+  name: mck:member:appdb:mongodb
   namespace: mongodb
   annotations:
     mongodb.com/rbac-version: "2.0.0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: mck-member-appdb
+  name: mck:member:appdb:mongodb
 subjects:
   - kind: ServiceAccount
     name: mck-member-appdb
@@ -208,7 +208,7 @@ metadata:
 kind: Role
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: mck-member-metrics-forwarder
+  name: mck:member:metrics-forwarder:mongodb
   namespace: mongodb
   annotations:
     mongodb.com/rbac-version: "2.0.0"
@@ -225,14 +225,14 @@ rules:
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: mck-member-metrics-forwarder
+  name: mck:member:metrics-forwarder:mongodb
   namespace: mongodb
   annotations:
     mongodb.com/rbac-version: "2.0.0"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: mck-member-metrics-forwarder
+  name: mck:member:metrics-forwarder:mongodb
 subjects:
   - kind: ServiceAccount
     name: mck-member-metrics-forwarder

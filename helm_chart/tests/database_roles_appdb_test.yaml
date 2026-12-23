@@ -1,0 +1,72 @@
+suite: test appdb Role and RoleBinding naming (rendered in base and member mode)
+templates:
+  - database-roles.yaml
+tests:
+  # Documents per namespace: three ServiceAccounts, then the appdb Role and RoleBinding.
+  - it: base install names the Role and RoleBinding after the operator namespace and name
+    asserts:
+      - isKind:
+          of: Role
+        documentIndex: 3
+      - isKind:
+          of: RoleBinding
+        documentIndex: 4
+      - equal:
+          path: metadata.name
+          value: mck:base:appdb:NAMESPACE:mongodb-kubernetes-operator
+        documentIndex: 3
+      - equal:
+          path: metadata.name
+          value: mck:base:appdb:NAMESPACE:mongodb-kubernetes-operator
+        documentIndex: 4
+      - equal:
+          path: roleRef.name
+          value: mck:base:appdb:NAMESPACE:mongodb-kubernetes-operator
+        documentIndex: 4
+      # The pod ServiceAccount keeps its name.
+      - equal:
+          path: subjects[0].name
+          value: mongodb-kubernetes-appdb
+        documentIndex: 4
+
+  - it: base install uses the operator namespace and name also in other watched namespaces
+    set:
+      operator.name: my-operator
+      operator.namespace: ops-ns
+      operator.watchNamespace: "ns1"
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: ns1
+        documentIndex: 3
+      - equal:
+          path: metadata.name
+          value: mck:base:appdb:ops-ns:my-operator
+        documentIndex: 3
+      - equal:
+          path: roleRef.name
+          value: mck:base:appdb:ops-ns:my-operator
+        documentIndex: 4
+
+  - it: member mode names the Role and RoleBinding after the operator namespace
+    set:
+      memberCluster.enabled: true
+      memberCluster.name: cluster-east
+      operator.namespace: custom-ns
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mck:member:appdb:custom-ns
+        documentIndex: 3
+      - equal:
+          path: metadata.name
+          value: mck:member:appdb:custom-ns
+        documentIndex: 4
+      - equal:
+          path: roleRef.name
+          value: mck:member:appdb:custom-ns
+        documentIndex: 4
+      - equal:
+          path: subjects[0].name
+          value: mck-member-appdb
+        documentIndex: 4

@@ -6,14 +6,13 @@ Template used directly by Helm and by kubectl plugin when rendering RBAC for mem
 {{- $memberMode := $memberCluster.enabled | default false -}}
 {{- $operatorNamespace := include "mongodb-kubernetes-operator.namespace" . -}}
 
-{{- $name := .Values.operator.name -}}
+{{- $name := include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "operator") -}}
 {{- $saName := .Values.operator.name -}}
 {{- if $memberMode -}}
     {{- /*
     In member mode, change resource names. Member RBAC must never
     override RBAC from base installation (usually managed by Helm or OLM).
     */ -}}
-    {{- $name = include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "operator") -}}
     {{- $saName = "mck-member-sa" -}}
 {{- end -}}
 
@@ -42,8 +41,6 @@ One Role per namespace: only a cluster-wide operator renders a ClusterRole.
 {{- if has "*" $watchNamespace -}}
     {{- $roleScope = "ClusterRole" -}}
     {{- $watchNamespace = list "*" -}}
-    {{- /* Cluster-scoped names must be unique per operator namespace. */ -}}
-    {{- $name = include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "operator") -}}
 {{- end -}}
 
 {{- range $idx, $namespace := $watchNamespace }}

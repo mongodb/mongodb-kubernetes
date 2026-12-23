@@ -29,7 +29,7 @@ import (
 //     and binding: the shared workload-management rules (including PVC resize) plus the
 //     deletecollection rules needed only for multi-cluster operation.
 //   - database-roles.yaml: RBAC for the MongoDB pods. Dual-mode; in member mode it renders
-//     member-scoped names (mck-member-*).
+//     member-scoped names (mck-member-* ServiceAccounts, mck:member:* Roles and RoleBindings).
 //   - operator-roles-telemetry.yaml: telemetry ClusterRole/ClusterRoleBinding. Dual-mode; in
 //     member mode it renders the member-scoped ClusterRole bound to the member
 //     SA. Renders to nothing when operatorTelemetry is false (installClusterRole gate).

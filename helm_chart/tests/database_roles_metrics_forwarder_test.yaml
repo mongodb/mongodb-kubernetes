@@ -24,11 +24,15 @@ tests:
         documentIndex: 5
       - equal:
           path: metadata.name
-          value: mongodb-kubernetes-metrics-forwarder
+          value: mck:base:metrics-forwarder:NAMESPACE:mongodb-kubernetes-operator
         documentIndex: 6
       - equal:
           path: metadata.name
-          value: mongodb-kubernetes-metrics-forwarder
+          value: mck:base:metrics-forwarder:NAMESPACE:mongodb-kubernetes-operator
+        documentIndex: 7
+      - equal:
+          path: roleRef.name
+          value: mck:base:metrics-forwarder:NAMESPACE:mongodb-kubernetes-operator
         documentIndex: 7
       - equal:
           path: metadata.namespace
@@ -63,7 +67,7 @@ tests:
           value: ns2
         documentIndex: 14
 
-  - it: member mode renders the forwarder ServiceAccount, Role and RoleBinding with the member prefix
+  - it: member mode renders the forwarder ServiceAccount with the member prefix, and Role and RoleBinding with member names
     set:
       memberCluster.enabled: true
       memberCluster.name: cluster-east
@@ -85,18 +89,18 @@ tests:
         documentIndex: 5
       - equal:
           path: metadata.name
-          value: mck-member-metrics-forwarder
+          value: mck:member:metrics-forwarder:NAMESPACE
         documentIndex: 6
       - equal:
           path: metadata.name
-          value: mck-member-metrics-forwarder
+          value: mck:member:metrics-forwarder:NAMESPACE
         documentIndex: 7
       - isNotEmpty:
           path: metadata.annotations["mongodb.com/rbac-version"]
         documentIndex: 5
       - equal:
           path: roleRef.name
-          value: mck-member-metrics-forwarder
+          value: mck:member:metrics-forwarder:NAMESPACE
         documentIndex: 7
       - equal:
           path: subjects[0].name

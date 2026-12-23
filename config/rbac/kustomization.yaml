@@ -12,11 +12,11 @@ patchesJson6902:
       version: v1
       group: rbac.authorization.k8s.io
       kind: RoleBinding
-      name: mongodb-kubernetes-appdb
+      name: mck:base:appdb:mongodb:mongodb-kubernetes-operator
     path: database-roles-patch-namespace.yaml
   - target:
       version: v1
       group: rbac.authorization.k8s.io
       kind: RoleBinding
-      name: mongodb-kubernetes-metrics-forwarder
+      name: mck:base:metrics-forwarder:mongodb:mongodb-kubernetes-operator
     path: database-roles-patch-namespace.yaml
