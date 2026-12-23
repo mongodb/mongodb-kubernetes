@@ -4,8 +4,8 @@ if [[ "${MDB_STATIC_GA_INTERNAL:-false}" != "true" ]]; then
   return 0
 fi
 
-# An Evergreen parameter already selected the Agent. Do not replace it.
-if [[ -n "${MDB_CUSTOM_AGENT_URL:-}" ]]; then
+if [[ -n "${mdb_custom_agent_url:-}" ]]; then
+  export MDB_CUSTOM_AGENT_URL="${mdb_custom_agent_url}"
   return 0
 fi
 
