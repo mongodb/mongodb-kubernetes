@@ -1560,6 +1560,7 @@ def run_periodically(fn, *args, **kwargs):
     )
     span.set_attribute("mck.wait.attempts", attempts)
     if last_message is not None:
+        error = f"{error}: {last_message}"
         span.set_attribute("mck.wait.last_observed.message", str(last_message))
     span.set_attribute("mck.wait.error", error)
     raise AssertionError(error)

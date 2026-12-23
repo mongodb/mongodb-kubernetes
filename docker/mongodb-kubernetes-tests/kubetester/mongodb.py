@@ -220,11 +220,12 @@ class MongoDB(CustomObject, MongoDBCommon):
     def set_architecture_annotation(self):
         self["metadata"].setdefault("annotations", {})["mongodb.com/v1.architecture"] = get_default_architecture()
 
-    def trigger_architecture_migration(self):
+    def trigger_architecture_migration(self, target_architecture: Optional[str] = None):
         self.load()
         if "annotations" not in self["metadata"]:
             self["metadata"]["annotations"] = {}
-        self["metadata"]["annotations"].update({"mongodb.com/v1.architecture": get_migration_target_architecture()})
+        target = target_architecture or get_migration_target_architecture()
+        self["metadata"]["annotations"].update({"mongodb.com/v1.architecture": target})
         self.update()
 
     def assert_connectivity_from_connection_string(self, cnx_string: str, tls: bool, ca_path: Optional[str] = None):
