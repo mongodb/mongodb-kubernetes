@@ -22,9 +22,19 @@ setup() {
     in_task && $0 ~ /^  - name: / { exit }
     in_task { print }
   ' .evergreen.yml)
-  [[ "$task" == *"scripts/dev/contexts/variables/static_ga_agent"* ]]
-  [[ "$task" == *"--platform linux/amd64"* && "$task" == *"--no-sign"* ]]
+  [[ "$task" == *"binary: scripts/release/publish_static_ga_agent.sh"* ]]
   [[ "$task" == *"agent_version: all"* ]]
+
+  script=$(<scripts/release/publish_static_ga_agent.sh)
+  [[ "$script" == *"source scripts/dev/set_env_context.sh"* ]]
+  [[ "$script" == *"source scripts/dev/contexts/variables/static_ga_agent"* ]]
+  context_line=$(grep -n 'source scripts/dev/set_env_context.sh' <<<"$script" | head -1 | cut -d: -f1)
+  pin_line=$(grep -n 'source scripts/dev/contexts/variables/static_ga_agent' <<<"$script" | head -1 | cut -d: -f1)
+  (( context_line < pin_line ))
+  [[ "$script" == *'--version current'* ]]
+  [[ "$script" == *'--platform linux/amd64'* && "$script" == *'--no-sign'* ]]
+  [[ "$script" == *'--build-scenario "${BUILD_SCENARIO}"'* ]]
+  [[ "$script" != *'BUILD_SCENARIO_OVERRIDE=staging'* ]]
 }
 
 @test "proxy fixtures pin the agent only for their own operator installation" {
