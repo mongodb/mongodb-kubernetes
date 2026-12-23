@@ -98,11 +98,11 @@ type MongoDBSearchMetricsForwarderReconciler struct {
 	imagePullPolicy        corev1.PullPolicy
 	omRequester            omAgentRequester
 	otelConfigTemplate     searchcontroller.MetricsForwarderOTelConfigTemplate
-	clusterIdentity        string
+	topology               SearchTopology
 	memberClustersProvider *multicluster.Provider
 }
 
-func newMongoDBSearchMetricsForwarderReconciler(c client.Client, defaultImage string, imagePullPolicy corev1.PullPolicy, memberClustersProvider *multicluster.Provider, clusterIdentity string) *MongoDBSearchMetricsForwarderReconciler {
+func newMongoDBSearchMetricsForwarderReconciler(c client.Client, defaultImage string, imagePullPolicy corev1.PullPolicy, memberClustersProvider *multicluster.Provider, operatorClusterName string) *MongoDBSearchMetricsForwarderReconciler {
 	central := kubernetesClient.NewClient(c)
 	return &MongoDBSearchMetricsForwarderReconciler{
 		kubeClient:             central,
@@ -112,7 +112,7 @@ func newMongoDBSearchMetricsForwarderReconciler(c client.Client, defaultImage st
 		imagePullPolicy:        imagePullPolicy,
 		omRequester:            omHTTPAgentRequester{},
 		otelConfigTemplate:     searchcontroller.NewMetricsForwarderOTelConfigTemplate(),
-		clusterIdentity:        clusterIdentity,
+		topology:               SearchTopology{clusterName: operatorClusterName},
 		memberClustersProvider: memberClustersProvider,
 	}
 }
@@ -132,20 +132,22 @@ func (r *MongoDBSearchMetricsForwarderReconciler) Reconcile(ctx context.Context,
 		return result, err
 	}
 
-	// Snapshot the member-cluster registry once: this whole reconcile works on a single
-	// membership view.
-	memberClusterEntries := r.memberClustersProvider.Entries()
-	memberClients := memberClusterClients(memberClusterEntries)
-
-	operatorClusterName := r.clusterIdentity
-	if !isSimulatedMultiCluster(r.clusterIdentity, memberClusterEntries) {
-		operatorClusterName = ""
+	var memberClients map[string]kubernetesClient.Client
+	if r.topology.usesMemberClusters() {
+		memberClusterEntries := r.memberClustersProvider.Entries()
+		memberClients = memberClusterClients(memberClusterEntries)
 	}
-	prepareSearch := newPrepareSearch(operatorClusterName)
+
+	operatorClusterName := r.topology.clusterName
+	prepareSearch := newPrepareSearch(r.topology)
 
 	if !mdbSearch.DeletionTimestamp.IsZero() {
 		if !controllerutil.ContainsFinalizer(mdbSearch, util.SearchMetricsForwarderFinalizer) {
 			return reconcile.Result{}, nil
+		}
+		// Keep the finalizer until the operator knows which cluster to clean up.
+		if reason := r.topology.InvalidReason(); reason != "" {
+			return r.updateMetricsForwarderStatus(ctx, mdbSearch, workflow.Invalid("cannot clean up the metrics forwarder: %s", reason), log)
 		}
 		st := r.reconcileCore(ctx, mdbSearch, memberClients, operatorClusterName, log)
 		if st.IsOK() {
@@ -236,8 +238,8 @@ func (r *MongoDBSearchMetricsForwarderReconciler) reconcileCore(ctx context.Cont
 		if deleting {
 			// An unsupported source has no project config to deregister hosts with;
 			// never hold the CR hostage on the finalizer for cleanup we cannot do.
-			if controllerutil.RemoveFinalizer(mdbSearch, util.SearchMetricsForwarderFinalizer) {
-				if err := r.kubeClient.Update(ctx, mdbSearch); err != nil {
+			if controllerutil.ContainsFinalizer(mdbSearch, util.SearchMetricsForwarderFinalizer) {
+				if err := r.patchFinalizer(ctx, mdbSearch, false); err != nil {
 					return workflow.Failed(fmt.Errorf("failed to remove finalizer for unsupported metrics forwarder source: %w", err))
 				}
 				return workflow.OK()
@@ -323,8 +325,7 @@ func (r *MongoDBSearchMetricsForwarderReconciler) reconcileCore(ctx context.Cont
 			return workflow.Failed(err)
 		}
 		if _, stateExists := currentState.Clusters[operatorClusterName]; !stateExists {
-			controllerutil.RemoveFinalizer(mdbSearch, util.SearchMetricsForwarderFinalizer)
-			if err := r.kubeClient.Update(ctx, mdbSearch); err != nil {
+			if err := r.patchFinalizer(ctx, mdbSearch, false); err != nil {
 				return workflow.Failed(fmt.Errorf("failed to remove finalizer after cleaning removed cluster %q: %w", operatorClusterName, err))
 			}
 		}
@@ -368,23 +369,17 @@ func (r *MongoDBSearchMetricsForwarderReconciler) reconcileCore(ctx context.Cont
 // cluster index pin (clusters[].index). Single-cluster: one item with ClusterName="" and
 // ClusterIndex=0. spec.clusters is validated non-empty, so the empty-clusters branch is a
 // defensive backstop only.
+//
+// Include unnamed work for deletion even in LocalOnly, where live validation rejects it.
 func (r *MongoDBSearchMetricsForwarderReconciler) buildClusterWorkList(search *searchv1.MongoDBSearch, memberClients map[string]kubernetesClient.Client, operatorClusterName string) []clusterWorkItem {
-	if operatorClusterName != "" {
-		if len(search.Spec.Clusters) == 0 {
-			return []clusterWorkItem{newClusterWorkItem(search, "", 0, r.kubeClient, memberClients, operatorClusterName)}
-		}
-		for _, c := range search.Spec.Clusters {
-			if c.Name == operatorClusterName {
-				return []clusterWorkItem{newClusterWorkItem(search, c.Name, c.ResolveIndex(), r.kubeClient, memberClients, operatorClusterName)}
-			}
-		}
-		return nil
-	}
 	if len(search.Spec.Clusters) == 0 {
 		return []clusterWorkItem{newClusterWorkItem(search, "", 0, r.kubeClient, memberClients, operatorClusterName)}
 	}
 	work := make([]clusterWorkItem, 0, len(search.Spec.Clusters))
 	for _, c := range search.Spec.Clusters {
+		if operatorClusterName != "" && c.Name != "" && c.Name != operatorClusterName {
+			continue
+		}
 		work = append(work, newClusterWorkItem(search, c.Name, c.ResolveIndex(), r.kubeClient, memberClients, operatorClusterName))
 	}
 	return work
@@ -1422,12 +1417,30 @@ func (r *MongoDBSearchMetricsForwarderReconciler) clearMetricsForwarderStatus(ct
 }
 
 func (r *MongoDBSearchMetricsForwarderReconciler) ensureFinalizer(ctx context.Context, search *searchv1.MongoDBSearch, log *zap.SugaredLogger) error {
-	if finalizerAdded := controllerutil.AddFinalizer(search, util.SearchMetricsForwarderFinalizer); finalizerAdded {
-		log.Info("Adding finalizer to the MongoDBSearch resource")
-		if err := r.kubeClient.Update(ctx, search); err != nil {
-			return err
-		}
+	if controllerutil.ContainsFinalizer(search, util.SearchMetricsForwarderFinalizer) {
+		return nil
 	}
+	log.Info("Adding finalizer to the MongoDBSearch resource")
+	return r.patchFinalizer(ctx, search, true)
+}
+
+func (r *MongoDBSearchMetricsForwarderReconciler) patchFinalizer(ctx context.Context, search *searchv1.MongoDBSearch, add bool) error {
+	// Patch a copy so neither the request nor the response overwrites a projected spec.
+	patched := search.DeepCopy()
+	var changed bool
+	if add {
+		changed = controllerutil.AddFinalizer(patched, util.SearchMetricsForwarderFinalizer)
+	} else {
+		changed = controllerutil.RemoveFinalizer(patched, util.SearchMetricsForwarderFinalizer)
+	}
+	if !changed {
+		return nil
+	}
+	if err := r.kubeClient.Patch(ctx, patched, client.MergeFromWithOptions(search, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	search.Finalizers = patched.Finalizers
+	search.ResourceVersion = patched.ResourceVersion
 	return nil
 }
 
@@ -1486,11 +1499,11 @@ func (r *MongoDBSearchMetricsForwarderReconciler) preDeletionCleanup(ctx context
 		return workflow.Failed(err)
 	}
 
-	if finalizerRemoved := controllerutil.RemoveFinalizer(search, util.SearchMetricsForwarderFinalizer); !finalizerRemoved {
+	if !controllerutil.ContainsFinalizer(search, util.SearchMetricsForwarderFinalizer) {
 		return workflow.Failed(fmt.Errorf("failed to remove finalizer"))
 	}
 
-	if err := r.kubeClient.Update(ctx, search); err != nil {
+	if err := r.patchFinalizer(ctx, search, false); err != nil {
 		return workflow.Failed(fmt.Errorf("failed to update resource with removed finalizer: %w", err))
 	}
 
@@ -1560,14 +1573,15 @@ func memberMongoDBSearchMetricsForwarderResourceWatches(r *MongoDBSearchMetricsF
 }
 
 // AddMongoDBSearchMetricsForwarderController registers the metrics forwarder controller with the manager.
-func AddMongoDBSearchMetricsForwarderController(ctx context.Context, mgr manager.Manager, defaultImage string, imagePullPolicy corev1.PullPolicy, memberClustersProvider *multicluster.Provider, clusterIdentity string, maxConcurrentReconciles int) error {
+func AddMongoDBSearchMetricsForwarderController(ctx context.Context, mgr manager.Manager, defaultImage string, imagePullPolicy corev1.PullPolicy, memberClustersProvider *multicluster.Provider, topology SearchTopology, maxConcurrentReconciles int) error {
 	r := newMongoDBSearchMetricsForwarderReconciler(
 		mgr.GetClient(),
 		defaultImage,
 		imagePullPolicy,
 		memberClustersProvider,
-		clusterIdentity,
+		topology.clusterName,
 	)
+	r.topology.invalid = topology.invalid
 	c, err := controller.New("mongodbsearchmetricsforwarder", mgr, controller.Options{
 		Reconciler:              r,
 		MaxConcurrentReconciles: maxConcurrentReconciles,
@@ -1579,10 +1593,14 @@ func AddMongoDBSearchMetricsForwarderController(ctx context.Context, mgr manager
 	if err := c.Watch(source.Kind[client.Object](mgr.GetCache(), &searchv1.MongoDBSearch{}, &handler.EnqueueRequestForObject{})); err != nil {
 		return err
 	}
-	for _, w := range centralMongoDBSearchMetricsForwarderResourceWatches(r) {
+	for _, w := range append(centralMongoDBSearchMetricsForwarderResourceWatches(r), localSearchConfigMapDeleteWatches(topology)...) {
 		if err := c.Watch(source.Kind[client.Object](mgr.GetCache(), w.obj, w.handler, w.predicates...)); err != nil {
 			return err
 		}
+	}
+
+	if !topology.usesMemberClusters() {
+		return nil
 	}
 
 	// Per-member-cluster resource watches follow member-cluster engagement: on every cluster

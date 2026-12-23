@@ -49,7 +49,7 @@ logging.getLogger("kubernetes.client.rest").setLevel(logging.WARNING)
 import kubernetes
 import kubernetes.client.rest
 import requests
-from kubernetes import client
+from kubernetes import client, config
 from kubetester import (
     create_or_update_configmap,
     delete_cluster_role,
@@ -69,6 +69,7 @@ from kubetester.kubetester import (
 from kubetester.kubetester import fixture as _fixture
 from kubetester.kubetester import (
     kube_config_proxy_url,
+    run_periodically,
     running_locally,
     wait_for_operator_pod_present,
     wait_for_operator_pod_restart,
@@ -1597,6 +1598,69 @@ def configure_multi_cluster_members(
         member_clusters, member_namespace, workload_namespaces, operator_cluster_scoped, operator_cluster_mongodb_role
     )
     generate_and_apply_member_registration(member_clusters, operator_namespace, central_cluster)
+
+
+def wait_for_registered_member_clusters(
+    namespace: str, expected_clusters: set[str], api_client: Optional[client.ApiClient] = None
+) -> None:
+    """Wait for exactly the expected logical cluster names to report Registered=True."""
+    api = client.CustomObjectsApi(api_client=api_client)
+
+    def registered() -> tuple[bool, str]:
+        members = api.list_namespaced_custom_object("operator.mongodb.com", "v1", namespace, "memberclusters")["items"]
+        names = {
+            member["spec"]["clusterName"]
+            for member in members
+            if any(
+                condition["type"] == "Registered"
+                and condition["status"] == "True"
+                and condition.get("observedGeneration") == member["metadata"]["generation"]
+                for condition in member.get("status", {}).get("conditions", [])
+            )
+        }
+        return names == expected_clusters, f"Expected registered clusters {expected_clusters}, found {names}"
+
+    run_periodically(registered, timeout=180, sleep_time=5, msg="member cluster registration")
+
+
+def register_own_cluster(operator: Operator) -> str:
+    """Apply self-registration, wait for the operator pod to load it, and return the cluster name."""
+    assert not local_operator(), "Self-registration requires a Kubernetes-managed operator pod"
+    _, current_context = config.list_kube_config_contexts()
+    assert (
+        current_context and current_context["name"] != LEGACY_CENTRAL_CLUSTER_NAME
+    ), "Expected a real kubeconfig context"
+    cluster = current_context["name"]
+    namespace, operator_name = operator.namespace, operator.name
+    assert operator_name is not None
+    api_client = operator.api_client
+
+    restarts = wait_for_operator_pod_present(namespace, operator_name, api_client=api_client)
+    configure_multi_cluster_members([cluster], namespace, namespace, cluster)
+    wait_for_operator_pod_restart(namespace, operator_name, restarts, api_client=api_client, retries=180)
+    operator.wait_for_operator_ready()
+    operator.wait_for_operator_webhook_ready()
+
+    # Make sure the current operator has registered the expected cluster.
+    _wait_for_member_cluster_registration_log(operator, cluster)
+    return cluster
+
+
+def _wait_for_member_cluster_registration_log(operator: Operator, cluster: str) -> None:
+    registration_message = f'Member cluster "{cluster}" registered'
+
+    def loaded_by_current_operator() -> bool:
+        pods = operator.list_operator_pods()
+        if len(pods) != 1:
+            return False
+        logs = KubernetesTester.read_pod_logs(
+            operator.namespace, pods[0].metadata.name, operator.name, api_client=operator.api_client
+        )
+        return registration_message in logs
+
+    run_periodically(
+        loaded_by_current_operator, timeout=180, sleep_time=5, msg=f"the current operator to register {cluster}"
+    )
 
 
 def get_api_servers_from_kubeconfig_secret(

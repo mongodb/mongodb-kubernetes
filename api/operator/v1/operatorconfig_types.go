@@ -73,6 +73,31 @@ type AutomaticRecoveryConfig struct {
 	Delay int `json:"delay,omitempty"`
 }
 
+// SearchMode controls how the MongoDBSearch controllers place work on clusters.
+// +kubebuilder:validation:Enum=Enabled;LocalOnly
+type SearchMode string
+
+const (
+	// SearchModeEnabled reconciles MongoDBSearch as a single-cluster or hub-and-spoke deployment,
+	// regardless of the operator's cluster identity or of which member clusters are registered.
+	SearchModeEnabled SearchMode = "Enabled"
+	// SearchModeLocalOnly runs one operator per cluster: each operator reconciles only the
+	// spec.clusters entry named after its own cluster identity, using its own Kubernetes client.
+	SearchModeLocalOnly SearchMode = "LocalOnly"
+)
+
+// SearchConfig contains MongoDBSearch settings.
+type SearchConfig struct {
+	// Mode controls how MongoDBSearch is reconciled. Enabled supports single-cluster and
+	// hub-and-spoke deployments: unnamed spec.clusters entries run on the operator's own cluster
+	// and named entries on their registered member clusters. LocalOnly runs one operator per
+	// cluster: each operator requires a cluster identity and reconciles only the named, indexed
+	// spec.clusters entry for its own cluster, using its own Kubernetes client.
+	// +optional
+	// +kubebuilder:default=Enabled
+	Mode SearchMode `json:"mode,omitempty"`
+}
+
 // OperatorConfigSpec defines the desired state of OperatorConfig.
 type OperatorConfigSpec struct {
 	// DefaultArchitecture sets the default container architecture for all managed workloads.
@@ -99,6 +124,10 @@ type OperatorConfigSpec struct {
 	// automation configuration.
 	// +optional
 	AutomaticRecovery *AutomaticRecoveryConfig `json:"automaticRecovery,omitempty"`
+
+	// Search contains MongoDBSearch settings.
+	// +optional
+	Search *SearchConfig `json:"search,omitempty"`
 }
 
 // OperatorConfig configures the behaviour of the MCK operator instance deployed in the same namespace.
