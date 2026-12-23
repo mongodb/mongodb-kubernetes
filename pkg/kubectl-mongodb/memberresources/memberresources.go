@@ -20,7 +20,7 @@ import (
 // memberTemplates are the chart templates rendered into the output, in order. Everything a
 // member cluster needs must be present:
 //
-//   - member-cluster-rbac.yaml: the member-specific resources — the member ServiceAccount
+//   - member-cluster-sa.yaml: the member-specific resources — the member ServiceAccount
 //     and token Secret (credentials), and mck-member-role-multicluster
 //     holding the rules the operator needs only because of multi-cluster operation
 //     (deletecollection cleanup; the serviceaccounts get self-read for the parked
@@ -46,7 +46,7 @@ import (
 // operator's own cluster is also configured as a member cluster. One render can be applied
 // to every member cluster.
 var memberTemplates = []string{
-	"member-cluster-rbac.yaml",
+	"member-cluster-sa.yaml",
 	"member-cluster-identity.yaml",
 	"operator-roles-base.yaml",
 	"database-roles.yaml",
