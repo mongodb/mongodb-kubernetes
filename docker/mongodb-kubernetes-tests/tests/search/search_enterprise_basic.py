@@ -16,7 +16,7 @@ from tests.common.search.movies_search_helper import SampleMoviesSearchHelper
 from tests.common.search.search_deployment_helper import SearchDeploymentHelper
 from tests.common.search.search_resource_names import mongot_statefulset_name
 from tests.common.search.search_tester import SearchTester
-from tests.conftest import register_own_cluster, wait_for_registered_member_clusters
+from tests.conftest import local_operator, register_own_cluster, wait_for_registered_member_clusters
 from tests.search.om_deployment import get_ops_manager
 
 logger = test_logger.get_test_logger(__name__)
@@ -163,6 +163,7 @@ def test_search_assert_search_query(sample_movies_helper: SampleMoviesSearchHelp
 
 
 @mark.e2e_search_enterprise_basic
+@mark.skipif(local_operator(), reason="Self-registration requires a Kubernetes-managed operator pod")
 def test_search_reconciles_after_own_cluster_registration(
     namespace: str, default_operator: Operator, mdbs: MongoDBSearch, sample_movies_helper: SampleMoviesSearchHelper
 ):

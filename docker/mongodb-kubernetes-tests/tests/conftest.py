@@ -1623,7 +1623,8 @@ def wait_for_registered_member_clusters(
 
 
 def register_own_cluster(operator: Operator) -> str:
-    """Apply the operator's own cluster registration and return its logical cluster name."""
+    """Apply self-registration, wait for the operator pod to load it, and return the cluster name."""
+    assert not local_operator(), "Self-registration requires a Kubernetes-managed operator pod"
     _, current_context = config.list_kube_config_contexts()
     assert (
         current_context and current_context["name"] != LEGACY_CENTRAL_CLUSTER_NAME
@@ -1633,17 +1634,14 @@ def register_own_cluster(operator: Operator) -> str:
     assert operator_name is not None
     api_client = operator.api_client
 
-    restarts = (
-        None if local_operator() else wait_for_operator_pod_present(namespace, operator_name, api_client=api_client)
-    )
+    restarts = wait_for_operator_pod_present(namespace, operator_name, api_client=api_client)
     configure_multi_cluster_members([cluster], namespace, namespace, cluster)
     wait_for_operator_pod_restart(namespace, operator_name, restarts, api_client=api_client, retries=180)
     operator.wait_for_operator_ready()
     operator.wait_for_operator_webhook_ready()
 
-    if restarts is not None:
-        # Make sure the current operator has registered the expected cluster.
-        _wait_for_member_cluster_registration_log(operator, cluster)
+    # Make sure the current operator has registered the expected cluster.
+    _wait_for_member_cluster_registration_log(operator, cluster)
     return cluster
 
 

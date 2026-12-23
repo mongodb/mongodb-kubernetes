@@ -28,7 +28,7 @@ from tests.common.search.search_resource_names import (
     metrics_forwarder_state_configmap_name,
     mongot_statefulset_name,
 )
-from tests.conftest import register_own_cluster, wait_for_registered_member_clusters
+from tests.conftest import local_operator, register_own_cluster, wait_for_registered_member_clusters
 from tests.constants import METRICS_FORWARDER_SA_NAME
 from tests.search.om_deployment import get_ops_manager
 
@@ -164,20 +164,19 @@ def test_metrics_forwarder_status(om: MongoDBOpsManager, mdbs: MongoDBSearch):
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
-def test_scaling_updates_hosts_after_own_cluster_registration(
-    default_operator: Operator, om: MongoDBOpsManager, mdbs: MongoDBSearch
-):
-    clusters = mdbs["spec"]["clusters"]
-    assert (
-        len(clusters) == 1 and "name" not in clusters[0] and "index" not in clusters[0]
-    ), f"This test requires a fixture with one unnamed, unindexed Search cluster entry: {clusters}"
+def test_scaling_updates_hosts(default_operator: Operator, om: MongoDBOpsManager, mdbs: MongoDBSearch):
+    before_registration = None
+    if not local_operator():
+        clusters = mdbs["spec"]["clusters"]
+        assert (
+            len(clusters) == 1 and "name" not in clusters[0] and "index" not in clusters[0]
+        ), f"This test requires a fixture with one unnamed, unindexed Search cluster entry: {clusters}"
 
-    sts_name = mongot_statefulset_name(mdbs.name)
-    original_uid = get_statefulset(mdbs.namespace, sts_name).metadata.uid
-    own_cluster = register_own_cluster(default_operator)
-    wait_for_registered_member_clusters(mdbs.namespace, {own_cluster}, api_client=default_operator.api_client)
+        before_registration = get_statefulset(mdbs.namespace, mongot_statefulset_name(mdbs.name))
+        own_cluster = register_own_cluster(default_operator)
+        wait_for_registered_member_clusters(mdbs.namespace, {own_cluster}, api_client=default_operator.api_client)
+
     tester = om.get_om_tester(project_name=MDB_RESOURCE_NAME)
-
     mdbs.load()
     mdbs["spec"]["clusters"][0]["replicas"] = 3
     mdbs.update()
@@ -189,9 +188,11 @@ def test_scaling_updates_hosts_after_own_cluster_registration(
     mdbs.assert_reaches_phase(Phase.Running, timeout=300)
     tester.assert_mongot_hosts_converged(mdbs.mongot_pod_hostnames())
     mdbs.assert_cluster_statuses(expected_count=1, expect_managed_lb=True, expect_metrics_forwarder=True)
-    assert (
-        get_statefulset(mdbs.namespace, sts_name).metadata.uid == original_uid
-    ), "Day 2 setup must not recreate the mongot StatefulSet"
+    if before_registration is not None:
+        after_scaling = get_statefulset(mdbs.namespace, before_registration.metadata.name)
+        assert (
+            after_scaling.metadata.uid == before_registration.metadata.uid
+        ), "Day 2 setup must not recreate the mongot StatefulSet"
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
