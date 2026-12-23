@@ -132,11 +132,11 @@ func parseRenderedRBAC(t *testing.T, manifest string) renderedRBAC {
 			continue
 		}
 		switch {
-		case strings.HasSuffix(obj.GetName(), "cluster-telemetry"):
+		case strings.HasSuffix(obj.GetName(), ":telemetry:mongodb"):
 			rbac.telemetry = true
-		case strings.HasSuffix(obj.GetName(), "cluster-mongodb-role"):
+		case strings.HasSuffix(obj.GetName(), ":clustermongodbrole:mongodb"):
 			rbac.clusterMongoRole = true
-		case strings.HasSuffix(obj.GetName(), "role-multicluster") && (obj.GetKind() == "Role" || obj.GetKind() == "ClusterRole"):
+		case strings.HasSuffix(obj.GetName(), ":operator:mongodb") && (obj.GetKind() == "Role" || obj.GetKind() == "ClusterRole"):
 			rbac.operatorRoleKind = obj.GetKind()
 		}
 	}
