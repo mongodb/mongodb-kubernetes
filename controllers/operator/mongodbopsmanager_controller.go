@@ -352,6 +352,49 @@ func (r *OpsManagerReconcilerHelper) getClusterSpecOMItem(clusterName string) om
 	return r.opsManager.GetClusterSpecList()[idx]
 }
 
+// patchExistingAppDBCABundleHash sets appDBCABundleHash on Ops Manager StatefulSets that already
+// exist. It does not create a StatefulSet and does not change the pod spec. A missing StatefulSet
+// is a first install. A missing bundle hash means the AppDB does not use a managed CA.
+func (r *OpsManagerReconciler) patchExistingAppDBCABundleHash(ctx context.Context, opsManager *omv1.MongoDBOpsManager, helper *OpsManagerReconcilerHelper, log *zap.SugaredLogger) error {
+	if opsManager.Spec.AppDB == nil || !opsManager.Spec.AppDB.GetSecurity().IsManagedCertificateEnabled() {
+		return nil
+	}
+	for _, memberCluster := range helper.getHealthyMemberClusters() {
+		// Read the hash from this cluster. The central bundle can be newer than the copy
+		// replicated here. Patching the central hash first rolls Ops Manager onto a CA file
+		// this cluster does not have yet.
+		hash, _, err := certs.ReadManagedCABundleHashes(ctx, memberCluster.Client, opsManager.Spec.AppDB.Name(), opsManager.Namespace, false)
+		if hash == "" {
+			// NotFound is a bundle this cluster does not have yet. A missing latestHash key is
+			// the same state. Any other error fails the reconcile instead of looking like a skip.
+			if err == nil || apiErrors.IsNotFound(err) || strings.Contains(err.Error(), "not present in ConfigMap") {
+				continue
+			}
+			return err
+		}
+		name := helper.OpsManagerStatefulSetNameForMemberCluster(memberCluster)
+		sts, err := memberCluster.Client.GetStatefulSet(ctx, kube.ObjectKey(opsManager.Namespace, name))
+		if apiErrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if sts.Spec.Template.Annotations[construct.AppDBCABundleHashAnnotation] == hash {
+			continue
+		}
+		if sts.Spec.Template.Annotations == nil {
+			sts.Spec.Template.Annotations = map[string]string{}
+		}
+		sts.Spec.Template.Annotations[construct.AppDBCABundleHashAnnotation] = hash
+		if _, err := memberCluster.Client.UpdateStatefulSet(ctx, sts); err != nil {
+			return xerrors.Errorf("set AppDB CA bundle hash on %s: %w", name, err)
+		}
+		log.Infof("Set %s appDBCABundleHash to %s", name, hash)
+	}
+	return nil
+}
+
 func (r *OpsManagerReconcilerHelper) OpsManagerStatefulSetNameForMemberCluster(memberCluster multicluster.MemberCluster) string {
 	if memberCluster.Legacy {
 		return r.opsManager.Name
@@ -498,6 +541,13 @@ func (r *OpsManagerReconciler) Reconcile(ctx context.Context, request reconcile.
 	// 1. Reconcile AppDB
 	result, err := appDbReconciler.ReconcileAppDB(ctx, opsManager)
 	if err != nil || (result != emptyResult && result != retryResult) {
+		// A not-ready AppDB returns here and skips the Ops Manager reconcile below. Patch only
+		// the bundle-hash annotation on an Ops Manager StatefulSet that already exists, so a CA
+		// rotation does not leave the pod template on the old hash for the whole AppDB roll.
+		// A missing StatefulSet is a first install. There is nothing to patch.
+		if patchErr := r.patchExistingAppDBCABundleHash(ctx, opsManager, opsManagerReconcilerHelper, log); patchErr != nil {
+			return r.updateStatus(ctx, opsManager, workflow.Failed(patchErr), log, opsManagerExtraStatusParams)
+		}
 		return result, err
 	}
 
@@ -505,7 +555,6 @@ func (r *OpsManagerReconciler) Reconcile(ctx context.Context, request reconcile.
 	if err != nil {
 		return r.updateStatus(ctx, opsManager, workflow.Failed(err), log, opsManagerExtraStatusParams)
 	}
-
 	initOpsManagerImage := images.ContainerImage(r.imageUrls, util.InitOpsManagerImageUrl, r.initOpsManagerImageVersion)
 	opsManagerImage := images.ContainerImage(r.imageUrls, util.OpsManagerImageUrl, opsManager.Spec.Version)
 
