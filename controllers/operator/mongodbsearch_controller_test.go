@@ -428,6 +428,41 @@ func TestMongoDBSearchDeploymentWatchesRouteLifecycleEvents(t *testing.T) {
 	}
 }
 
+func TestLocalSearchConfigMapWatchOnlyEnqueuesOwnedDeletes(t *testing.T) {
+	require.Empty(t, localSearchConfigMapDeleteWatches(NewSearchTopology(operatorv1.SearchModeEnabled, "cluster-a")))
+	watches := localSearchConfigMapDeleteWatches(NewSearchTopology(operatorv1.SearchModeLocalOnly, "cluster-a"))
+	require.Len(t, watches, 1)
+	w := watches[0]
+	require.IsType(t, &corev1.ConfigMap{}, w.obj)
+	require.Len(t, w.predicates, 1)
+	p := w.predicates[0]
+
+	search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
+	owned := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name:      "envoy-config",
+		Namespace: search.Namespace,
+		Labels:    khandler.SearchOwnershipLabels(search, "", searchProxyComponent),
+	}}
+	updated := owned.DeepCopy()
+	updated.Data = map[string]string{"cds.json": "{}"}
+	unowned := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "user-config", Namespace: search.Namespace}}
+
+	assert.False(t, p.Create(event.CreateEvent{Object: owned}))
+	assert.False(t, p.Update(event.UpdateEvent{ObjectOld: owned, ObjectNew: updated}), "Envoy ConfigMap edits must not trigger repair")
+	assert.False(t, p.Delete(event.DeleteEvent{Object: unowned}))
+	deleted := event.DeleteEvent{Object: owned}
+	require.True(t, p.Delete(deleted))
+
+	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	defer q.ShutDown()
+	w.handler.Delete(t.Context(), deleted, q)
+	require.Equal(t, 1, q.Len())
+	req, shutdown := q.Get()
+	require.False(t, shutdown)
+	assert.Equal(t, search.NamespacedName(), req.NamespacedName)
+	q.Done(req)
+}
+
 func TestRegisterTLSResourceWatchesIncludesShardedMemberDependencies(t *testing.T) {
 	reconciler, _ := newSearchReconciler(nil)
 	search := newMongoDBSearch("search", mock.TestNamespace, "")

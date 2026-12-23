@@ -473,6 +473,21 @@ type mongoDBSearchResourceWatch struct {
 	predicates []predicate.Predicate
 }
 
+func localSearchConfigMapDeleteWatches(topology SearchTopology) []mongoDBSearchResourceWatch {
+	if topology.clusterName == "" {
+		return nil
+	}
+
+	deletes := watch.PredicatesForMultiClusterSearchResource()
+	deletes.CreateFunc = func(event.CreateEvent) bool { return false }
+	deletes.UpdateFunc = func(event.UpdateEvent) bool { return false }
+	return []mongoDBSearchResourceWatch{{
+		obj:        &corev1.ConfigMap{},
+		handler:    handler.EnqueueRequestsFromMapFunc(khandler.EnqueueMemberClusterObjectToSearch),
+		predicates: []predicate.Predicate{deletes},
+	}}
+}
+
 func centralMongoDBSearchResourceWatches(r *MongoDBSearchReconciler) []mongoDBSearchResourceWatch {
 	searchOwnerHandler := handler.EnqueueRequestsFromMapFunc(khandler.EnqueueMemberClusterObjectToSearch)
 	searchOwnerPredicates := []predicate.Predicate{watch.PredicatesForMultiClusterSearchResource()}
@@ -675,7 +690,7 @@ func AddMongoDBSearchController(
 		return err
 	}
 
-	for _, w := range centralMongoDBSearchResourceWatches(r) {
+	for _, w := range append(centralMongoDBSearchResourceWatches(r), localSearchConfigMapDeleteWatches(topology)...) {
 		if err := c.Watch(source.Kind[client.Object](mgr.GetCache(), w.obj, w.handler, w.predicates...)); err != nil {
 			return xerrors.Errorf("failed to set MongoDBSearch central watch for %T: %w", w.obj, err)
 		}

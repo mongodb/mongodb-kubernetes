@@ -1593,7 +1593,7 @@ func AddMongoDBSearchMetricsForwarderController(ctx context.Context, mgr manager
 	if err := c.Watch(source.Kind[client.Object](mgr.GetCache(), &searchv1.MongoDBSearch{}, &handler.EnqueueRequestForObject{})); err != nil {
 		return err
 	}
-	for _, w := range centralMongoDBSearchMetricsForwarderResourceWatches(r) {
+	for _, w := range append(centralMongoDBSearchMetricsForwarderResourceWatches(r), localSearchConfigMapDeleteWatches(topology)...) {
 		if err := c.Watch(source.Kind[client.Object](mgr.GetCache(), w.obj, w.handler, w.predicates...)); err != nil {
 			return err
 		}
