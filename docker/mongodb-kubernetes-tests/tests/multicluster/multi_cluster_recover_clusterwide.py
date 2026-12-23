@@ -174,9 +174,8 @@ def test_delete_cluster_role_and_binding(
 
     # Operator base cluster-scoped RBAC on the central cluster (Helm, operator.name-based).
     central_role_names = [
-        MULTI_CLUSTER_OPERATOR_NAME,
-        f"{MULTI_CLUSTER_OPERATOR_NAME}-cluster-telemetry",
-        f"{MULTI_CLUSTER_OPERATOR_NAME}-{namespace}-cluster-telemetry-binding",
+        f"mck:base:operator:{namespace}:{MULTI_CLUSTER_OPERATOR_NAME}",
+        f"mck:base:telemetry:{namespace}:{MULTI_CLUSTER_OPERATOR_NAME}",
     ]
     for name in central_role_names:
         delete_cluster_role(name, central_cluster_client)

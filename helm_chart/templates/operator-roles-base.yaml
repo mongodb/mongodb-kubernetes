@@ -42,6 +42,8 @@ One Role per namespace: only a cluster-wide operator renders a ClusterRole.
 {{- if has "*" $watchNamespace -}}
     {{- $roleScope = "ClusterRole" -}}
     {{- $watchNamespace = list "*" -}}
+    {{- /* Cluster-scoped names must be unique per operator namespace. */ -}}
+    {{- $name = include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "operator") -}}
 {{- end -}}
 
 {{- range $idx, $namespace := $watchNamespace }}

@@ -16,15 +16,15 @@ tests:
         documentIndex: 1
       - equal:
           path: metadata.name
-          value: mongodb-kubernetes-operator-NAMESPACE-webhook-cr
+          value: mck:base:webhook:NAMESPACE:mongodb-kubernetes-operator
         documentIndex: 0
       - equal:
           path: metadata.name
-          value: mongodb-kubernetes-operator-NAMESPACE-webhook-crb
+          value: mck:base:webhook:NAMESPACE:mongodb-kubernetes-operator
         documentIndex: 1
       - equal:
           path: roleRef.name
-          value: mongodb-kubernetes-operator-NAMESPACE-webhook-cr
+          value: mck:base:webhook:NAMESPACE:mongodb-kubernetes-operator
         documentIndex: 1
 
   # Test that different installations get unique names (prevents conflicts)
@@ -38,13 +38,13 @@ tests:
     asserts:
       - equal:
           path: metadata.name
-          value: my-operator-custom-ns-webhook-cr
+          value: mck:base:webhook:custom-ns:my-operator
         documentIndex: 0
       - equal:
           path: metadata.name
-          value: my-operator-custom-ns-webhook-crb
+          value: mck:base:webhook:custom-ns:my-operator
         documentIndex: 1
       - equal:
           path: roleRef.name
-          value: my-operator-custom-ns-webhook-cr
+          value: mck:base:webhook:custom-ns:my-operator
         documentIndex: 1
