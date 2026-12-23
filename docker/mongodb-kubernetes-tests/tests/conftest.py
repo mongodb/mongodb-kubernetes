@@ -94,7 +94,7 @@ from tests.constants import (
     OFFICIAL_OPERATOR_IMAGE_NAME,
     OPERATOR_NAME,
 )
-from tests.multicluster import prepare_multi_cluster_namespaces
+from tests.multicluster import member_cluster_rbac_names, prepare_multi_cluster_namespaces
 
 KubernetesTester.load_configuration()
 
@@ -797,8 +797,9 @@ def multi_cluster_operator_no_cluster_mongodb_roles(
 
     # The opt-in ClusterMongoDBRole RBAC is applied out-of-band with kubectl (not Helm), so a Helm
     # reinstall leaves it behind; delete it explicitly so the operator starts with the feature off.
-    delete_cluster_role_binding("mck-member-cluster-mongodb-role-binding", api_client=central_cluster_client)
-    delete_cluster_role("mck-member-cluster-mongodb-role", api_client=central_cluster_client)
+    rbac_names = member_cluster_rbac_names(namespace)
+    delete_cluster_role_binding(rbac_names.clustermongodbrole_cluster_role, api_client=central_cluster_client)
+    delete_cluster_role(rbac_names.clustermongodbrole_cluster_role, api_client=central_cluster_client)
 
     return _install_multi_cluster_operator(
         namespace,

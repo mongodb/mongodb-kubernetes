@@ -68,7 +68,9 @@ type resourceNames struct {
 	// Telemetry RBAC, rendered by the dual-mode operator-roles-telemetry.yaml unless
 	// operatorTelemetry is false.
 	telemetryClusterRole string
-	telemetryBinding     string
+
+	// ClusterMongoDBRole RBAC, rendered only when operatorClusterMongoDBRole is true.
+	clusterMongoDBRoleClusterRole string
 
 	// Database-workload RBAC, also named mck-member-* in
 	// member mode so it is additive to the base installation's fixed-name workload RBAC.
@@ -88,8 +90,9 @@ func expectedNames(operatorNamespace string) resourceNames {
 		operatorToken: prefix + "token",
 		operatorRole:  "mck:member:operator:" + operatorNamespace,
 
-		telemetryClusterRole: prefix + "cluster-telemetry",
-		telemetryBinding:     prefix + "cluster-telemetry-binding",
+		telemetryClusterRole: "mck:member:telemetry:" + operatorNamespace,
+
+		clusterMongoDBRoleClusterRole: "mck:member:clustermongodbrole:" + operatorNamespace,
 
 		workloadAppdbSA:      prefix + "appdb",
 		workloadDatabaseSA:   prefix + "database-pods",
@@ -142,7 +145,7 @@ func workloadResources(n resourceNames, namespaces ...string) []resourceID {
 func telemetryResources(n resourceNames) []resourceID {
 	return []resourceID{
 		{Kind: "ClusterRole", Name: n.telemetryClusterRole, Namespace: ""},
-		{Kind: "ClusterRoleBinding", Name: n.telemetryBinding, Namespace: ""},
+		{Kind: "ClusterRoleBinding", Name: n.telemetryClusterRole, Namespace: ""},
 	}
 }
 
@@ -386,33 +389,33 @@ func TestRender_OperatorRoleRules(t *testing.T) {
 
 func TestRender_ClusterMongoDBRole(t *testing.T) {
 	const memberNs = "mongodb"
-	const roleName = "mck-member-cluster-mongodb-role"
-	const bindingName = "mck-member-cluster-mongodb-role-binding"
+	n := expectedNames(memberNs)
+	// The ClusterRole and its ClusterRoleBinding share one name.
+	roleName := n.clusterMongoDBRoleClusterRole
+	bindingName := roleName
 
 	out, err := Render("test-cluster", memberNs, []string{memberNs}, false, true, false, "")
 	require.NoError(t, err, "render failed")
 	for _, r := range parseResources(t, out) {
-		assert.NotContains(t, r.GetName(), "cluster-mongodb-role", "%s/%s rendered without operatorClusterMongoDBRole", r.GetKind(), r.GetName())
+		assert.NotContains(t, r.GetName(), "clustermongodbrole", "%s/%s rendered without operatorClusterMongoDBRole", r.GetKind(), r.GetName())
 	}
 
 	out, err = Render("test-cluster", memberNs, []string{memberNs}, false, true, true, "")
 	require.NoError(t, err, "render failed")
-	byName := map[string]*unstructured.Unstructured{}
+	byKindAndName := map[string]*unstructured.Unstructured{}
 	for _, r := range parseResources(t, out) {
-		byName[r.GetName()] = r
+		byKindAndName[r.GetKind()+"/"+r.GetName()] = r
 	}
-	require.Contains(t, byName, roleName, "rendered resources missing %s", roleName)
-	require.Contains(t, byName, bindingName, "rendered resources missing %s", bindingName)
+	require.Contains(t, byKindAndName, "ClusterRole/"+roleName, "rendered resources missing ClusterRole %s", roleName)
+	require.Contains(t, byKindAndName, "ClusterRoleBinding/"+bindingName, "rendered resources missing ClusterRoleBinding %s", bindingName)
 
-	role := byName[roleName]
-	assert.Equal(t, "ClusterRole", role.GetKind())
+	role := byKindAndName["ClusterRole/"+roleName]
 	assert.NotEmpty(t, role.GetAnnotations()["mongodb.com/rbac-version"], "%s missing mongodb.com/rbac-version annotation", roleName)
 	assert.ElementsMatch(t, []rbacRule{
 		{apiGroups: []string{"mongodb.com"}, resources: []string{"clustermongodbroles"}, verbs: []string{"get", "list", "watch"}},
 	}, rulesOf(t, role), "%s rules", roleName)
 
-	binding := byName[bindingName]
-	assert.Equal(t, "ClusterRoleBinding", binding.GetKind())
+	binding := byKindAndName["ClusterRoleBinding/"+bindingName]
 	assert.NotEmpty(t, binding.GetAnnotations()["mongodb.com/rbac-version"], "%s missing mongodb.com/rbac-version annotation", bindingName)
 	roleRefName, found, err := unstructured.NestedString(binding.Object, "roleRef", "name")
 	require.NoError(t, err)
@@ -427,6 +430,39 @@ func TestRender_ClusterMongoDBRole(t *testing.T) {
 	assert.Equal(t, "ServiceAccount", subject["kind"])
 	assert.Equal(t, "mck-member-sa", subject["name"])
 	assert.Equal(t, memberNs, subject["namespace"])
+}
+
+// TestRender_ClusterScopedNamesDoNotCollide renders installs whose namespaces look like a purpose
+// of another install's names and asserts that no object is rendered twice.
+func TestRender_ClusterScopedNamesDoNotCollide(t *testing.T) {
+	installs := []struct {
+		namespace                  string
+		operatorClusterScoped      bool
+		operatorClusterMongoDBRole bool
+	}{
+		{namespace: "data", operatorClusterMongoDBRole: true},
+		{namespace: "clustermongodbrole", operatorClusterScoped: true, operatorClusterMongoDBRole: true},
+		{namespace: "telemetry", operatorClusterScoped: true},
+		{namespace: "operator", operatorClusterScoped: true},
+	}
+
+	seen := map[string]string{}
+	clusterScoped := 0
+	for _, install := range installs {
+		out, err := Render("test-cluster", install.namespace, []string{install.namespace}, install.operatorClusterScoped, true, install.operatorClusterMongoDBRole, "")
+		require.NoError(t, err, "render failed for namespace %q", install.namespace)
+		for _, r := range parseResources(t, out) {
+			if r.GetNamespace() == "" {
+				clusterScoped++
+			}
+			key := r.GetKind() + "/" + r.GetNamespace() + "/" + r.GetName()
+			if prev, dup := seen[key]; dup {
+				assert.Failf(t, "duplicate object", "%s rendered for namespaces %q and %q", key, prev, install.namespace)
+			}
+			seen[key] = install.namespace
+		}
+	}
+	assert.Positive(t, clusterScoped, "no cluster-scoped objects were rendered, the check would be vacuous")
 }
 
 // TestRender_ImagePullSecrets asserts that a non-empty imagePullSecrets argument is set on
@@ -550,6 +586,7 @@ func TestHelmTemplateParity(t *testing.T) {
 			"--set", "memberCluster.clusterScoped=false",
 			"--set", "memberCluster.workloadNamespaces[0]=mongodb",
 			"--set", "operator.namespace=mongodb",
+			"--set", "memberCluster.clusterMongoDBRole=true",
 			"--set", "operator.telemetry.installClusterRole=true",
 			"--show-only", showOnly,
 		)
@@ -559,7 +596,7 @@ func TestHelmTemplateParity(t *testing.T) {
 		return stdout.String()
 	}
 
-	embeddedOut, err := Render("test-cluster", "mongodb", []string{"mongodb"}, false, true, false, "")
+	embeddedOut, err := Render("test-cluster", "mongodb", []string{"mongodb"}, false, true, true, "")
 	require.NoError(t, err, "embedded render failed")
 	embeddedResources := parseResources(t, embeddedOut)
 
@@ -601,7 +638,12 @@ func TestHelmTemplateParity(t *testing.T) {
 			template: "templates/operator-roles-telemetry.yaml",
 			names: map[string]bool{
 				names.telemetryClusterRole: true,
-				names.telemetryBinding:     true,
+			},
+		},
+		{
+			template: "templates/operator-roles-clustermongodbroles.yaml",
+			names: map[string]bool{
+				names.clusterMongoDBRoleClusterRole: true,
 			},
 		},
 	} {

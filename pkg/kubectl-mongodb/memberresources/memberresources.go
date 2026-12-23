@@ -31,10 +31,10 @@ import (
 //   - database-roles.yaml: RBAC for the MongoDB pods. Dual-mode; in member mode it renders
 //     member-scoped names (mck-member-*).
 //   - operator-roles-telemetry.yaml: telemetry ClusterRole/ClusterRoleBinding. Dual-mode; in
-//     member mode it renders mck-member-cluster-telemetry bound to the member
+//     member mode it renders the member-scoped ClusterRole bound to the member
 //     SA. Renders to nothing when operatorTelemetry is false (installClusterRole gate).
 //   - operator-roles-clustermongodbroles.yaml: member-only (renders nothing in base
-//     mode); in member mode renders mck-member-cluster-mongodb-role bound to the member
+//     mode); in member mode renders the member-scoped ClusterRole bound to the member
 //     SA when operatorClusterMongoDBRole is true.
 //
 // All member resources use distinct member-specific naming (mck-member-*, mck:member:*) so
