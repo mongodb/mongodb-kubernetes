@@ -405,6 +405,9 @@ bundle: manifests kustomize
 	$(KUSTOMIZE) build config/manifests | operator-sdk generate bundle -q --overwrite --version $(VERSION) $(BUNDLE_METADATA_OPTS)\
 		--channels=stable --default-channel=stable\
 		--output-dir ./bundle/$(VERSION)/
+	# OLM stores each bundle file as a ConfigMap key, which cannot contain ':' (used in the RBAC object names),
+	# otherwise unpacking the bundle fails. Only the file names change, not the object names.
+	find ./bundle/$(VERSION)/manifests -name '*:*' | while read -r f; do mv -f "$$f" "$$(dirname "$$f")/$$(basename "$$f" | tr ':' '-')"; done
 	operator-sdk bundle validate ./bundle/$(VERSION)
 
 
