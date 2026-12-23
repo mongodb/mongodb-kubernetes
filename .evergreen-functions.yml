@@ -26,7 +26,7 @@ variables:
       - github_pr_head_branch
       - image_name
       - is_patch
-      - mdb_custom_agent_url
+      - MDB_CUSTOM_AGENT_URL
       - mdb_mongodb_proxy_image
       - mms_eng_test_aws_access_key
       - mms_eng_test_aws_region
@@ -127,7 +127,7 @@ functions:
       working_dir: src/github.com/mongodb/mongodb-kubernetes
       env:
         PARENT_PATCH_ID: ${parent_patch_id}
-        MDB_CUSTOM_AGENT_URL: ${mdb_custom_agent_url}
+        MDB_CUSTOM_AGENT_URL: ${MDB_CUSTOM_AGENT_URL}
       binary: scripts/evergreen/check_custom_agent_url.sh
 
   "clone":
@@ -712,7 +712,6 @@ functions:
           FLAGS: ${flags}
           AGENT_VERSION_OVERRIDE: ${agent_version}
           AGENT_TOOLS_VERSION: ${agent_tools_version}
-          MDB_CUSTOM_AGENT_URL: ${mdb_custom_agent_url}
           OM_DOWNLOAD_URL: ${om_download_url}
           OM_VERSION_OVERRIDE: ${om_version}
 
@@ -877,10 +876,9 @@ functions:
           - revision_order_id
           - AI_MONGODB_EMBEDDING_INDEXING_KEY
           - AI_MONGODB_EMBEDDING_QUERY_KEY
+          - MDB_CUSTOM_AGENT_URL
         add_to_path:
           - ${workdir}/bin
-        env:
-          MDB_CUSTOM_AGENT_URL: ${mdb_custom_agent_url}
         binary: scripts/evergreen/e2e/e2e.sh
 
   # wt-ctl worktrees with devcontainers on the task host: kind clusters and, with e2e_marker, one e2e marker run in the
@@ -919,13 +917,13 @@ functions:
           - github_pr_number
           - project_identifier
           - revision_order_id
+          - MDB_CUSTOM_AGENT_URL
         add_to_path:
           - ${workdir}/bin
         env:
           PERF_TASK_DEPLOYMENTS: ${PERF_TASK_DEPLOYMENTS}
           PERF_TASK_REPLICAS: ${PERF_TASK_REPLICAS}
           TEST_NAME_OVERRIDE: ${TEST_NAME_OVERRIDE}
-          MDB_CUSTOM_AGENT_URL: ${mdb_custom_agent_url}
         binary: scripts/evergreen/e2e/e2e.sh
 
   test_golang_unit:
@@ -1169,4 +1167,3 @@ functions:
           - HONEYCOMB_API_KEY
           - version_id
         binary: scripts/dev/run_python.sh scripts/evergreen/notify_master_failures.py
-
