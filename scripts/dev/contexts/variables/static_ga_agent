@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-if [[ "${MDB_STATIC_GA_INTERNAL:-false}" != "true" ]]; then
+if [[ "${MDB_STATIC_GA_INTERNAL:-false}" != "true" || -n "${MDB_CUSTOM_AGENT_URL:-}" ]]; then
   return 0
 fi
 

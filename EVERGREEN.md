@@ -76,12 +76,12 @@ Adjust probe/hook params to match **`release.json`** if your project does not se
 
 ### Custom agent URL
 
-Pass `mdb_custom_agent_url` to override the agent version in all e2e variants (static and non-static). The URL must
+Pass `MDB_CUSTOM_AGENT_URL` to override the agent version in all e2e variants (static and non-static). The URL must
 point to a `.tar.gz` agent tarball; the version is extracted from the filename. No `release.json` changes are needed.
 
 ```shell
 evergreen patch -p mongodb-kubernetes -a pr_patch -d "Test custom agent" -f -y -u --path .evergreen.yml \
-  --param mdb_custom_agent_url=https://example.com/mongodb-mms-automation-agent-108.0.26.9047-1.rhel8_x86_64.tar.gz
+  --param MDB_CUSTOM_AGENT_URL=https://example.com/mongodb-mms-automation-agent-108.0.26.9047-1.rhel8_x86_64.tar.gz
 ```
 
 ### Custom Ops Manager image

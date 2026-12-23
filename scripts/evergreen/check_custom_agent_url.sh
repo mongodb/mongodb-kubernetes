@@ -4,8 +4,8 @@
 set -Eeou pipefail
 
 if [[ -n "${PARENT_PATCH_ID:-}" && -z "${MDB_CUSTOM_AGENT_URL:-}" ]]; then
-  echo "ERROR: this patch was created by parent patch ${PARENT_PATCH_ID}, but mdb_custom_agent_url is empty."
-  echo "The parent agent build produced no tarball, or its branch does not pass mdb_custom_agent_url yet."
+  echo "ERROR: this patch was created by parent patch ${PARENT_PATCH_ID}, but MDB_CUSTOM_AGENT_URL is empty."
+  echo "The parent agent build produced no tarball, or its branch does not pass MDB_CUSTOM_AGENT_URL."
   echo "Refusing to run against the release agent. Fix the parent agent build and retrigger."
   exit 1
 fi
