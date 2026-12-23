@@ -60,16 +60,10 @@ func kindNames(rs []*unstructured.Unstructured) []string {
 // they keep isolating the operator RBAC from the workload RBAC once the workload names also
 // become member-scoped.
 type resourceNames struct {
-	// Operator member RBAC, named mck-member-*: two roles,
-	// each with its own binding(s). role-base (the operator's shared
-	// workload-management rules, operator-roles-base.yaml) and role-multicluster (rules
-	// needed only for multi-cluster operation, member-cluster-sa.yaml).
-	operatorSA              string
-	operatorToken           string
-	roleBase                string
-	roleBaseBinding         string
-	roleMulticluster        string
-	roleMulticlusterBinding string
+	// Operator member RBAC: the operator role and its binding(s) share one name.
+	operatorSA    string
+	operatorToken string
+	operatorRole  string
 
 	// Telemetry RBAC, rendered by the dual-mode operator-roles-telemetry.yaml unless
 	// operatorTelemetry is false.
@@ -87,15 +81,12 @@ type resourceNames struct {
 	workloadMetricsForwarder string
 }
 
-func expectedNames() resourceNames {
+func expectedNames(operatorNamespace string) resourceNames {
 	const prefix = "mck-member-"
 	return resourceNames{
-		operatorSA:              prefix + "sa",
-		operatorToken:           prefix + "token",
-		roleBase:                prefix + "role-base",
-		roleBaseBinding:         prefix + "role-base-binding",
-		roleMulticluster:        prefix + "role-multicluster",
-		roleMulticlusterBinding: prefix + "role-multicluster-binding",
+		operatorSA:    prefix + "sa",
+		operatorToken: prefix + "token",
+		operatorRole:  "mck:member:operator:" + operatorNamespace,
 
 		telemetryClusterRole: prefix + "cluster-telemetry",
 		telemetryBinding:     prefix + "cluster-telemetry-binding",
@@ -155,39 +146,32 @@ func telemetryResources(n resourceNames) []resourceID {
 	}
 }
 
-// operatorResources returns the resourceIDs of the two operator member roles
-// (role-base, role-multicluster) and their bindings for the given scope. The
-// two roles always share the same scope: roleKind is "Role" (narrowed) or
-// "ClusterRole" (cluster-scoped). In Role mode each role appears once per given
+// operatorResources returns the resourceIDs of the operator member role and its bindings for
+// the given scope: roleKind is "Role" (narrowed) or
+// "ClusterRole" (cluster-scoped). In Role mode the role appears once per given
 // namespace — same name, different namespace, because a RoleBinding cannot reference a
 // Role in another namespace — with one RoleBinding per namespace pointing at the
-// co-located Role. In ClusterRole mode the roles are cluster-scoped and one RoleBinding
-// each lands in every given namespace — a single empty namespace denotes the
+// co-located Role. In ClusterRole mode the role is cluster-scoped and one RoleBinding
+// lands in every given namespace — a single empty namespace denotes the
 // cluster-scoped ClusterRoleBinding instead.
 func operatorResources(n resourceNames, roleKind string, namespaces ...string) []resourceID {
-	roles := []struct{ role, binding string }{
-		{n.roleMulticluster, n.roleMulticlusterBinding},
-		{n.roleBase, n.roleBaseBinding},
-	}
 	var out []resourceID
-	for _, r := range roles {
-		if roleKind == "Role" {
-			for _, ns := range namespaces {
-				out = append(out,
-					resourceID{Kind: "Role", Name: r.role, Namespace: ns},
-					resourceID{Kind: "RoleBinding", Name: r.binding, Namespace: ns},
-				)
-			}
-			continue
-		}
-		out = append(out, resourceID{Kind: roleKind, Name: r.role, Namespace: ""})
+	if roleKind == "Role" {
 		for _, ns := range namespaces {
-			bindingKind := "RoleBinding"
-			if ns == "" {
-				bindingKind = "ClusterRoleBinding"
-			}
-			out = append(out, resourceID{Kind: bindingKind, Name: r.binding, Namespace: ns})
+			out = append(out,
+				resourceID{Kind: "Role", Name: n.operatorRole, Namespace: ns},
+				resourceID{Kind: "RoleBinding", Name: n.operatorRole, Namespace: ns},
+			)
 		}
+		return out
+	}
+	out = append(out, resourceID{Kind: roleKind, Name: n.operatorRole, Namespace: ""})
+	for _, ns := range namespaces {
+		bindingKind := "RoleBinding"
+		if ns == "" {
+			bindingKind = "ClusterRoleBinding"
+		}
+		out = append(out, resourceID{Kind: bindingKind, Name: n.operatorRole, Namespace: ns})
 	}
 	return out
 }
@@ -201,7 +185,7 @@ func operatorResources(n resourceNames, roleKind string, namespaces ...string) [
 // operatorTelemetry is false.
 func TestRender(t *testing.T) {
 	const memberNs = "mongodb"
-	n := expectedNames()
+	n := expectedNames(memberNs)
 
 	tests := []struct {
 		name                  string
@@ -224,7 +208,7 @@ func TestRender(t *testing.T) {
 		},
 		{
 			// A single workload namespace that differs from the member namespace unions the
-			// binding set to {ns1, mongodb}: each operator role is rendered as a Role once
+			// binding set to {ns1, mongodb}: the operator role is rendered as a Role once
 			// per binding namespace with a RoleBinding per namespace, while the workload
 			// RBAC lands in ns1 only.
 			name:              "single workload namespace differs from member namespace",
@@ -285,11 +269,9 @@ func TestRender(t *testing.T) {
 		},
 	}
 
-	// The two operator bindings (role-base, role-multicluster) share the
-	// same scope in every test case and must point at a role of wantRoleKind.
+	// The operator binding must point at a role of wantRoleKind in every test case.
 	operatorBindings := map[string]bool{
-		n.roleBaseBinding:         true,
-		n.roleMulticlusterBinding: true,
+		n.operatorRole: true,
 	}
 
 	for _, tc := range tests {
@@ -356,31 +338,25 @@ func rulesOf(t *testing.T, r *unstructured.Unstructured) []rbacRule {
 	return out
 }
 
-// TestRender_OperatorRoleRules pins the exact rule content of the two operator member
-// roles: role-multicluster holds only the multi-cluster-only rules, role-base holds
-// exactly the shared workload-management rules (including PVC resize, no central-only
-// rules).
+// TestRender_OperatorRoleRules pins the exact rule content of the operator member role:
+// the shared workload-management rules (including PVC resize) plus the multi-cluster-only
+// deletecollection rules, and no central-only rules.
 func TestRender_OperatorRoleRules(t *testing.T) {
 	const memberNs = "mongodb"
-	n := expectedNames()
+	n := expectedNames(memberNs)
 
 	out, err := Render("test-cluster", memberNs, []string{memberNs}, false, true, false, "")
 	require.NoError(t, err, "render failed")
 
-	byName := map[string]*unstructured.Unstructured{}
+	var role *unstructured.Unstructured
 	for _, r := range parseResources(t, out) {
-		byName[r.GetName()] = r
+		if r.GetKind() == "Role" && r.GetName() == n.operatorRole {
+			role = r
+		}
 	}
-	for _, name := range []string{n.roleMulticluster, n.roleBase} {
-		require.Contains(t, byName, name, "rendered resources missing %s", name)
-	}
+	require.NotNil(t, role, "rendered resources missing %s", n.operatorRole)
 
-	assert.ElementsMatch(t, []rbacRule{
-		{apiGroups: []string{""}, resources: []string{"configmaps", "secrets", "services"}, verbs: []string{"deletecollection"}},
-		{apiGroups: []string{"apps"}, resources: []string{"deployments", "statefulsets"}, verbs: []string{"deletecollection"}},
-	}, rulesOf(t, byName[n.roleMulticluster]), "role-multicluster rules")
-
-	baseRules := rulesOf(t, byName[n.roleBase])
+	rules := rulesOf(t, role)
 	assert.ElementsMatch(t, []rbacRule{
 		{apiGroups: []string{""}, resources: []string{"services"}, verbs: []string{"create", "delete", "get", "list", "update", "watch"}},
 		{apiGroups: []string{""}, resources: []string{"configmaps", "secrets"}, verbs: []string{"create", "delete", "get", "list", "update", "watch"}},
@@ -388,9 +364,11 @@ func TestRender_OperatorRoleRules(t *testing.T) {
 		{apiGroups: []string{"batch"}, resources: []string{"jobs"}, verbs: []string{"create", "delete", "get", "list", "watch"}},
 		{apiGroups: []string{""}, resources: []string{"pods"}, verbs: []string{"delete", "deletecollection", "get", "list", "watch"}},
 		{apiGroups: []string{""}, resources: []string{"persistentvolumeclaims"}, verbs: []string{"list", "update", "watch"}},
-	}, baseRules, "role-base rules")
+		{apiGroups: []string{""}, resources: []string{"configmaps", "secrets", "services"}, verbs: []string{"deletecollection"}},
+		{apiGroups: []string{"apps"}, resources: []string{"deployments", "statefulsets"}, verbs: []string{"deletecollection"}},
+	}, rules, "operator role rules")
 
-	// Belt-and-braces alongside the exact-match above: role-base must not leak any of the
+	// Belt-and-braces alongside the exact-match above: the member role must not leak any of the
 	// central-only rules the base installation's operator role carries.
 	centralOnlyGroups := map[string]bool{
 		"mongodb.com":                  true,
@@ -398,11 +376,11 @@ func TestRender_OperatorRoleRules(t *testing.T) {
 		"ai.mongodb.com":               true,
 		"operator.mongodb.com":         true,
 	}
-	for _, rule := range baseRules {
+	for _, rule := range rules {
 		for _, group := range rule.apiGroups {
-			assert.False(t, centralOnlyGroups[group], "role-base must not contain central-only apiGroup %q", group)
+			assert.False(t, centralOnlyGroups[group], "member operator role must not contain central-only apiGroup %q", group)
 		}
-		assert.NotContains(t, rule.resources, "namespaces", "role-base must not contain the central-only namespaces rule")
+		assert.NotContains(t, rule.resources, "namespaces", "member operator role must not contain the central-only namespaces rule")
 	}
 }
 
@@ -456,7 +434,7 @@ func TestRender_ClusterMongoDBRole(t *testing.T) {
 // secret, since it is not used to pull workload images).
 func TestRender_ImagePullSecrets(t *testing.T) {
 	const memberNs = "mongodb"
-	n := expectedNames()
+	n := expectedNames(memberNs)
 
 	out, err := Render("test-cluster", memberNs, []string{memberNs}, false, true, false, "my-pull-secret")
 	require.NoError(t, err, "render failed")
@@ -563,7 +541,7 @@ func TestHelmTemplateParity(t *testing.T) {
 	helmBin, err := exec.LookPath("helm")
 	require.NoError(t, err, "helm must be installed to run the chart parity test")
 
-	names := expectedNames()
+	names := expectedNames("mongodb")
 
 	helmTemplate := func(showOnly string) string {
 		cmd := exec.Command(helmBin, "template", diskChartDir,
@@ -594,10 +572,8 @@ func TestHelmTemplateParity(t *testing.T) {
 		{
 			template: "templates/member-cluster-sa.yaml",
 			names: map[string]bool{
-				names.operatorSA:              true,
-				names.operatorToken:           true,
-				names.roleMulticluster:        true,
-				names.roleMulticlusterBinding: true,
+				names.operatorSA:    true,
+				names.operatorToken: true,
 			},
 		},
 		{
@@ -609,8 +585,7 @@ func TestHelmTemplateParity(t *testing.T) {
 		{
 			template: "templates/operator-roles-base.yaml",
 			names: map[string]bool{
-				names.roleBase:        true,
-				names.roleBaseBinding: true,
+				names.operatorRole: true,
 			},
 		},
 		{
@@ -638,6 +613,8 @@ func TestHelmTemplateParity(t *testing.T) {
 					embeddedSubset = append(embeddedSubset, r)
 				}
 			}
+			require.NotEmpty(t, helmResources, "helm CLI rendered no resources for %s", tc.template)
+			require.NotEmpty(t, embeddedSubset, "no embedded resources matched the expected names for %s", tc.template)
 			require.ElementsMatch(t, helmResources, kindNames(embeddedSubset), "embedded render and helm CLI disagree on %s resources", tc.template)
 		})
 	}
