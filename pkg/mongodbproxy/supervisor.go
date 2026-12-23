@@ -2,11 +2,14 @@ package mongodbproxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -28,6 +31,7 @@ type Supervisor struct {
 	// baseEnv is the environment of the child. The package does not read it: main passes the one of the proxy.
 	baseEnv []string
 
+	startMu     sync.Mutex // Serializes start attempts without blocking status, stop, or termination.
 	mu          sync.Mutex
 	current     *Execution
 	terminating bool
@@ -50,6 +54,8 @@ type Execution struct {
 	configPath string
 	pid        int
 	launchEnv  LaunchEnvironment
+	version    string
+	modules    []string
 	cmd        *exec.Cmd
 	output     *tailBuffer
 	done       chan struct{}
@@ -108,11 +114,56 @@ func (s *Supervisor) statusLocked(e *Execution) Status {
 	} else {
 		launchEnv := e.launchEnv
 		st.LaunchEnvironment = &launchEnv
+		st.Version = e.version
+		st.Modules = slices.Clone(e.modules)
 	}
 	return st
 }
 
-// Start launches the child and returns right after the process was spawned.
+func readVersion(spec launchSpec) (string, []string) {
+	deadline := time.Now().Add(waitDelay)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	stdout, writer, err := os.Pipe()
+	if err != nil {
+		return "", nil
+	}
+	defer func() { _ = stdout.Close() }()
+	defer func() { _ = writer.Close() }()
+	// Bound both the process and stdout, even if a descendant inherits the pipe.
+	if err := stdout.SetReadDeadline(deadline); err != nil {
+		return "", nil
+	}
+	cmd := exec.CommandContext(ctx, spec.binary, "--version") //nolint:gosec
+	cmd.Env = spec.env
+	cmd.Stdout = writer
+	if err := cmd.Start(); err != nil {
+		return "", nil
+	}
+	_ = writer.Close()
+	output, err := io.ReadAll(stdout)
+	if waitErr := cmd.Wait(); waitErr != nil || err != nil {
+		return "", nil
+	}
+	text := string(output)
+	if _, buildInfo, ok := strings.Cut(text, "Build Info:"); ok {
+		var info struct {
+			Version string   `json:"version"`
+			Modules []string `json:"modules"`
+		}
+		if json.NewDecoder(strings.NewReader(buildInfo)).Decode(&info) == nil && info.Version != "" {
+			return info.Version, info.Modules
+		}
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if version, ok := strings.CutPrefix(line, "db version v"); ok {
+			return strings.TrimSpace(version), nil
+		}
+	}
+	return "", nil
+}
+
+// Start probes the binary version, launches the child, and returns after spawning it.
 // If a child with the same role is already running it is a no-op and returns the running execution.
 func (s *Supervisor) Start(req StartRequest) (*Execution, error) {
 	spec, err := req.validate(s.baseEnv)
@@ -120,17 +171,28 @@ func (s *Supervisor) Start(req StartRequest) (*Execution, error) {
 		return nil, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
 
-	if s.terminating {
+	s.mu.Lock()
+	cur, terminating := s.current, s.terminating
+	s.mu.Unlock()
+	if terminating {
 		return nil, ErrShuttingDown
 	}
-	if cur := s.current; cur != nil && !cur.finished() {
+	if cur != nil && !cur.finished() {
 		if cur.role != req.Role {
 			return nil, ErrRoleConflict
 		}
 		return cur, nil
+	}
+
+	version, modules := readVersion(spec)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.terminating {
+		return nil, ErrShuttingDown
 	}
 
 	output := &tailBuffer{limit: maxOutputBytes}
@@ -149,6 +211,8 @@ func (s *Supervisor) Start(req StartRequest) (*Execution, error) {
 		role:       req.Role,
 		configPath: req.ConfigPath,
 		pid:        cmd.Process.Pid,
+		version:    version,
+		modules:    modules,
 		startedAt:  time.Now(),
 		launchEnv: LaunchEnvironment{
 			LdapCaPath:     envValue(spec.env, "LDAPTLS_CACERT"),
