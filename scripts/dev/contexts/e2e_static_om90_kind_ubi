@@ -12,11 +12,4 @@ source "${script_dir}/variables/mongodb_search_dev"
 export KUBE_ENVIRONMENT_NAME=kind
 export MDB_DEFAULT_ARCHITECTURE=static
 export MDB_STATIC_GA_INTERNAL=true
-om9_agent_url="${MDB_CUSTOM_AGENT_URL:-}"
 source "${script_dir}/variables/static_ga_agent"
-if [[ -n "${om9_agent_url}" ]]; then
-  export MDB_CUSTOM_AGENT_URL="${om9_agent_url}"
-else
-  export MDB_CUSTOM_AGENT_URL="https://mciuploads.s3.amazonaws.com/mms-automation/mongodb-mms-build-agent/builds/patches/6b2a8b925ce4e400070009c5/automation-agent/local/mongodb-mms-automation-agent-110.0.0.9569-1.rhel8_x86_64.tar.gz"
-  export AGENT_VERSION="110.0.0.9569-1"
-fi
