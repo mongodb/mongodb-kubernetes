@@ -1,11 +1,13 @@
 package generateregistration
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -63,6 +66,32 @@ func TestParseFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStrayPositionalArgsRejectedWithoutKubeconfig(t *testing.T) {
+	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "missing-kubeconfig"))
+
+	reset := func() {
+		GenerateRegistrationCmd.Flags().VisitAll(func(f *pflag.Flag) {
+			require.NoError(t, f.Value.Set(f.DefValue))
+			f.Changed = false
+		})
+	}
+	reset()
+	t.Cleanup(reset)
+
+	var stdout bytes.Buffer
+	GenerateRegistrationCmd.SilenceUsage = true
+	t.Cleanup(func() { GenerateRegistrationCmd.SilenceUsage = false })
+	GenerateRegistrationCmd.SetOut(&stdout)
+	GenerateRegistrationCmd.SetErr(io.Discard)
+	GenerateRegistrationCmd.SetArgs([]string{"--member-cluster=cluster-east", "--member-cluster-context=east-ctx", "--operator-namespace=mongodb", "extra"})
+
+	err := GenerateRegistrationCmd.Execute()
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unexpected arguments ["extra"]`)
+	assert.Empty(t, stdout.String(), "no YAML must be written")
 }
 
 func TestLoadMemberClusterApiServerCA(t *testing.T) {

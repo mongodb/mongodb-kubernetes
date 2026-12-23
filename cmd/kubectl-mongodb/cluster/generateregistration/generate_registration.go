@@ -52,6 +52,12 @@ Example:
 
 kubectl-mongodb cluster generate-registration --member-cluster=cluster-east --member-cluster-context=east-ctx --operator-namespace=mongodb | kubectl apply --context=central-ctx -f -
 `,
+	Args: func(_ *cobra.Command, args []string) error {
+		if len(args) > 0 {
+			return xerrors.Errorf("unexpected arguments %q: this command takes flags only", args)
+		}
+		return nil
+	},
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		opts, err := parseFlags()
 		if err != nil {
@@ -74,7 +80,7 @@ kubectl-mongodb cluster generate-registration --member-cluster=cluster-east --me
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprint(os.Stdout, out)
+		_, err = fmt.Fprint(cmd.OutOrStdout(), out)
 		return err
 	},
 }
