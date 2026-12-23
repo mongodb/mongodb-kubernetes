@@ -15,10 +15,9 @@ Template used directly by Helm and by kubectl plugin when rendering RBAC for mem
     In member mode, change resource names. Member RBAC must never
     override RBAC from base installation (usually managed by Helm or OLM).
     */ -}}
-    {{- $memberPrefix := "mck-member" }}
-    {{- $clusterRoleName = printf "%s-cluster-telemetry" $memberPrefix }}
-    {{- $bindingName = printf "%s-cluster-telemetry-binding" $memberPrefix }}
-    {{- $saName = printf "%s-sa" $memberPrefix }}
+    {{- $clusterRoleName = include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "telemetry") }}
+    {{- $bindingName = $clusterRoleName }}
+    {{- $saName = "mck-member-sa" }}
 {{- end }}
 
 {{/* We can't use default here, as 0, false and nil are determined as unset and thus set the default value */}}
