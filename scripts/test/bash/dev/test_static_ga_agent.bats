@@ -16,6 +16,27 @@ setup() {
   [[ -n "$AGENT_VERSION" && "$MDB_CUSTOM_AGENT_URL" == *"agent-${AGENT_VERSION}."* ]]
 }
 
+@test "the agent image task publishes the static-ga pin" {
+  task=$(awk '
+    $0 ~ /^  - name: build_agent_images_ubi$/ { in_task = 1; next }
+    in_task && $0 ~ /^  - name: / { exit }
+    in_task { print }
+  ' .evergreen.yml)
+  [[ "$task" == *"binary: scripts/release/publish_static_ga_agent.sh"* ]]
+  [[ "$task" == *"agent_version: all"* ]]
+
+  script=$(<scripts/release/publish_static_ga_agent.sh)
+  [[ "$script" == *"source scripts/dev/set_env_context.sh"* ]]
+  [[ "$script" == *"source scripts/dev/contexts/variables/static_ga_agent"* ]]
+  context_line=$(grep -n 'source scripts/dev/set_env_context.sh' <<<"$script" | head -1 | cut -d: -f1)
+  pin_line=$(grep -n 'source scripts/dev/contexts/variables/static_ga_agent' <<<"$script" | head -1 | cut -d: -f1)
+  (( context_line < pin_line ))
+  [[ "$script" == *'--version current'* ]]
+  [[ "$script" == *'--platform linux/amd64'* && "$script" == *'--no-sign'* ]]
+  [[ "$script" == *'--build-scenario "${BUILD_SCENARIO}"'* ]]
+  [[ "$script" != *'BUILD_SCENARIO_OVERRIDE=staging'* ]]
+}
+
 @test "proxy fixtures pin the agent only for their own operator installation" {
   source scripts/funcs/operator_deployment
   set +u

@@ -710,6 +710,12 @@ tasks:
           image_name: agent
           agent_version: all
           flags: "--parallel"
+      # The pin file is the only owner of the static-ga URL. A custom URL
+      # replaces the agent list, so this call stays separate from "all".
+      - command: subprocess.exec
+        params:
+          working_dir: src/github.com/mongodb/mongodb-kubernetes
+          binary: scripts/release/publish_static_ga_agent.sh
 
   - name: build_init_database_image_ubi
     commands:
