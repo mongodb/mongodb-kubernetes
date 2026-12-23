@@ -487,6 +487,10 @@ spec:
 
     ## Before You Start
 
+    For Operator Lifecycle Manager (OLM) installations, only `OwnNamespace` is supported.
+    Set the `OperatorGroup`'s `spec.targetNamespaces` to a list containing only the namespace
+    where the `Subscription` and operator are installed.
+
     To start using the operator you'll need an account in MongoDB Cloud Manager or
     a MongoDB Ops Manager deployment.
 
@@ -550,11 +554,11 @@ spec:
   installModes:
   - supported: true
     type: OwnNamespace
-  - supported: true
+  - supported: false
     type: SingleNamespace
   - supported: false
     type: MultiNamespace
-  - supported: true
+  - supported: false
     type: AllNamespaces
   keywords:
   - mongodb
