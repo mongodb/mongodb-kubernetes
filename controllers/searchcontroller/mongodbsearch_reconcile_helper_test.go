@@ -1607,6 +1607,10 @@ func (m *mockShardedSource) ResourceType() mdbv1.ResourceType {
 	return mdbv1.ShardedCluster
 }
 
+func (m *mockShardedSource) ClusterDomain() string {
+	return defaultClusterDomain
+}
+
 func TestBuildShardSearchHeadlessService(t *testing.T) {
 	search := newTestMongoDBSearch("test-search", "test")
 	shardName := "my-cluster-0"
@@ -4693,6 +4697,10 @@ func (f *fakeExternalSource) Validate() error {
 
 func (f *fakeExternalSource) ResourceType() mdbv1.ResourceType {
 	return mdbv1.ReplicaSet
+}
+
+func (f *fakeExternalSource) ClusterDomain() string {
+	return defaultClusterDomain
 }
 
 func TestBuildReplicaSetPlan_PerClusterUnitsForMC(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/ghodss/yaml"
 	"github.com/stretchr/testify/assert"
@@ -38,6 +39,7 @@ import (
 	mdbcv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1" //nolint:depguard
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
 	"github.com/mongodb/mongodb-kubernetes/pkg/mongot"
+	"github.com/mongodb/mongodb-kubernetes/pkg/test/certtest"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/constants"
 )
@@ -363,9 +365,10 @@ func TestMongoDBSearchDeploymentWatchesRouteLifecycleEvents(t *testing.T) {
 func TestRegisterTLSResourceWatchesIncludesShardedMemberDependencies(t *testing.T) {
 	reconciler, _ := newSearchReconciler(nil)
 	search := newMongoDBSearch("search", mock.TestNamespace, "")
+	managed := &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{}}
 	search.Spec.Clusters = []searchv1.ClusterSpec{
-		{Name: "cluster-a", Index: new(int32(0))},
-		{Name: "cluster-b", Index: new(int32(3))},
+		{Name: "cluster-a", Index: new(int32(0)), LoadBalancer: managed},
+		{Name: "cluster-b", Index: new(int32(3)), LoadBalancer: managed},
 	}
 	search.Spec.Security.TLS = &searchv1.TLS{CertsSecretPrefix: "source-certs"}
 	externalSource := &searchv1.ExternalMongoDBSource{
@@ -392,6 +395,9 @@ func TestRegisterTLSResourceWatchesIncludesShardedMemberDependencies(t *testing.
 				ResourceType: watch.Secret,
 				Resource:     search.TLSSecretForClusterShard(cluster.ResolveIndex(), shardName),
 			})
+		}
+		for _, secret := range []types.NamespacedName{search.LoadBalancerServerCert(cluster.ResolveIndex()), search.LoadBalancerClientCert(cluster.ResolveIndex())} {
+			expected = append(expected, watch.Object{ResourceType: watch.Secret, Resource: secret})
 		}
 	}
 	for _, resource := range expected {
@@ -484,13 +490,14 @@ func TestMongoDBSearchReconcile_Success(t *testing.T) {
 				ImagePullPolicy: corev1.PullIfNotPresent,
 			}
 			reconciler, c := newSearchReconcilerWithOperatorConfig(mdbc, operatorConfig, search)
+			require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: search.SourceUserPasswordSecretRef().Name, Namespace: search.Namespace}, Data: map[string][]byte{"password": []byte("pw")}}))
 
 			// BEFORE readiness: version should still be empty (controller sets Version only after StatefulSet ready)
 			searchPending := &searchv1.MongoDBSearch{}
 			assert.NoError(t, c.Get(ctx, types.NamespacedName{Name: search.Name, Namespace: search.Namespace}, searchPending))
 			assert.Empty(t, searchPending.Status.Version, "Status.Version must be empty before StatefulSet is marked ready")
 
-			checkSearchReconcileSuccessful(ctx, t, reconciler, c, search)
+			checkSearchReconcileSuccessful(ctx, t, reconciler, c, search, util.TWENTY_FOUR_HOURS)
 
 			svc := &corev1.Service{}
 			err := c.Get(ctx, search.SearchServiceNamespacedNameForCluster(0), svc)
@@ -524,6 +531,17 @@ func TestMongoDBSearchReconcile_Success(t *testing.T) {
 			assert.Equal(t, corev1.PullIfNotPresent, sts.Spec.Template.Spec.Containers[0].ImagePullPolicy)
 		})
 	}
+
+	t.Run("missing replicated Secret requeues an OK reconcile with TLS certificates sooner", func(t *testing.T) {
+		ctx := context.Background()
+		search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
+		search.Spec.Version, search.Spec.Security.TLS = "1.70.1", &searchv1.TLS{}
+		leaf := certtest.NewCA(t).Issue(t, certtest.WithValidity(time.Now().Add(-time.Hour), time.Now().Add(2*time.Hour)))
+		reconciler, c := newSearchReconciler(newMongoDBCommunity("mdb", mock.TestNamespace), search)
+		require.NoError(t, c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: search.TLSSecretNamespacedName().Name, Namespace: search.Namespace}, Data: certtest.SecretData(leaf)}))
+
+		checkSearchReconcileSuccessful(ctx, t, reconciler, c, search, secretsCheckRequeueAfter)
+	})
 
 	t.Run("state write conflict requeues instead of failing", func(t *testing.T) {
 		ctx := context.Background()
@@ -586,6 +604,7 @@ func checkSearchReconcileSuccessful(
 	reconciler *MongoDBSearchReconciler,
 	c client.Client,
 	search *searchv1.MongoDBSearch,
+	wantRequeueAfter time.Duration,
 ) {
 	namespacedName := types.NamespacedName{Name: search.Name, Namespace: search.Namespace}
 	res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
@@ -602,8 +621,8 @@ func checkSearchReconcileSuccessful(
 		require.NoError(t, c.Get(ctx, namespacedName, mdbs))
 	}
 
-	require.Equal(t, util.TWENTY_FOUR_HOURS, res.RequeueAfter)
-	require.Equal(t, status.PhaseRunning, mdbs.Status.Phase)
+	require.Equal(t, status.PhaseRunning, mdbs.Status.Phase, mdbs.Status.Message)
+	require.Equal(t, wantRequeueAfter, res.RequeueAfter)
 }
 
 func TestMongoDBSearchReconcile_InvalidVersion(t *testing.T) {
