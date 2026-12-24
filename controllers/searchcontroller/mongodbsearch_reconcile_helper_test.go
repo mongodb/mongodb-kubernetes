@@ -4683,30 +4683,49 @@ func TestReconcileReplicaSet_CreatesResources(t *testing.T) {
 	assertSearchOwnershipLabels(t, &ingressSecret, search)
 }
 
-func TestReconcileReplicaSet_MemberStatefulSetDoesNotUseOperatorImagePullSecrets(t *testing.T) {
+func TestReconcileReplicaSet_MemberStatefulSetImagePullSecrets(t *testing.T) {
 	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
-	search := newTestMongoDBSearch("test-search", "test-ns")
-	search.UID = "search-uid"
-	search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "member-a", Index: ptr.To(int32(0))}}
-	mdbc := newTestMongoDBCommunity("test-mongodb", "test-ns")
-	centralClient := newTestFakeClient(search, mdbc)
-	memberClient := newTestFakeClient(mdbc)
+	tests := []struct {
+		name                string
+		overridePullSecrets bool
+		wantPullSecrets     []corev1.LocalObjectReference
+	}{
+		{name: "operator env secret is retained without an override", wantPullSecrets: []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}},
+		{name: "operator env secret is appended after the pod override", overridePullSecrets: true, wantPullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			search := newTestMongoDBSearch("test-search", "test-ns")
+			search.UID = "search-uid"
+			search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "member-a", Index: ptr.To(int32(0))}}
+			if tt.overridePullSecrets {
+				search.Spec.Clusters[0].StatefulSetConfiguration = &v1.StatefulSetConfiguration{
+					SpecWrapper: v1.StatefulSetSpecWrapper{Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+						ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}},
+					}}}},
+				}
+			}
+			mdbc := newTestMongoDBCommunity("test-mongodb", "test-ns")
+			centralClient := newTestFakeClient(search, mdbc)
+			memberClient := newTestFakeClient(mdbc)
 
-	helper := NewMongoDBSearchReconcileHelper(
-		centralClient,
-		search,
-		NewCommunityResourceSearchSource(mdbc),
-		newTestOperatorSearchConfig(),
-		memberClusterEntries(map[string]kubernetesClient.Client{"member-a": memberClient}),
-		"",
-		nil,
-	)
-	helper.reconcile(t.Context(), zap.S())
+			helper := NewMongoDBSearchReconcileHelper(
+				centralClient,
+				search,
+				NewCommunityResourceSearchSource(mdbc),
+				newTestOperatorSearchConfig(),
+				memberClusterEntries(map[string]kubernetesClient.Client{"member-a": memberClient}),
+				"",
+				nil,
+			)
+			helper.reconcile(t.Context(), zap.S())
 
-	sts, err := memberClient.GetStatefulSet(t.Context(), search.StatefulSetNamespacedNameForCluster(0))
-	require.NoError(t, err)
-	assert.Equal(t, "mck-member-database-pods", sts.Spec.Template.Spec.ServiceAccountName)
-	assert.Empty(t, sts.Spec.Template.Spec.ImagePullSecrets)
+			sts, err := memberClient.GetStatefulSet(t.Context(), search.StatefulSetNamespacedNameForCluster(0))
+			require.NoError(t, err)
+			assert.Equal(t, "mck-member-database-pods", sts.Spec.Template.Spec.ServiceAccountName)
+			assert.Equal(t, tt.wantPullSecrets, sts.Spec.Template.Spec.ImagePullSecrets)
+		})
+	}
 }
 
 type fakeExternalSource struct {

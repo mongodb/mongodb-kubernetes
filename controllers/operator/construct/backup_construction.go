@@ -49,9 +49,6 @@ func BackupDaemonStatefulSet(ctx context.Context, centralClusterSecretClient sec
 	if opts.StatefulSetSpecOverride != nil {
 		backupSts.Spec = merge.StatefulSetSpecs(backupSts.Spec, *opts.StatefulSetSpecOverride)
 	}
-	if memberCluster.Legacy {
-		WithOperatorImagePullSecrets()(&backupSts.Spec.Template)
-	}
 
 	// the JVM env args must be determined after any potential stateful set override
 	// has taken place.

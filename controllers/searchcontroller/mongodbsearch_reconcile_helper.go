@@ -869,9 +869,7 @@ func (r *MongoDBSearchReconcileHelper) applyReconcileUnit(
 		oidcStsModification,
 		mods.embeddingConfigSts,
 		stsOverride,
-	}
-	if unit.serviceAccountName == util.MongoDBServiceAccount {
-		statefulSetModifications = append(statefulSetModifications, statefulset.WithPodSpecTemplate(construct.WithOperatorImagePullSecrets()))
+		statefulset.WithPodSpecTemplate(construct.WithOperatorImagePullSecrets()),
 	}
 	statefulSetModifications = append(statefulSetModifications, withSearchOwnerLabels(r.mdbSearch))
 	mutatedSts, err := r.createOrUpdateStatefulSet(ctx,

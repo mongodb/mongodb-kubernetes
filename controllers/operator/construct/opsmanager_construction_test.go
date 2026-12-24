@@ -449,7 +449,7 @@ func TestOpsManagerPodTemplate_ImagePullPolicy(t *testing.T) {
 		}
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-secret"}, {Name: "my-cool-secret"}}, omSts.Spec.Template.Spec.ImagePullSecrets)
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-secret"}}, omSts.Spec.Template.Spec.ImagePullSecrets)
 }
 
 // TestOpsManagerPodTemplate_Container verifies the default OM container built by 'opsManagerPodTemplate' method
@@ -885,6 +885,6 @@ func TestOpsManagerStatefulSet_ServiceAccount(t *testing.T) {
 		t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 		sts := buildWithMemberCluster(t, multicluster.MemberCluster{Name: "cluster-a", Legacy: false, Replicas: 1})
 		assert.Equal(t, "mck-member-ops-manager", sts.Spec.Template.Spec.ServiceAccountName)
-		assert.Empty(t, sts.Spec.Template.Spec.ImagePullSecrets)
+		assert.Equal(t, []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets)
 	})
 }

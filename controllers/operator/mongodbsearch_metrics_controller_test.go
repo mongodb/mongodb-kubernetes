@@ -467,6 +467,7 @@ func getMongoDBSearch(t *testing.T, c client.Client, namespace, name string) *se
 // buildClusterWorkList and asserts the forwarder resources land on the right
 // cluster at the pinned index, with owner refs only where the CR is local.
 func TestMetricsForwarderResources_WorkListAndOwnerLocality(t *testing.T) {
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 	sourceSecret := &corev1.Secret{
 		Name: "agent-key", Namespace: testNamespace,
 		Data: map[string][]byte{"key": []byte("value")},
@@ -482,10 +483,11 @@ func TestMetricsForwarderResources_WorkListAndOwnerLocality(t *testing.T) {
 		crossCluster        bool
 		wantIdx             int
 		wantServiceAccount  string
+		wantPullSecrets     []corev1.LocalObjectReference
 	}{
-		{name: "local legacy single cluster", wantServiceAccount: util.MetricsForwarderServiceAccount},
-		{name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true, wantServiceAccount: "mck-member-metrics-forwarder"},
-		{name: "operator-per-cluster entry keeps pinned index and stays local", clusters: []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}, operatorClusterName: "cluster-b", wantIdx: 7, wantServiceAccount: util.MetricsForwarderServiceAccount},
+		{name: "local legacy single cluster", wantServiceAccount: util.MetricsForwarderServiceAccount, wantPullSecrets: []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}},
+		{name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true, wantServiceAccount: "mck-member-metrics-forwarder", wantPullSecrets: []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}},
+		{name: "operator-per-cluster entry keeps pinned index and stays local", clusters: []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}, operatorClusterName: "cluster-b", wantIdx: 7, wantServiceAccount: util.MetricsForwarderServiceAccount, wantPullSecrets: []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -528,6 +530,7 @@ func TestMetricsForwarderResources_WorkListAndOwnerLocality(t *testing.T) {
 			dep := &appsv1.Deployment{}
 			require.NoError(t, target.Get(t.Context(), types.NamespacedName{Name: search.MetricsForwarderDeploymentNameForCluster(tc.wantIdx), Namespace: search.Namespace}, dep))
 			assert.Equal(t, tc.wantServiceAccount, dep.Spec.Template.Spec.ServiceAccountName)
+			assert.Equal(t, tc.wantPullSecrets, dep.Spec.Template.Spec.ImagePullSecrets)
 		})
 	}
 }
@@ -884,7 +887,7 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 		wantPullSecrets     []corev1.LocalObjectReference
 	}{
 		{name: "legacy single cluster", wantPullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}},
-		{name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true, wantStateKey: "member-a", wantPullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}}},
+		{name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true, wantStateKey: "member-a", wantPullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}},
 		{name: "operator-per-cluster", clusters: []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}, operatorClusterName: "cluster-b", wantIdx: 7, wantStateKey: "cluster-b", wantPullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}},
 	}
 	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")

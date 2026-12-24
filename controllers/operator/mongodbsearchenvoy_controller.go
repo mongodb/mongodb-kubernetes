@@ -596,6 +596,10 @@ func (r *MongoDBSearchEnvoyReconciler) ensureDeployment(ctx context.Context, sea
 		Name:      search.LoadBalancerDeploymentNameForCluster(w.ClusterIndex),
 		Namespace: search.Namespace,
 	}
+	serviceAccountName := ""
+	if !w.Local {
+		serviceAccountName = resourcenames.WorkloadDatabasePodsServiceAccount.Name(false)
+	}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, w.Client, dep, func() error {
 		dep.OwnerReferences = w.OwnerReferences
@@ -615,7 +619,7 @@ func (r *MongoDBSearchEnvoyReconciler) ensureDeployment(ctx context.Context, sea
 					Labels:      podLabels,
 					Annotations: podAnnotations,
 				},
-				Spec: buildEnvoyPodSpec(search, w.ClusterIndex, tlsCfg, tlsEnabled, image, r.imagePullPolicy, resources, managedSecurityContext, resourcenames.WorkloadDatabasePodsServiceAccount.Name(w.Local)),
+				Spec: buildEnvoyPodSpec(search, w.ClusterIndex, tlsCfg, tlsEnabled, image, r.imagePullPolicy, resources, managedSecurityContext, serviceAccountName),
 			},
 		}
 
@@ -625,9 +629,7 @@ func (r *MongoDBSearchEnvoyReconciler) ensureDeployment(ctx context.Context, sea
 			dep.Labels = merge.StringToStringMap(dep.Labels, managedLB.Deployment.MetadataWrapper.Labels)
 			dep.Annotations = merge.StringToStringMap(dep.Annotations, managedLB.Deployment.MetadataWrapper.Annotations)
 		}
-		if w.Local {
-			construct.WithOperatorImagePullSecrets()(&dep.Spec.Template)
-		}
+		construct.WithOperatorImagePullSecrets()(&dep.Spec.Template)
 		// Identity labels are merged after user label overrides so users cannot
 		// detach the Deployment from its owning MongoDBSearch.
 		dep.Labels = merge.StringToStringMap(dep.Labels, labels)

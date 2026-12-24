@@ -768,7 +768,7 @@ func getOperatorEnv() util.OperatorEnvironment {
 	operatorEnv := util.OperatorEnvironment(operatorFromEnv)
 	if !validateOperatorEnv(operatorEnv) {
 		operatorEnvOnce.Do(func() {
-			golog.Printf("Configured environment %s, not recognized. Must be one of %v", operatorEnv, operatorEnvironments)
+			golog.Printf("Configured OPERATOR_ENV is unrecognized. Must be one of %v", operatorEnvironments)
 			golog.Printf("Using default environment, %s, instead", util.OperatorEnvironmentProd)
 		})
 		operatorEnv = util.OperatorEnvironmentProd

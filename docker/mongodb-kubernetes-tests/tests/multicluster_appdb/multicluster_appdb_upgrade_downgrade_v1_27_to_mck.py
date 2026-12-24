@@ -260,19 +260,12 @@ class TestOperatorUpgrade:
         central_cluster_name: str,
         member_cluster_names: List[str],
         central_cluster_client: kubernetes.client.ApiClient,
-        multi_cluster_operator_installation_config: dict[str, str],
     ):
         # MCK discovers members from MemberCluster CRs, which MEKO does not create, so register them
         # before the upgrade. The MEKO kubeconfig Secret + member-list ConfigMap stay in place for the
         # downgrade leg below.
         apply_member_cluster_crd(api_client=central_cluster_client)
-        configure_multi_cluster_members(
-            member_cluster_names,
-            namespace,
-            namespace,
-            central_cluster_name,
-            workload_image_pull_secrets=multi_cluster_operator_installation_config.get("registry.imagePullSecrets"),
-        )
+        configure_multi_cluster_members(member_cluster_names, namespace, namespace, central_cluster_name)
 
     def test_install_default_operator(self, namespace: str, multi_cluster_operator: Operator):
         logger.info("Installing the operator built from master")

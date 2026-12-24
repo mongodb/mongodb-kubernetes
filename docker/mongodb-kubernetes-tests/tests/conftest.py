@@ -963,7 +963,6 @@ def _install_multi_cluster_operator(
             workload_namespaces=member_clusters_workload_namespaces,
             operator_cluster_scoped=member_clusters_operator_cluster_scoped,
             operator_cluster_mongodb_role=member_clusters_operator_cluster_mongodb_role,
-            workload_image_pull_secrets=multi_cluster_operator_installation_config.get("registry.imagePullSecrets"),
         )
         if restart_count is not None:
             wait_for_operator_pod_restart(namespace, operator_name, restart_count, api_client=central_cluster_client)
@@ -1534,7 +1533,6 @@ def generate_and_apply_member_resources(
     workload_namespaces: Optional[str] = None,
     operator_cluster_scoped: bool = False,
     operator_cluster_mongodb_role: bool = False,
-    workload_image_pull_secrets: Optional[str] = None,
 ):
     """Render and apply member-cluster RBAC to each member cluster."""
     plugin = _multi_cluster_plugin_path()
@@ -1554,8 +1552,6 @@ def generate_and_apply_member_resources(
             args += ["--operator-cluster-scoped"]
         if operator_cluster_mongodb_role:
             args += ["--operator-clustermongodbrole"]
-        if workload_image_pull_secrets:
-            args += ["--workload-image-pull-secrets", workload_image_pull_secrets]
         print(f"Rendering member resources for {cluster}: {' '.join(args)}")
         manifests = subprocess.check_output(args, stderr=subprocess.STDOUT)
         _kubectl_apply_to_context(cluster, manifests)
@@ -1598,7 +1594,6 @@ def configure_multi_cluster_members(
     workload_namespaces: Optional[str] = None,
     operator_cluster_scoped: bool = False,
     operator_cluster_mongodb_role: bool = False,
-    workload_image_pull_secrets: Optional[str] = None,
 ):
     """Apply member-cluster RBAC to each member cluster, then register each cluster with the
     operator's cluster."""
@@ -1608,7 +1603,6 @@ def configure_multi_cluster_members(
         workload_namespaces,
         operator_cluster_scoped,
         operator_cluster_mongodb_role,
-        workload_image_pull_secrets,
     )
     generate_and_apply_member_registration(member_clusters, operator_namespace, central_cluster)
 

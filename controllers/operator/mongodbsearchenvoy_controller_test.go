@@ -258,10 +258,11 @@ func TestBuildEnvoyPodSpec_DefaultResources(t *testing.T) {
 		Name: "test", Namespace: "ns",
 	}
 	resources := envoyResourceRequirements(search.GetManagedLBForCluster(""))
-	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false, util.MongoDBServiceAccount)
+	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false, "")
 
 	assert.Len(t, podSpec.Containers, 1)
 	assert.Equal(t, "envoy", podSpec.Containers[0].Name)
+	assert.Empty(t, podSpec.ServiceAccountName)
 	assert.Equal(t, resource.MustParse("100m"), podSpec.Containers[0].Resources.Requests[corev1.ResourceCPU])
 	assert.Equal(t, resource.MustParse("128Mi"), podSpec.Containers[0].Resources.Requests[corev1.ResourceMemory])
 
@@ -318,7 +319,7 @@ func TestBuildEnvoyPodSpec_ConfigMapVolumePerCluster(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			podSpec := buildEnvoyPodSpec(search, tc.clusterIndex, nil, false, "envoy:latest", corev1.PullAlways, resources, false, util.MongoDBServiceAccount)
+			podSpec := buildEnvoyPodSpec(search, tc.clusterIndex, nil, false, "envoy:latest", corev1.PullAlways, resources, false, "")
 
 			var found *corev1.Volume
 			for i := range podSpec.Volumes {
@@ -369,7 +370,7 @@ func TestBuildEnvoyPodSpec_WithDeploymentConfigurationOverride(t *testing.T) {
 
 	// Build the base pod spec as the controller would
 	resources := envoyResourceRequirements(search.GetManagedLBForCluster(""))
-	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false, util.MongoDBServiceAccount)
+	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false, "")
 
 	// Verify base spec has no tolerations
 	assert.Empty(t, podSpec.Tolerations)
@@ -449,7 +450,7 @@ func TestDeploymentConfigurationOverride_ResourceRequirementsComposition(t *test
 	resources := envoyResourceRequirements(search.GetManagedLBForCluster(""))
 	assert.Equal(t, resource.MustParse("200m"), resources.Requests[corev1.ResourceCPU])
 
-	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false, util.MongoDBServiceAccount)
+	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false, "")
 
 	dep := appsv1.Deployment{
 		Spec: appsv1.DeploymentSpec{
@@ -1161,9 +1162,6 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 				LoadBalancer: &searchv1.LoadBalancerConfig{
 					Managed: &searchv1.ManagedLBConfig{
 						ExternalHostname: "mongot-a.example.com",
-						Deployment: &v1.DeploymentConfiguration{SpecWrapper: v1.DeploymentSpecWrapper{Spec: appsv1.DeploymentSpec{
-							Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}}}},
-						}}},
 					},
 				},
 			}},
@@ -1171,7 +1169,8 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 	}
 
 	// cluster "a" is at index 0 in the mapping.
-	st := r.reconcileForCluster(context.Background(), search, nil, false, nil, newClusterWorkItem(search, "a", 0, r.kubeClient, memberClusterClients(r.memberClustersProvider.Entries()), ""), nil, zap.S())
+	work := newClusterWorkItem(search, "a", 0, r.kubeClient, memberClusterClients(r.memberClustersProvider.Entries()), "")
+	st := r.reconcileForCluster(context.Background(), search, nil, false, nil, work, nil, zap.S())
 	require.True(t, st.IsOK(), "expected OK, got %s: %s", st.Phase(), searchcontroller.MessageFromStatus(st))
 
 	// Member cluster has Deployment + ConfigMap; central does not.
@@ -1181,6 +1180,15 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 	assert.Equal(t, "envoy:latest", dep.Spec.Template.Spec.Containers[0].Image)
 	assert.Equal(t, corev1.PullAlways, dep.Spec.Template.Spec.Containers[0].ImagePullPolicy)
 	assert.Equal(t, resourcenames.WorkloadDatabasePodsServiceAccount.Name(false), dep.Spec.Template.Spec.ServiceAccountName)
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}, dep.Spec.Template.Spec.ImagePullSecrets)
+
+	search.Spec.Clusters[0].LoadBalancer.Managed.Deployment = &v1.DeploymentConfiguration{SpecWrapper: v1.DeploymentSpecWrapper{Spec: appsv1.DeploymentSpec{
+		Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}}}},
+	}}}
+	st = r.reconcileForCluster(context.Background(), search, nil, false, nil, work, nil, zap.S())
+	require.True(t, st.IsOK(), "expected OK with deployment override, got %s: %s", st.Phase(), searchcontroller.MessageFromStatus(st))
+	require.NoError(t, memberA.Get(context.Background(),
+		types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}, dep))
 	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, dep.Spec.Template.Spec.ImagePullSecrets)
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, memberA.Get(context.Background(),
@@ -1189,6 +1197,33 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 	err := central.Get(context.Background(),
 		types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}, &appsv1.Deployment{})
 	assert.True(t, apierrors.IsNotFound(err))
+}
+
+func TestReconcileForCluster_LocalUsesDefaultServiceAccount(t *testing.T) {
+	scheme := envoyTestScheme(t)
+	central := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), "")
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
+
+	search := &searchv1.MongoDBSearch{
+		Name: "mdb-search", Namespace: "ns",
+		Spec: searchv1.MongoDBSearchSpec{
+			Clusters: []searchv1.ClusterSpec{{
+				LoadBalancer: &searchv1.LoadBalancerConfig{
+					Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot.local.example.com"},
+				},
+			}},
+		},
+	}
+	work := newClusterWorkItem(search, "", 0, r.kubeClient, nil, "")
+	st := r.reconcileForCluster(context.Background(), search, nil, false, nil, work, nil, zap.S())
+	require.True(t, st.IsOK(), "expected OK, got %s: %s", st.Phase(), searchcontroller.MessageFromStatus(st))
+
+	dep := &appsv1.Deployment{}
+	require.NoError(t, central.Get(context.Background(),
+		types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}, dep))
+	assert.Empty(t, dep.Spec.Template.Spec.ServiceAccountName)
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}, dep.Spec.Template.Spec.ImagePullSecrets)
 }
 
 func TestEnsureDeployment_Replicas(t *testing.T) {

@@ -311,19 +311,40 @@ func TestBasePodSpec_ImagePullSecrets(t *testing.T) {
 	assert.Equal(t, []corev1.LocalObjectReference{{Name: "foo"}}, template.Spec.ImagePullSecrets)
 }
 
-func TestMemberPodSpec_DoesNotUseOperatorImagePullSecrets(t *testing.T) {
+func TestMemberPodSpec_ImagePullSecrets(t *testing.T) {
 	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
-	mdb := mdbv1.NewReplicaSetBuilder().Build()
+	for _, tt := range []struct {
+		name                string
+		overridePullSecrets bool
+		wantPullSecrets     []corev1.LocalObjectReference
+	}{
+		{name: "operator env is used without a pod override", wantPullSecrets: []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}},
+		{name: "pod override takes precedence", overridePullSecrets: true, wantPullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mdb := mdbv1.NewReplicaSetBuilder().Build()
+			options := []func(*DatabaseStatefulSetOptions){
+				GetPodEnvOptions(),
+				func(options *DatabaseStatefulSetOptions) {
+					options.ServiceAccountName = "mck-member-database-pods"
+				},
+			}
+			if tt.overridePullSecrets {
+				options = append(options, func(options *DatabaseStatefulSetOptions) {
+					options.StatefulSetSpecOverride = &appsv1.StatefulSetSpec{
+						Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+							ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}},
+						}},
+					}
+				})
+			}
 
-	sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(
-		GetPodEnvOptions(),
-		func(options *DatabaseStatefulSetOptions) {
-			options.ServiceAccountName = "mck-member-database-pods"
-		},
-	), zap.S())
+			sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(options...), zap.S())
 
-	assert.Equal(t, "mck-member-database-pods", sts.Spec.Template.Spec.ServiceAccountName)
-	assert.Empty(t, sts.Spec.Template.Spec.ImagePullSecrets)
+			assert.Equal(t, "mck-member-database-pods", sts.Spec.Template.Spec.ServiceAccountName)
+			assert.Equal(t, tt.wantPullSecrets, sts.Spec.Template.Spec.ImagePullSecrets)
+		})
+	}
 }
 
 // TestBasePodSpec_TerminationGracePeriodSeconds verifies that the TerminationGracePeriodSeconds is set to 600 seconds

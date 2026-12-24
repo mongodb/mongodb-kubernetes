@@ -112,16 +112,9 @@ def test_register_new_cluster(
     member_cluster_names: List[str],
     namespace: str,
     central_cluster_name: str,
-    multi_cluster_operator_installation_config: dict[str, str],
 ):
     # Register the newly-added member cluster.
-    configure_multi_cluster_members(
-        [member_cluster_names[-1]],
-        namespace,
-        namespace,
-        central_cluster_name,
-        workload_image_pull_secrets=multi_cluster_operator_installation_config.get("registry.imagePullSecrets"),
-    )
+    configure_multi_cluster_members([member_cluster_names[-1]], namespace, namespace, central_cluster_name)
 
 
 @pytest.mark.e2e_multi_cluster_scale_up_cluster_new_cluster

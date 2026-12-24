@@ -289,9 +289,6 @@ func OpsManagerStatefulSet(ctx context.Context, centralClusterSecretClient secre
 	if opts.StatefulSetSpecOverride != nil {
 		omSts.Spec = merge.StatefulSetSpecs(omSts.Spec, *opts.StatefulSetSpecOverride)
 	}
-	if memberCluster.Legacy {
-		WithOperatorImagePullSecrets()(&omSts.Spec.Template)
-	}
 
 	// the JVM env args must be determined after any potential stateful set override
 	// has taken place.
@@ -539,6 +536,7 @@ func backupAndOpsManagerSharedConfiguration(opts OpsManagerStatefulSetOptions) s
 				podtemplatespec.WithVolumes(omVolumes),
 				configurePodSpecSecurityContext,
 				podtemplatespec.WithPodLabels(labels),
+				WithOperatorImagePullSecrets(),
 				podtemplatespec.WithServiceAccount(opts.ServiceAccountName),
 				podtemplatespec.WithAffinity(opts.Name, podAntiAffinityLabelKey, 100),
 				podtemplatespec.WithTopologyKey(util.DefaultAntiAffinityTopologyKey, 0),

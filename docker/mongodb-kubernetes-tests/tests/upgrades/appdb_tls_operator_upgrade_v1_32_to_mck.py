@@ -147,13 +147,7 @@ def test_upgrade_operator(
         # MCK discovers members from MemberCluster CRs, which the MEKO 1.32 baseline does not create,
         # so register them before the upgrade or the operator boots as single-cluster.
         apply_member_cluster_crd(api_client=central_cluster_client)
-        configure_multi_cluster_members(
-            member_cluster_names,
-            namespace,
-            namespace,
-            central_cluster_name,
-            workload_image_pull_secrets=multi_cluster_operator_installation_config.get("registry.imagePullSecrets"),
-        )
+        configure_multi_cluster_members(member_cluster_names, namespace, namespace, central_cluster_name)
         operator = get_multi_cluster_operator(
             namespace,
             central_cluster_name,
