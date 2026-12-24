@@ -299,6 +299,49 @@ func TestReadSubjectNoCertificate(t *testing.T) {
 	assertSubjectFromFileFails(t, "testdata/certificates/just_key")
 }
 
+func TestReadSubjectPEMFormats(t *testing.T) {
+	data, err := os.ReadFile("testdata/certificates/just_certificate")
+	require.NoError(t, err)
+	lf := string(data)
+	key, err := os.ReadFile("testdata/certificates/just_key")
+	require.NoError(t, err)
+	expectedSubject := "CN=mms-automation-agent,OU=MongoDB Kubernetes Operator,O=mms-automation-agent,L=NY,ST=NY,C=US"
+	missing := "no PEM-encoded certificate found"
+	malformed := "found a PEM certificate header but could not decode the certificate"
+	malformedEnd := strings.Replace(lf, "-----END CERTIFICATE-----", "-----END CERTIFICATE-----x", 1)
+
+	tests := []struct {
+		name          string
+		cert          string
+		expectedError string
+	}{
+		{name: "LF", cert: lf},
+		{name: "CRLF", cert: strings.ReplaceAll(lf, "\n", "\r\n")},
+		{name: "key then CRLF certificate", cert: string(key) + "\n" + strings.ReplaceAll(lf, "\n", "\r\n")},
+		{name: "empty", cert: "", expectedError: missing},
+		{name: "not PEM", cert: "not a certificate", expectedError: missing},
+		{name: "key only", cert: string(key), expectedError: missing},
+		{name: "certificate request only", cert: "-----BEGIN CERTIFICATE REQUEST-----\nAAAA\n-----END CERTIFICATE REQUEST-----\n", expectedError: missing},
+		{name: "malformed certificate then key", cert: malformedEnd + "\n" + string(key), expectedError: malformed},
+		{name: "CR only", cert: strings.ReplaceAll(lf, "\n", "\r"), expectedError: malformed},
+		{name: "escaped newlines", cert: strings.ReplaceAll(lf, "\n", `\n`), expectedError: malformed},
+		{name: "byte order mark", cert: "\ufeff" + lf, expectedError: malformed},
+		{name: "trailing characters on END line", cert: malformedEnd, expectedError: malformed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			subject, err := getSubjectFromCertificate(tt.cert)
+			if tt.expectedError == "" {
+				require.NoError(t, err)
+				assert.Equal(t, expectedSubject, subject)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.expectedError)
+		})
+	}
+}
+
 func TestFailWhenRoleAndRoleRefsAreConfigured(t *testing.T) {
 	ctx := context.Background()
 	customRole := mdbv1.MongoDBRole{

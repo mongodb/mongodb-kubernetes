@@ -125,7 +125,8 @@ func Test_ensureAgent(t *testing.T) {
 
 	err = ensureAgent(ctx, &auth, secrets, mdb, mdb.AgentCertificateSecretNamespacedName())
 	assert.Error(t, err)
-	assert.ErrorContains(t, err, "x509: malformed certificate")
+	assert.ErrorContains(t, err, "no PEM-encoded certificate found")
+	assert.ErrorContains(t, err, "could not extract the agent subject from key tls.crt of secret "+mdb.AgentCertificateSecretNamespacedName().Name)
 
 	auth = automationconfig.Auth{}
 	agentSecret = CreateAgentCertificateSecret("tls.crt", false, mdb.AgentCertificateSecretNamespacedName())
@@ -221,12 +222,22 @@ func Test_convertMongoDBResourceUsersToAutomationConfigUsers(t *testing.T) {
 }
 
 func Test_readAgentSubjectsFromCert(t *testing.T) {
-	agentCert, _, _ := CreateAgentCertificate()
+	agentCert, agentKey, _ := CreateAgentCertificate()
 
 	subjectName, err := readAgentSubjectsFromCert(agentCert)
 	assert.NoError(t, err)
 
 	assert.Equal(t, "CN=mms-automation-agent,OU=ENG,O=MongoDB,C=US", subjectName)
+
+	subjectName, err = readAgentSubjectsFromCert(agentKey + agentCert)
+	assert.NoError(t, err)
+	assert.Equal(t, "CN=mms-automation-agent,OU=ENG,O=MongoDB,C=US", subjectName)
+
+	_, err = readAgentSubjectsFromCert("")
+	assert.ErrorContains(t, err, "no PEM-encoded certificate found")
+
+	_, err = readAgentSubjectsFromCert(agentKey)
+	assert.ErrorContains(t, err, "no PEM-encoded certificate found")
 }
 
 func buildX509Configurable(name string, users ...authtypes.User) mocks.MockConfigurable {

@@ -21,6 +21,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/authentication/authtypes"
 	"github.com/mongodb/mongodb-kubernetes/pkg/automationconfig"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/secret"
+	"github.com/mongodb/mongodb-kubernetes/pkg/tls"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/constants"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/generate"
 )
@@ -61,7 +62,7 @@ func ensureAgent(ctx context.Context, auth *automationconfig.Auth, secretGetUpda
 
 	agentSubject, err := readAgentSubjectsFromCert(agentCert)
 	if err != nil {
-		return err
+		return fmt.Errorf("could not extract the agent subject from key tls.crt of secret %s: %w", agentCertSecret.Name, err)
 	}
 
 	if !isValidX509Subject(agentSubject) {
@@ -102,28 +103,19 @@ func convertMongoDBUserToAutomationConfigUser(user authtypes.User) automationcon
 }
 
 func readAgentSubjectsFromCert(agentCert string) (string, error) {
+	block, err := tls.FirstCertificateBlock(agentCert)
+	if err != nil {
+		return "", err
+	}
+
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", err
+	}
+
 	var rdns pkix.RDNSequence
-
-	block, rest := pem.Decode([]byte(agentCert))
-
-	if block != nil && block.Type == "CERTIFICATE" {
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return "", err
-		}
-
-		if _, err := asn1.Unmarshal(cert.RawSubject, &rdns); err != nil {
-			return "", err
-		}
-	} else if len(rest) > 0 {
-		cert, err := x509.ParseCertificate(rest)
-		if err != nil {
-			return "", err
-		}
-
-		if _, err := asn1.Unmarshal(cert.RawSubject, &rdns); err != nil {
-			return "", err
-		}
+	if _, err := asn1.Unmarshal(cert.RawSubject, &rdns); err != nil {
+		return "", err
 	}
 
 	return rdns.String(), nil
