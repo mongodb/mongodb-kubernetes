@@ -72,6 +72,12 @@ func ServiceName(serviceName string) func(options *construct.DatabaseStatefulSet
 	}
 }
 
+func ServiceAccountName(serviceAccountName string) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.ServiceAccountName = serviceAccountName
+	}
+}
+
 // CertificateHash will assign the given CertificateHash during StatefulSet construction.
 func CertificateHash(hash string) func(options *construct.DatabaseStatefulSetOptions) {
 	return func(options *construct.DatabaseStatefulSetOptions) {
@@ -208,6 +214,12 @@ func WithMongodbProxyImage(image string) func(options *construct.DatabaseStatefu
 func WithImagePullPolicy(policy corev1.PullPolicy) func(options *construct.DatabaseStatefulSetOptions) {
 	return func(options *construct.DatabaseStatefulSetOptions) {
 		options.ImagePullPolicy = policy
+	}
+}
+
+func WithProxyEnvPropagation(propagateProxyEnv bool) func(options *construct.DatabaseStatefulSetOptions) {
+	return func(options *construct.DatabaseStatefulSetOptions) {
+		options.PropagateProxyEnv = propagateProxyEnv
 	}
 }
 

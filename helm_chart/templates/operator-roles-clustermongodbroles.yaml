@@ -1,10 +1,24 @@
-{{ if .Values.operator.createOperatorServiceAccount }}
-{{- if .Values.operator.enableClusterMongoDBRoles }}
+{{- /*
+Member-cluster RBAC for ClusterMongoDBRole resources.
+
+Rendered only when `memberCluster.enabled=true` (set exclusively by the
+kubectl plugin) and `memberCluster.clusterMongoDBRole` is true.
+*/ -}}
+
+{{- $memberCluster := .Values.memberCluster | default dict -}}
+{{- $memberMode := $memberCluster.enabled | default false -}}
+{{- $operatorNamespace := include "mongodb-kubernetes-operator.namespace" . -}}
+{{- $clusterRoleName := include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "clustermongodbrole") -}}
+{{- $bindingName := $clusterRoleName -}}
+
+{{- if and $memberMode $memberCluster.clusterMongoDBRole }}
 ---
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: {{ .Values.operator.name }}-{{ include "mongodb-kubernetes-operator.namespace" . }}-cluster-mongodb-role
+  name: {{ $clusterRoleName }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
 rules:
   - apiGroups:
       - mongodb.com
@@ -18,15 +32,15 @@ rules:
 kind: ClusterRoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: {{ .Values.operator.name }}-{{ include "mongodb-kubernetes-operator.namespace" . }}-cluster-mongodb-role-binding
+  name: {{ $bindingName }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ .Values.operator.name }}-{{ include "mongodb-kubernetes-operator.namespace" . }}-cluster-mongodb-role
+  name: {{ $clusterRoleName }}
 subjects:
   - kind: ServiceAccount
-    name: {{ .Values.operator.name }}
-    namespace: {{ include "mongodb-kubernetes-operator.namespace" . }}
-
-{{- end }}{{/* if .Values.operator.enableClusterMongoDBRoles */}}
-{{- end }}{{/* if .Values.operator.createOperatorServiceAccount */}}
+    name: mck-member-sa
+    namespace: {{ $operatorNamespace }}
+{{- end }}

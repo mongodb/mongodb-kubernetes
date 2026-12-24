@@ -199,7 +199,7 @@ check-kubernetes-versions:
 # To re-generate a bundle for another specific version without changing the standard setup, you can:
 # - use the VERSION as arg of the bundle target (e.g make bundle VERSION=0.0.2)
 # - use environment variables to overwrite this value (e.g export VERSION=0.0.2)
-VERSION ?= 1.15.0
+VERSION ?= 2.0.0
 
 # EXPIRES sets a label to expire images (quay specific)
 EXPIRES := --label quay.expires-after=48h
@@ -405,6 +405,9 @@ bundle: manifests kustomize
 	$(KUSTOMIZE) build config/manifests | operator-sdk generate bundle -q --overwrite --version $(VERSION) $(BUNDLE_METADATA_OPTS)\
 		--channels=stable --default-channel=stable\
 		--output-dir ./bundle/$(VERSION)/
+	# OLM stores each bundle file as a ConfigMap key, which cannot contain ':' (used in the RBAC object names),
+	# otherwise unpacking the bundle fails. Only the file names change, not the object names.
+	find ./bundle/$(VERSION)/manifests -name '*:*' | while read -r f; do mv -f "$$f" "$$(dirname "$$f")/$$(basename "$$f" | tr ':' '-')"; done
 	operator-sdk bundle validate ./bundle/$(VERSION)
 
 

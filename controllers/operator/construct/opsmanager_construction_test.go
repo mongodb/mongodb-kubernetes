@@ -438,6 +438,18 @@ func TestOpsManagerPodTemplate_ImagePullPolicy(t *testing.T) {
 
 	assert.NotNil(t, spec.ImagePullSecrets)
 	assert.Equal(t, spec.ImagePullSecrets[0].Name, "my-cool-secret")
+
+	omSts, err = createOpsManagerStatefulset(ctx, omv1.NewOpsManagerBuilderDefault().Build(), func(opts *OpsManagerStatefulSetOptions) {
+		opts.StatefulSetSpecOverride = &appsv1.StatefulSetSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-secret"}},
+				},
+			},
+		}
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-secret"}}, omSts.Spec.Template.Spec.ImagePullSecrets)
 }
 
 // TestOpsManagerPodTemplate_Container verifies the default OM container built by 'opsManagerPodTemplate' method
@@ -846,5 +858,33 @@ func TestOpsManagerHTTPSManagedCertificateMigration(t *testing.T) {
 		require.NotNil(t, volume.Secret)
 		assert.Equal(t, "legacy-raw-om-cert", volume.Secret.SecretName)
 		assert.Equal(t, util.MmsPemKeyFileDirInContainer+"/server.pem", opsManagerHTTPSPEMPath(t, sts))
+	})
+}
+
+func TestOpsManagerStatefulSet_ServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	buildWithMemberCluster := func(t *testing.T, memberCluster multicluster.MemberCluster) appsv1.StatefulSet {
+		client, _ := mock.NewDefaultFakeClient()
+		secretsClient := secrets.SecretClient{
+			VaultClient: &vault.VaultClient{},
+			KubeClient:  client,
+		}
+		memberCluster.Client = client
+		memberCluster.SecretClient = secretsClient
+		sts, err := OpsManagerStatefulSet(ctx, secretsClient, omv1.NewOpsManagerBuilderDefault().Build(), memberCluster, zap.S())
+		assert.NoError(t, err)
+		return sts
+	}
+
+	t.Run("legacy central cluster uses the fixed helm-install service account", func(t *testing.T) {
+		sts := buildWithMemberCluster(t, multicluster.MemberCluster{Name: multicluster.LegacyCentralClusterName, Legacy: true, Replicas: 1})
+		assert.Equal(t, util.OpsManagerServiceAccount, sts.Spec.Template.Spec.ServiceAccountName)
+	})
+
+	t.Run("member cluster uses the fixed member-scoped service account", func(t *testing.T) {
+		t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
+		sts := buildWithMemberCluster(t, multicluster.MemberCluster{Name: "cluster-a", Legacy: false, Replicas: 1})
+		assert.Equal(t, "mck-member-ops-manager", sts.Spec.Template.Spec.ServiceAccountName)
+		assert.Equal(t, []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets)
 	})
 }

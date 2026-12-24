@@ -1,23 +1,50 @@
-{{ if .Values.operator.createResourcesServiceAccountsAndRoles }}
+{{- /*
+Template used directly by Helm and by kubectl plugin when rendering RBAC for member clusters.
+*/ -}}
 
-{{- $watchNamespace := include "mongodb-kubernetes-operator.namespace" . | list }}
-{{- if .Values.operator.watchNamespace }}
-{{- $watchNamespace = regexSplit "," .Values.operator.watchNamespace -1 }}
+{{- $memberCluster := .Values.memberCluster | default dict -}}
+{{- $memberMode := $memberCluster.enabled | default false -}}
+{{- $operatorNamespace := include "mongodb-kubernetes-operator.namespace" . -}}
+
+{{- $namePrefix := "mongodb-kubernetes" -}}
+{{- if $memberMode }}
+    {{- /*
+    In member mode, change resource names. Member RBAC must never
+    override RBAC from base installation (usually managed by Helm or OLM).
+    */ -}}
+    {{- $namePrefix = "mck-member" -}}
 {{- end }}
 
+{{- $appdbRBACName := include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "appdb") }}
+{{- $metricsForwarderRBACName := include "mongodb-kubernetes-operator.rbacName" (dict "ctx" . "purpose" "metrics-forwarder") }}
+
+{{- $watchNamespace := list $operatorNamespace }}
+{{- if .Values.operator.watchNamespace }}
+    {{- $watchNamespace = regexSplit "," .Values.operator.watchNamespace -1 }}
+{{- end }}
+{{- if $memberMode }}
+    {{- /*
+    In member mode workload RBAC is seeded exactly in memberCluster.workloadNamespaces.
+    */}}
+    {{- $watchNamespace = $memberCluster.workloadNamespaces | default (list $operatorNamespace) }}
+{{- end }}
 
 {{- range $idx, $namespace := $watchNamespace }}
-
-{{- $namespaceBlock := printf "namespace: %s" $namespace }}
 {{- if eq $namespace "*" }}
-{{- $namespaceBlock = include "mongodb-kubernetes-operator.namespace" $ | printf "namespace: %s"  }}
+    {{- /*
+    A cluster-wide operator ("*") still seeds the workload ServiceAccounts in
+    the operator namespace - they are namespaced objects.
+    */}}
+    {{- $namespace = $operatorNamespace }}
 {{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: mongodb-kubernetes-appdb
-  {{ $namespaceBlock }}
+  name: {{ $namePrefix }}-appdb
+  namespace: {{ $namespace }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
 {{- if $.Values.registry.imagePullSecrets}}
 imagePullSecrets:
   - name: {{ $.Values.registry.imagePullSecrets }}
@@ -27,8 +54,10 @@ imagePullSecrets:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: mongodb-kubernetes-database-pods
-  {{ $namespaceBlock }}
+  name: {{ $namePrefix }}-database-pods
+  namespace: {{ $namespace }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
 {{- if $.Values.registry.imagePullSecrets}}
 imagePullSecrets:
   - name: {{ $.Values.registry.imagePullSecrets }}
@@ -38,8 +67,10 @@ imagePullSecrets:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: mongodb-kubernetes-ops-manager
-  {{ $namespaceBlock }}
+  name: {{ $namePrefix }}-ops-manager
+  namespace: {{ $namespace }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
 {{- if $.Values.registry.imagePullSecrets}}
 imagePullSecrets:
   - name: {{ $.Values.registry.imagePullSecrets }}
@@ -49,8 +80,10 @@ imagePullSecrets:
 kind: Role
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: mongodb-kubernetes-appdb
-  {{ $namespaceBlock }}
+  name: {{ $appdbRBACName }}
+  namespace: {{ $namespace }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
 rules:
   - apiGroups:
       - ''
@@ -71,23 +104,27 @@ rules:
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: mongodb-kubernetes-appdb
-  {{ $namespaceBlock }}
+  name: {{ $appdbRBACName }}
+  namespace: {{ $namespace }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: mongodb-kubernetes-appdb
+  name: {{ $appdbRBACName }}
 subjects:
   - kind: ServiceAccount
-    name: mongodb-kubernetes-appdb
-    {{ $namespaceBlock }}
+    name: {{ $namePrefix }}-appdb
+    namespace: {{ $namespace }}
 
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: mongodb-kubernetes-metrics-forwarder
-  {{ $namespaceBlock }}
+  name: {{ $namePrefix }}-metrics-forwarder
+  namespace: {{ $namespace }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
 {{- if $.Values.registry.imagePullSecrets}}
 imagePullSecrets:
   - name: {{ $.Values.registry.imagePullSecrets }}
@@ -97,8 +134,10 @@ imagePullSecrets:
 kind: Role
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: mongodb-kubernetes-metrics-forwarder
-  {{ $namespaceBlock }}
+  name: {{ $metricsForwarderRBACName }}
+  namespace: {{ $namespace }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
 rules:
   - apiGroups:
       - ''
@@ -112,16 +151,17 @@ rules:
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: mongodb-kubernetes-metrics-forwarder
-  {{ $namespaceBlock }}
+  name: {{ $metricsForwarderRBACName }}
+  namespace: {{ $namespace }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: mongodb-kubernetes-metrics-forwarder
+  name: {{ $metricsForwarderRBACName }}
 subjects:
   - kind: ServiceAccount
-    name: mongodb-kubernetes-metrics-forwarder
-    {{ $namespaceBlock }}
+    name: {{ $namePrefix }}-metrics-forwarder
+    namespace: {{ $namespace }}
 
 {{- end }}
-{{- end }}{{/* if .Values.operator.createResourcesServiceAccountsAndRoles */}}

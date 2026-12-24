@@ -38,6 +38,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/create"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
+	"github.com/mongodb/mongodb-kubernetes/pkg/featuregate"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/configmap"
@@ -48,8 +49,8 @@ import (
 )
 
 func newShardedClusterReconcilerForMultiCluster(ctx context.Context, forceEnterprise bool, sc *mdbv1.MongoDB, globalMemberClustersMap map[string]client.Client, kubeClient kubernetesClient.Client, omConnectionFactory *om.CachedOMConnectionFactory) (*ReconcileMongoDbShardedCluster, *ShardedClusterReconcileHelper, error) {
-	r := newShardedClusterReconciler(ctx, kubeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, globalMemberClustersMap, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
-	reconcileHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", forceEnterprise, false, false, "", "", corev1.PullNever, architectures.NonStatic, r.defaultImageType, sc, globalMemberClustersMap, omConnectionFactory.GetConnectionFunc, zap.S(), testBackupEnableDelay, certs.CertManagerReadiness{})
+	r := newShardedClusterReconciler(ctx, kubeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, featuregate.NewClusterMongoDBRolesGate("", nil), "", false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(globalMemberClustersMap), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
+	reconcileHelper, err := NewShardedClusterReconcilerHelper(ctx, r.ReconcileCommonController, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", forceEnterprise, false, "", "", corev1.PullNever, architectures.NonStatic, r.defaultImageType, false, true, 1200, sc, multiClusterProviderFromClientMap(globalMemberClustersMap).Entries(), omConnectionFactory.GetConnectionFunc, zap.S(), testBackupEnableDelay, certs.CertManagerReadiness{})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1009,6 +1010,60 @@ func TestReconcileCreateMultiClusterShardedCluster(t *testing.T) {
 	}
 }
 
+func TestReconcileMultiClusterShardedClusterWarnsAboutUnregisteredMemberCluster(t *testing.T) {
+	memberClusters := test.NewMemberClusters(
+		test.MemberClusterDetails{ClusterName: "member-cluster-1", ShardMap: []int{1, 1}, NumberOfConfigServers: 1, NumberOfMongoses: 1},
+		test.MemberClusterDetails{ClusterName: "member-cluster-2", ShardMap: []int{1, 1}, NumberOfConfigServers: 1, NumberOfMongoses: 1},
+	)
+
+	tests := []struct {
+		name           string
+		registered     []string
+		shardOverrides []mdbv1.ShardOverride
+		wantWarning    string
+	}{
+		{
+			name:       "cluster missing from every component",
+			registered: []string{"member-cluster-1"},
+			wantWarning: "spec.shard.clusterSpecList contains clusters not registered with the operator: [member-cluster-2], " +
+				"spec.configSrv.clusterSpecList contains clusters not registered with the operator: [member-cluster-2], " +
+				"spec.mongos.clusterSpecList contains clusters not registered with the operator: [member-cluster-2]. " +
+				"Registered member clusters: [member-cluster-1]. Register the missing clusters with a MemberCluster resource or remove them from the clusterSpecList.",
+		},
+		{
+			name:       "cluster referenced only by a shard override",
+			registered: []string{"member-cluster-1", "member-cluster-2"},
+			shardOverrides: []mdbv1.ShardOverride{{
+				ShardNames:      []string{"slaney-0"},
+				ClusterSpecList: []mdbv1.ClusterSpecItemOverride{{ClusterName: "member-cluster-3", Members: new(1)}},
+			}},
+			wantWarning: "spec.shardOverrides[0].clusterSpecList contains clusters not registered with the operator: [member-cluster-3]. " +
+				"Registered member clusters: [member-cluster-1 member-cluster-2]. Register the missing clusters with a MemberCluster resource or remove them from the clusterSpecList.",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			sc := test.DefaultClusterBuilder().WithMultiClusterSetup(memberClusters).Build()
+			sc.Spec.ShardOverrides = tc.shardOverrides
+
+			omConnectionFactory := om.NewDefaultCachedOMConnectionFactory()
+			kubeClient := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().WithObjects(sc).WithObjects(mock.GetDefaultResources()...).Build())
+			memberClusterMap := getFakeMultiClusterMapWithConfiguredInterceptor(tc.registered, omConnectionFactory, true, true)
+
+			reconciler, _, err := newShardedClusterReconcilerForMultiCluster(ctx, false, sc, memberClusterMap, kubeClient, omConnectionFactory)
+			require.NoError(t, err)
+
+			_, err = reconciler.Reconcile(ctx, requestFromObject(sc))
+			require.NoError(t, err)
+
+			require.NoError(t, kubeClient.Get(ctx, mock.ObjectKeyFromApiObject(sc), sc))
+			assert.Equal(t, []status.Warning{status.Warning(tc.wantWarning)}, sc.Status.Warnings)
+		})
+	}
+}
+
 func TestMultiClusterShardedShardRemovalCleansUpOpsManagerAndClearsRecord(t *testing.T) {
 	memberClusters := test.NewMemberClusters(
 		test.MemberClusterDetails{
@@ -1811,7 +1866,7 @@ func TestMultiClusterShardedSetRace(t *testing.T) {
 	globalMemberClustersMap := getFakeMultiClusterMapWithConfiguredInterceptor(memberClusterNames, omConnectionFactory, true, false)
 
 	ctx := context.Background()
-	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, false, false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, globalMemberClustersMap, omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
+	reconciler := newShardedClusterReconciler(ctx, kubeClient, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", false, featuregate.NewClusterMongoDBRolesGate("", nil), "", false, "", "", corev1.PullNever, architectures.NonStatic, architectures.ImageTypeUBI9, false, true, 1200, multiClusterProviderFromClientMap(globalMemberClustersMap), omConnectionFactory.GetConnectionFunc, testBackupEnableDelay, nil, certs.CertManagerReadiness{})
 
 	allHostnames := generateHostsForCluster(ctx, reconciler, false, sc, mongosDistribution, configSrvDistribution, shardDistribution)
 	allHostnames1 := generateHostsForCluster(ctx, reconciler, false, sc1, mongosDistribution, configSrvDistribution, shardDistribution)
@@ -2968,7 +3023,7 @@ func reconcileUntilSuccessful(ctx context.Context, t *testing.T, reconciler reco
 }
 
 func generateHostsForCluster(ctx context.Context, reconciler *ReconcileMongoDbShardedCluster, forceEnterprise bool, sc *mdbv1.MongoDB, mongosDistribution map[string]int, configSrvDistribution map[string]int, shardDistribution []map[string]int) []string {
-	reconcileHelper, _ := NewShardedClusterReconcilerHelper(ctx, reconciler.ReconcileCommonController, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", forceEnterprise, false, false, "", "", corev1.PullNever, architectures.NonStatic, reconciler.defaultImageType, sc, reconciler.memberClustersMap, reconciler.omConnectionFactory, zap.S(), testBackupEnableDelay, certs.CertManagerReadiness{})
+	reconcileHelper, _ := NewShardedClusterReconcilerHelper(ctx, reconciler.ReconcileCommonController, nil, "fake-initDatabaseNonStaticImageVersion", "fake-databaseNonStaticImageVersion", forceEnterprise, false, "", "", corev1.PullNever, architectures.NonStatic, reconciler.defaultImageType, false, true, 1200, sc, reconciler.memberClustersProvider.Entries(), reconciler.omConnectionFactory, zap.S(), testBackupEnableDelay, certs.CertManagerReadiness{})
 	allHostnames, _ := generateAllHosts(sc, mongosDistribution, reconcileHelper.deploymentState.ClusterMapping, configSrvDistribution, shardDistribution, test.ClusterLocalDomains, test.NoneExternalClusterDomains)
 	return allHostnames
 }
@@ -3996,7 +4051,7 @@ func getMultiClusterFQDN(stsName string, namespace string, clusterIdx int, podId
 
 func generateExpectedDeploymentState(ctx context.Context, t *testing.T, sc *mdbv1.MongoDB, r *ReconcileCommonController) string {
 	lastSpec, _ := sc.GetLastSpec()
-	lastConfiguredRoles, _ := r.getRoleStrings(ctx, sc.Spec.DbCommonSpec, true, kube.ObjectKeyFromApiObject(sc))
+	lastConfiguredRoles, _ := r.getRoleStrings(ctx, sc.Spec.DbCommonSpec, kube.ObjectKeyFromApiObject(sc))
 	expectedState := ShardedClusterDeploymentState{
 		ClusterMapping:      map[string]int{},
 		LastAchievedSpec:    lastSpec,

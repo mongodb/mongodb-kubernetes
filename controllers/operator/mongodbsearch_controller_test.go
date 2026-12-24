@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -32,12 +33,16 @@ import (
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
 	mdbcv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1" //nolint:depguard
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
+	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
+	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
 	"github.com/mongodb/mongodb-kubernetes/pkg/mongot"
+	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/constants"
 )
@@ -107,7 +112,7 @@ func newSearchReconcilerWithOperatorConfig(
 
 	fakeClient := builder.Build()
 
-	return newMongoDBSearchReconciler(fakeClient, operatorConfig, map[string]client.Client{}, ""), fakeClient
+	return newMongoDBSearchReconciler(fakeClient, operatorConfig, multicluster.NewProvider(), ""), fakeClient
 }
 
 func newSearchReconciler(
@@ -224,6 +229,60 @@ func TestOperatorClusterNotInSearchSpec(t *testing.T) {
 	}
 }
 
+func selfRegisteredMemberProvider(identity string, c client.Client) *multicluster.Provider {
+	return multiClusterProviderFromClientMap(map[string]client.Client{identity: c})
+}
+
+func TestNewSearchTopology(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		mode        operatorv1.SearchMode
+		identity    string
+		wantCluster string
+		wantMembers bool
+		wantInvalid string
+	}{
+		{
+			name:        "default with identity",
+			identity:    "cluster-a",
+			wantMembers: true,
+		},
+		{
+			name:        "enabled with identity",
+			mode:        operatorv1.SearchModeEnabled,
+			identity:    "cluster-a",
+			wantMembers: true,
+		},
+		{
+			name:        "local only with identity",
+			mode:        operatorv1.SearchModeLocalOnly,
+			identity:    "cluster-a",
+			wantCluster: "cluster-a",
+		},
+		{
+			name:        "local only without identity",
+			mode:        operatorv1.SearchModeLocalOnly,
+			wantInvalid: "generate-resources --member-cluster",
+		},
+		{
+			name:        "unsupported mode",
+			mode:        "Disabled",
+			wantInvalid: "not supported",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			topology := NewSearchTopology(tc.mode, tc.identity)
+			assert.Equal(t, tc.wantCluster, topology.clusterName)
+			assert.Equal(t, tc.wantMembers, topology.usesMemberClusters())
+			if tc.wantInvalid == "" {
+				assert.Empty(t, topology.InvalidReason())
+			} else {
+				assert.Contains(t, topology.InvalidReason(), tc.wantInvalid)
+			}
+		})
+	}
+}
+
 func TestMongoDBSearchOnDelete_SweepsOwnedResourcesAndDependentWatches(t *testing.T) {
 	ctx := context.Background()
 	searchKey := types.NamespacedName{Name: "missing-search", Namespace: mock.TestNamespace}
@@ -268,7 +327,13 @@ func TestMongoDBSearchOnDelete_SweepsOwnedResourcesAndDependentWatches(t *testin
 	memberA := newClusterClient(fixtureA, failStsSweep)
 	memberB := newClusterClient(fixtureB, interceptor.Funcs{})
 	centralClient := newClusterClient(centralFixture, interceptor.Funcs{})
-	reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{"member-a": memberA, "member-b": memberB}, "")
+	provider := multiClusterProviderFromClientMap(map[string]client.Client{"member-a": memberA, "member-b": memberB})
+	localOnly := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, provider, "member-a")
+	require.NoError(t, localOnly.OnDelete(ctx, deletedSearch, zap.S()))
+	require.NoError(t, memberB.Get(ctx, client.ObjectKeyFromObject(fixtureB.ownedSts), &appsv1.StatefulSet{}), "LocalOnly must not sweep members")
+	require.NoError(t, memberB.Get(ctx, client.ObjectKeyFromObject(fixtureB.ownedDep), &appsv1.Deployment{}))
+
+	reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, provider, "")
 	otherSearchKey := types.NamespacedName{Name: "other-search", Namespace: mock.TestNamespace}
 	sharedSecret := types.NamespacedName{Name: "shared-secret", Namespace: mock.TestNamespace}
 	reconciler.watch.AddWatchedResourceIfNotAdded(sharedSecret.Name, sharedSecret.Namespace, watch.Secret, searchKey)
@@ -358,6 +423,41 @@ func TestMongoDBSearchDeploymentWatchesRouteLifecycleEvents(t *testing.T) {
 				"a label-removal update must still reach the reconciler")
 		})
 	}
+}
+
+func TestLocalSearchConfigMapWatchOnlyEnqueuesOwnedDeletes(t *testing.T) {
+	require.Empty(t, localSearchConfigMapDeleteWatches(NewSearchTopology(operatorv1.SearchModeEnabled, "cluster-a")))
+	watches := localSearchConfigMapDeleteWatches(NewSearchTopology(operatorv1.SearchModeLocalOnly, "cluster-a"))
+	require.Len(t, watches, 1)
+	w := watches[0]
+	require.IsType(t, &corev1.ConfigMap{}, w.obj)
+	require.Len(t, w.predicates, 1)
+	p := w.predicates[0]
+
+	search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
+	owned := &corev1.ConfigMap{
+		Name:      "envoy-config",
+		Namespace: search.Namespace,
+		Labels:    khandler.SearchOwnershipLabels(search, "", searchProxyComponent),
+	}
+	updated := owned.DeepCopy()
+	updated.Data = map[string]string{"cds.json": "{}"}
+	unowned := &corev1.ConfigMap{Name: "user-config", Namespace: search.Namespace}
+
+	assert.False(t, p.Create(event.CreateEvent{Object: owned}))
+	assert.False(t, p.Update(event.UpdateEvent{ObjectOld: owned, ObjectNew: updated}), "Envoy ConfigMap edits must not trigger repair")
+	assert.False(t, p.Delete(event.DeleteEvent{Object: unowned}))
+	deleted := event.DeleteEvent{Object: owned}
+	require.True(t, p.Delete(deleted))
+
+	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	defer q.ShutDown()
+	w.handler.Delete(t.Context(), deleted, q)
+	require.Equal(t, 1, q.Len())
+	req, shutdown := q.Get()
+	require.False(t, shutdown)
+	assert.Equal(t, search.NamespacedName(), req.NamespacedName)
+	q.Done(req)
 }
 
 func TestRegisterTLSResourceWatchesIncludesShardedMemberDependencies(t *testing.T) {
@@ -545,7 +645,7 @@ func TestMongoDBSearchReconcile_Success(t *testing.T) {
 				},
 			}).
 			Build()
-		reconciler := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{}, "")
+		reconciler := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), "")
 
 		res, err := reconciler.Reconcile(ctx, requestFromObject(search))
 		require.NoError(t, err)
@@ -694,28 +794,38 @@ func newFakeClientForTest(t *testing.T) client.Client {
 	return fake.NewClientBuilder().WithScheme(scheme).Build()
 }
 
+// memberClustersProviderFromKubeClients builds a member-cluster Provider from
+// wrapped clients for tests.
+func memberClustersProviderFromKubeClients(memberClients map[string]kubernetesClient.Client) *multicluster.Provider {
+	provider := multicluster.NewProvider()
+	for name, c := range memberClients {
+		provider.Set(context.Background(), name, multicluster.Entry{Client: c, ResourceName: name})
+	}
+	return provider
+}
+
 func TestNewMongoDBSearchReconciler_SingleCluster(t *testing.T) {
 	central := newFakeClientForTest(t)
-	members := map[string]client.Client{} // empty -> single-cluster install
+	members := multicluster.NewProvider() // empty -> single-cluster install
 
 	r := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, members, "")
 
 	assert.NotNil(t, r.kubeClient, "central kubeClient must be set")
-	assert.Empty(t, r.memberClusterClientsMap, "members map must be empty in single-cluster mode")
+	assert.Empty(t, r.memberClustersProvider.Entries(), "members map must be empty in single-cluster mode")
 }
 
 func TestNewMongoDBSearchReconciler_MultiCluster(t *testing.T) {
 	central := newFakeClientForTest(t)
 	east := newFakeClientForTest(t)
 	west := newFakeClientForTest(t)
-	members := map[string]client.Client{
+	members := multiClusterProviderFromClientMap(map[string]client.Client{
 		"us-east-k8s": east,
 		"eu-west-k8s": west,
-	}
+	})
 
 	r := newMongoDBSearchReconciler(central, searchcontroller.OperatorSearchConfig{}, members, "")
 
-	assert.Len(t, r.memberClusterClientsMap, 2)
+	assert.Len(t, r.memberClustersProvider.Entries(), 2)
 }
 
 func TestMongoDBSearchReconcile_MissingSecret_Requeues(t *testing.T) {
@@ -951,7 +1061,7 @@ func TestMongoDBSearchReconcile_RegistersSourceAuthSecretWatches(t *testing.T) {
 			tc.mutate(search)
 			objects := append([]client.Object{search}, tc.objects(search)...)
 			c := mock.NewEmptyFakeClientBuilder().WithObjects(objects...).Build()
-			reconciler := newMongoDBSearchReconciler(c, operatorConfig, map[string]client.Client{}, "")
+			reconciler := newMongoDBSearchReconciler(c, operatorConfig, multicluster.NewProvider(), "")
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
 				Name: search.Name, Namespace: search.Namespace,
@@ -1007,7 +1117,7 @@ func TestMongoDBSearchReconcile_FailsX509SearchWhenSourceLacksX509Mode(t *testin
 			Data: map[string][]byte{"tls.crt": []byte("cert-data"), "tls.key": []byte("key-data")},
 		},
 	).Build()
-	reconciler := newMongoDBSearchReconciler(c, operatorConfig, map[string]client.Client{}, "")
+	reconciler := newMongoDBSearchReconciler(c, operatorConfig, multicluster.NewProvider(), "")
 
 	checkSearchReconcileFailed(ctx, t, reconciler, c, search, "X509 search authentication requires an X509 auth mode")
 }
@@ -1017,7 +1127,7 @@ func TestMongoDBSearchReconcile_FailsX509SearchWhenSourceLacksX509Mode(t *testin
 // search-owner labels, so they route by name through the dependency watcher.
 func TestMemberMongoDBSearchResourceWatches_RoutesUnlabeledReferencedRotation(t *testing.T) {
 	search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
-	reconciler := newMongoDBSearchReconciler(mock.NewEmptyFakeClientBuilder().Build(), searchcontroller.OperatorSearchConfig{}, map[string]client.Client{}, "")
+	reconciler := newMongoDBSearchReconciler(mock.NewEmptyFakeClientBuilder().Build(), searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), "")
 
 	// Reconcile-time registration of the referenced user-provided objects.
 	reconciler.watch.AddWatchedResourceIfNotAdded("oidc-client-secret", search.Namespace, watch.Secret, search.NamespacedName())
@@ -1174,7 +1284,23 @@ func newSearchReconcilerWithMembers(
 		}
 	}
 	centralClient := builder.Build()
-	return newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, memberClients, operatorClusterName), centralClient
+	return newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, multiClusterProviderFromClientMap(memberClients), operatorClusterName), centralClient
+}
+
+func newSimulatedSearchReconciler(
+	t *testing.T,
+	identity string,
+	searches ...*searchv1.MongoDBSearch,
+) (*MongoDBSearchReconciler, client.Client) {
+	t.Helper()
+	builder := mock.NewEmptyFakeClientBuilder().WithStatusSubresource(&searchv1.MongoDBSearch{})
+	for _, s := range searches {
+		if s != nil {
+			builder.WithObjects(s)
+		}
+	}
+	centralClient := builder.Build()
+	return newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), identity), centralClient
 }
 
 // driveSearchReconcileToRunning loops Reconcile up to maxPasses, seeding LoadBalancer
@@ -1279,7 +1405,7 @@ func TestReconcile_OperatorPerCluster_ProjectedReconcilesLocalOnly(t *testing.T)
 				search.Spec.Clusters[1].Index = tc.pinClusterB
 			}
 
-			reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, tc.opCluster, search)
+			reconciler, c := newSimulatedSearchReconciler(t, tc.opCluster, search)
 
 			got := driveSearchReconcileToRunning(ctx, t, reconciler, c, search, 5)
 
@@ -1319,7 +1445,7 @@ func TestReconcile_OperatorPerCluster_RemovedClusterCleansLocalResources(t *test
 	ctx := context.Background()
 	search := newOperatorPerClusterMongoDBSearch("mdb-search", mock.TestNamespace)
 
-	reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-c", search)
+	reconciler, c := newSimulatedSearchReconciler(t, "cluster-c", search)
 	legacyAuthLabels := khandler.SearchOwnershipLabels(search, "", "")
 	managed := []client.Object{
 		&appsv1.StatefulSet{Name: "removed-mongot", Namespace: search.Namespace, UID: "removed-sts", Labels: khandler.SearchOwnershipLabels(search, "", searchMongotComponent)},
@@ -1349,11 +1475,10 @@ func TestReconcile_OperatorPerCluster_RemovedClusterCleansLocalResources(t *test
 
 	req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 
-	// An invalid spec (here the renamed-to-empty [{}] shape) must never drive
-	// the removed-cluster sweep: validation runs first and the CR reports it.
+	// Pin the index so only the missing name stops the removed-cluster sweep.
 	invalid := &searchv1.MongoDBSearch{}
 	require.NoError(t, c.Get(ctx, req.NamespacedName, invalid))
-	invalid.Spec.Clusters = []searchv1.ClusterSpec{{}}
+	invalid.Spec.Clusters = []searchv1.ClusterSpec{{Index: new(int32(0))}}
 	require.NoError(t, c.Update(ctx, invalid))
 	_, err := reconciler.Reconcile(ctx, req)
 	require.NoError(t, err)
@@ -1363,6 +1488,7 @@ func TestReconcile_OperatorPerCluster_RemovedClusterCleansLocalResources(t *test
 	afterInvalid := &searchv1.MongoDBSearch{}
 	require.NoError(t, c.Get(ctx, req.NamespacedName, afterInvalid))
 	assert.Equal(t, status.PhaseFailed, afterInvalid.Status.Phase, "the CR must report the validation failure")
+	assert.Contains(t, afterInvalid.Status.Message, "requires named spec.clusters entries")
 	afterInvalid.Spec.Clusters = search.Spec.Clusters
 	require.NoError(t, c.Update(ctx, afterInvalid))
 
@@ -1438,11 +1564,11 @@ func TestMongoDBSearchReconcile_HubRemovedClusterCleansManagedMemberResources(t 
 				Labels:    khandler.SearchOwnershipLabels(search, "", ""),
 			}
 			require.NoError(t, centralClient.Create(ctx, stateCM))
-			reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{
+			reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, multiClusterProviderFromClientMap(map[string]client.Client{
 				"cluster-a":   memberA,
 				"cluster-b":   memberB,
 				"cluster-hub": centralClient,
-			}, "")
+			}), "")
 			logs := observeControllerLogs(t)
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{Name: search.Name, Namespace: search.Namespace})
@@ -1488,9 +1614,9 @@ func TestMongoDBSearchReconcile_HubRemovedClusterCleansManagedMemberResources(t 
 		for _, obj := range live {
 			require.NoError(t, centralClient.Create(ctx, obj))
 		}
-		reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, map[string]client.Client{
+		reconciler := newMongoDBSearchReconciler(centralClient, searchcontroller.OperatorSearchConfig{}, multiClusterProviderFromClientMap(map[string]client.Client{
 			"cluster-hub": centralClient,
-		}, "")
+		}), "")
 
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{Name: search.Name, Namespace: search.Namespace})
 		require.NoError(t, err)
@@ -1508,7 +1634,7 @@ func TestReconcile_OperatorPerCluster_RePinUpdatesNames(t *testing.T) {
 	ctx := context.Background()
 	search := newOperatorPerClusterMongoDBSearch("mdb-search", mock.TestNamespace)
 
-	reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-a", search)
+	reconciler, c := newSimulatedSearchReconciler(t, "cluster-a", search)
 	driveSearchReconcileToRunning(ctx, t, reconciler, c, search, 5)
 	require.NoError(t, c.Get(ctx, search.StatefulSetNamespacedNameForCluster(0), &appsv1.StatefulSet{}),
 		"initial reconcile must render at the original pinned index 0")
@@ -1577,7 +1703,7 @@ func operatorPerClusterShardedTLSSecrets(search *searchv1.MongoDBSearch, cluster
 func TestMongoDBSearchReconcile_ShardRemovalDeletesStaleResources(t *testing.T) {
 	ctx := t.Context()
 	search := newOperatorPerClusterShardedMongoDBSearch("mdb-search", mock.TestNamespace)
-	reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-a", search)
+	reconciler, c := newSimulatedSearchReconciler(t, "cluster-a", search)
 	sourceSecrets := operatorPerClusterShardedTLSSecrets(search, 0)
 	for i, obj := range sourceSecrets {
 		secret := obj.(*corev1.Secret)
@@ -1639,7 +1765,7 @@ func TestReconcile_OperatorPerCluster_ShardedSource_ProjectedReconcilesLocalOnly
 				search.Spec.Clusters[1].Index = tc.pinClusterB
 			}
 
-			reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, tc.opCluster, search)
+			reconciler, c := newSimulatedSearchReconciler(t, tc.opCluster, search)
 			for _, obj := range operatorPerClusterShardedTLSSecrets(search, tc.wantIdx) {
 				require.NoError(t, c.Create(ctx, obj))
 			}
@@ -1695,7 +1821,7 @@ func TestReconcile_OperatorPerCluster_ShardedSource_NoMatchSilentNoOp(t *testing
 	search := newOperatorPerClusterShardedMongoDBSearch("mdb-search", mock.TestNamespace)
 
 	// operatorClusterName="cluster-c" — NOT in spec.clusters[].
-	reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-c", search)
+	reconciler, c := newSimulatedSearchReconciler(t, "cluster-c", search)
 
 	req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 	res, err := reconciler.Reconcile(ctx, req)
@@ -1737,7 +1863,7 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 			{Name: "cluster-a", Replicas: new(int32(1))},
 		}
 
-		reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-a", search)
+		reconciler, c := newSimulatedSearchReconciler(t, "cluster-a", search)
 		req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 		_, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err, "workflow.Invalid returns nil error; assert via Status")
@@ -1758,7 +1884,7 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 		// before the sim-MC gate.
 		search.Spec.Clusters[1].Index = nil
 
-		reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-a", search)
+		reconciler, c := newSimulatedSearchReconciler(t, "cluster-a", search)
 		req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 		_, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err, "workflow.Invalid returns nil error; assert via Status")
@@ -1779,7 +1905,7 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 		// failure is attributable to the clusters check, not the LB validators.
 		search.Spec.Clusters = []searchv1.ClusterSpec{}
 
-		reconciler, c := newSearchReconcilerWithMembers(t, nil, nil, "cluster-a", search)
+		reconciler, c := newSimulatedSearchReconciler(t, "cluster-a", search)
 		req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 		_, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err, "workflow.Invalid returns nil error; assert via Status")
@@ -1792,6 +1918,66 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 		assert.Contains(t, got.Status.Message, "pec.clusters must contain at least one entry",
 			"failure must come from the pre-localize validation gate")
 	})
+}
+
+// singleClusterSelfRegistrationCases drive the tests that register only this operator's
+// own cluster against a single-cluster spec. They stay separate cases: without an index
+// the self-registered operator stops at a validation failure, which would hide the
+// cleanup or finalizer drop it performs once an index is set.
+var singleClusterSelfRegistrationCases = []struct {
+	name  string
+	index *int32
+}{
+	{name: "legacy spec without index"},
+	{name: "index 0 only", index: new(int32(0))},
+}
+
+// Registering only this operator's own cluster must not change how a single-cluster
+// spec reconciles: its unnamed entry stays local, with or without an index.
+func TestReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
+	const identity = "cluster-a"
+	withoutIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, "")
+	withIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
+	for _, tc := range singleClusterSelfRegistrationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			search := newOperatorPerClusterMongoDBSearch("mdb-search", mock.TestNamespace)
+			search.Spec.Clusters = []searchv1.ClusterSpec{{Index: tc.index}} // the legacy shape: one unnamed entry
+			// Reconciling a replica set Search never creates the state ConfigMap, so seed one.
+			stateCM := &corev1.ConfigMap{
+				Name:      searchcontroller.SearchStateCMName(search),
+				Namespace: search.Namespace,
+				Labels:    khandler.SearchOwnershipLabels(search, "", ""),
+			}
+			c := mock.NewEmptyFakeClientBuilder().WithObjects(search, stateCM).Build()
+
+			// Start with neither a cluster identity nor any member clusters.
+			reconciler := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, multicluster.NewProvider(), withoutIdentity.clusterName)
+			got := driveSearchReconcileToRunning(ctx, t, reconciler, c, search, 5)
+			require.Equal(t, status.PhaseRunning, got.Status.Phase,
+				"the legacy spec must reconcile before registration; got %q (msg=%q)", got.Status.Phase, got.Status.Message)
+
+			registered := newMongoDBSearchReconciler(c, searchcontroller.OperatorSearchConfig{}, selfRegisteredMemberProvider(identity, c), withIdentity.clusterName)
+			cpuRequest := resource.MustParse("1500m")
+			got.Spec.Clusters[0].ResourceRequirements = &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: cpuRequest},
+			}
+			require.NoError(t, c.Update(ctx, got))
+			got = driveSearchReconcileToRunning(ctx, t, registered, c, search, 5)
+
+			assert.Equal(t, status.PhaseRunning, got.Status.Phase,
+				"self-registration must keep the single-cluster spec valid; got %q (msg=%q)", got.Status.Phase, got.Status.Message)
+			sts := &appsv1.StatefulSet{}
+			require.NoError(t, c.Get(ctx, search.StatefulSetNamespacedNameForCluster(0), sts))
+			mongot := podtemplatespec.FindContainerByName(searchcontroller.MongotContainerName, &sts.Spec.Template)
+			require.NotNil(t, mongot)
+			assert.Equal(t, cpuRequest.String(), mongot.Resources.Requests.Cpu().String(), "the post-registration edit must reach mongot")
+
+			assert.NoError(t, c.Get(ctx, search.SearchServiceNamespacedNameForCluster(0), &corev1.Service{}), "headless Service must survive")
+			assert.NoError(t, c.Get(ctx, search.ProxyServiceNamespacedNameForCluster(0), &corev1.Service{}), "proxy Service must survive")
+			assert.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(stateCM), &corev1.ConfigMap{}), "state ConfigMap must survive")
+		})
+	}
 }
 
 // Cluster-level proxy Service selector must match the label Envoy Deployment stamps on its Pods.
@@ -1856,7 +2042,7 @@ func TestMongoDBSearchReconcile_MCSharded_CrossControllerLabelInvariant(t *testi
 	memberClients := map[string]client.Client{"cluster-a": clusterA, "cluster-b": clusterB}
 
 	searchReconciler, centralClient := newSearchReconcilerWithMembers(t, nil, memberClients, "", search)
-	envoyReconciler := newMongoDBSearchEnvoyReconciler(centralClient, "envoy:test", corev1.PullAlways, memberClients, "")
+	envoyReconciler := newMongoDBSearchEnvoyReconciler(centralClient, "envoy:test", corev1.PullAlways, multiClusterProviderFromClientMap(memberClients), "")
 
 	req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 

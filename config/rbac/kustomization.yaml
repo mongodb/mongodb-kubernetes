@@ -4,8 +4,6 @@ kind: Kustomization
 resources:
   - database-roles.yaml
   - operator-roles-base.yaml
-  - operator-roles-clustermongodbroles.yaml
-  - operator-roles-pvc-resize.yaml
   - operator-roles-telemetry.yaml
 
 # we have to remove service account namespace from RoleBinding as OLM is not overriding it
@@ -14,11 +12,11 @@ patchesJson6902:
       version: v1
       group: rbac.authorization.k8s.io
       kind: RoleBinding
-      name: mongodb-kubernetes-appdb
+      name: mck:base:appdb:mongodb:mongodb-kubernetes-operator
     path: database-roles-patch-namespace.yaml
   - target:
       version: v1
       group: rbac.authorization.k8s.io
       kind: RoleBinding
-      name: mongodb-kubernetes-metrics-forwarder
+      name: mck:base:metrics-forwarder:mongodb:mongodb-kubernetes-operator
     path: database-roles-patch-namespace.yaml

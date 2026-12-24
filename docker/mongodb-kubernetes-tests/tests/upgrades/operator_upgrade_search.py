@@ -1,3 +1,4 @@
+import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -55,6 +56,7 @@ class UpgradeState:
     """Pre-upgrade snapshot compared against the post-upgrade cluster state."""
 
     search_uid: str = ""
+    search_spec: dict[str, Any] = field(default_factory=dict)
     pre_mongot_version: str = ""
     artifact_uids: dict[str, str] = field(default_factory=dict)
     mongot_pod_uid: str = ""
@@ -399,6 +401,9 @@ class TestDeployOnOfficialOperator:
     ):
         mdbs.load()
         upgrade_state.search_uid = mdbs["metadata"]["uid"]
+        upgrade_state.search_spec = copy.deepcopy(mdbs["spec"])
+        clusters = upgrade_state.search_spec["clusters"]
+        assert len(clusters) == 1 and "name" not in clusters[0] and "index" not in clusters[0], clusters
         sts = get_statefulset(namespace, MONGOT_STATEFULSET_NAME)
         assert_search_owner_reference(sts, upgrade_state.search_uid, expect_controller=False)
         # GA never stamps the component label; its appearance after the upgrade
@@ -459,6 +464,7 @@ class TestOperatorUpgrade:
     ):
         mdbs.load()
         assert mdbs["metadata"]["uid"] == upgrade_state.search_uid
+        assert mdbs["spec"] == upgrade_state.search_spec
         sts = get_statefulset(namespace, MONGOT_STATEFULSET_NAME)
         assert_search_owner_reference(sts, upgrade_state.search_uid, expect_controller=True)
         labels = sts.metadata.labels or {}

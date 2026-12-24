@@ -29,6 +29,7 @@ import (
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
 	userv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/user"
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/mock"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/secrets"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
@@ -36,6 +37,7 @@ import (
 	mdbcv1 "github.com/mongodb/mongodb-kubernetes/mongodb-community-operator/api/v1" //nolint:depguard
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
 	kubernetesClient "github.com/mongodb/mongodb-kubernetes/pkg/kube/client"
+	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/versionutil"
@@ -115,13 +117,13 @@ func newMetricsForwarderReconciler(defaultImage string, objects ...client.Object
 	kc := kubernetesClient.NewClient(fakeClient)
 
 	r := &MongoDBSearchMetricsForwarderReconciler{
-		kubeClient:         kc,
-		secretClient:       secrets.SecretClient{KubeClient: kc},
-		watch:              watch.NewResourceWatcher(),
-		defaultImage:       defaultImage,
-		omRequester:        newStubOMAgentRequester(testGroupID),
-		otelConfigTemplate: searchcontroller.NewMetricsForwarderOTelConfigTemplate(),
-		prepareSearch:      newPrepareSearch(""),
+		kubeClient:             kc,
+		secretClient:           secrets.SecretClient{KubeClient: kc},
+		watch:                  watch.NewResourceWatcher(),
+		defaultImage:           defaultImage,
+		omRequester:            newStubOMAgentRequester(testGroupID),
+		otelConfigTemplate:     searchcontroller.NewMetricsForwarderOTelConfigTemplate(),
+		memberClustersProvider: multicluster.NewProvider(),
 	}
 	return r, fakeClient
 }
@@ -240,7 +242,7 @@ func TestReconcileCore_LegacyTopologyStateEntryCleanedAfterMoveToNamedClusters(t
 		r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, mdb, search, projectCM, agentKeySecret, stateCM, legacyDeployment)
 		// Hub mode with every named cluster registered; the member clients alias
 		// the central fake so all assertions read one client.
-		r.memberClients = map[string]kubernetesClient.Client{"cluster-a": r.kubeClient, "cluster-b": r.kubeClient}
+		r.memberClustersProvider = memberClustersProviderFromKubeClients(map[string]kubernetesClient.Client{"cluster-a": r.kubeClient, "cluster-b": r.kubeClient})
 		return r, fakeClient, search, legacyDeployment
 	}
 
@@ -341,8 +343,8 @@ func TestReconcileCore_LegacyTopologyStateEntryCleanedAfterMoveToNamedClusters(t
 
 			// Two passes: the first deletes the stale Deployment, the second settles
 			// the persisted state (and any deferred OM host deregistration).
-			r.reconcileCore(t.Context(), currentSearch, zap.S())
-			st := r.reconcileCore(t.Context(), currentSearch, zap.S())
+			r.reconcileCore(t.Context(), currentSearch, memberClusterClients(r.memberClustersProvider.Entries()), "", zap.S())
+			st := r.reconcileCore(t.Context(), currentSearch, memberClusterClients(r.memberClustersProvider.Entries()), "", zap.S())
 
 			require.True(t, st.IsOK(), searchcontroller.MessageFromStatus(st))
 			tc.verify(t, fakeClient, search, legacyDeployment, deletedHostIDs)
@@ -363,7 +365,7 @@ func TestReconcileCoreRegistersMetricsCredentialAndCAWatches(t *testing.T) {
 	r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, mdb, search, projectCM, caConfigMap, agentKeySecret)
 	currentSearch := getMongoDBSearch(t, fakeClient, search.Namespace, search.Name)
 
-	st := r.reconcileCore(t.Context(), currentSearch, zap.S())
+	st := r.reconcileCore(t.Context(), currentSearch, memberClusterClients(r.memberClustersProvider.Entries()), "", zap.S())
 
 	require.True(t, st.IsOK(), searchcontroller.MessageFromStatus(st))
 	watched := r.watch.GetWatchedResources()
@@ -432,7 +434,7 @@ func TestWorkForRemovedClusters_IndexKeyed(t *testing.T) {
 	}}
 	normalizeTopologyState(search, topologyState, zap.S())
 
-	work := r.workForRemovedClusters(search, topologyState, zap.S())
+	work := r.workForRemovedClusters(search, topologyState, memberClusterClients(r.memberClustersProvider.Entries()), "", zap.S())
 
 	require.Len(t, work, 2)
 	assert.Equal(t, "", work[0].ClusterName)
@@ -465,6 +467,7 @@ func getMongoDBSearch(t *testing.T, c client.Client, namespace, name string) *se
 // buildClusterWorkList and asserts the forwarder resources land on the right
 // cluster at the pinned index, with owner refs only where the CR is local.
 func TestMetricsForwarderResources_WorkListAndOwnerLocality(t *testing.T) {
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 	sourceSecret := &corev1.Secret{
 		Name: "agent-key", Namespace: testNamespace,
 		Data: map[string][]byte{"key": []byte("value")},
@@ -479,10 +482,12 @@ func TestMetricsForwarderResources_WorkListAndOwnerLocality(t *testing.T) {
 		operatorClusterName string
 		crossCluster        bool
 		wantIdx             int
+		wantServiceAccount  string
+		wantPullSecrets     []corev1.LocalObjectReference
 	}{
-		{name: "local legacy single cluster"},
-		{name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true},
-		{name: "operator-per-cluster entry keeps pinned index and stays local", clusters: []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}, operatorClusterName: "cluster-b", wantIdx: 7},
+		{name: "local legacy single cluster", wantServiceAccount: util.MetricsForwarderServiceAccount, wantPullSecrets: []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}},
+		{name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true, wantServiceAccount: "mck-member-metrics-forwarder", wantPullSecrets: []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}},
+		{name: "operator-per-cluster entry keeps pinned index and stays local", clusters: []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}, operatorClusterName: "cluster-b", wantIdx: 7, wantServiceAccount: util.MetricsForwarderServiceAccount, wantPullSecrets: []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -496,9 +501,9 @@ func TestMetricsForwarderResources_WorkListAndOwnerLocality(t *testing.T) {
 				target = memberTarget
 				members = map[string]client.Client{tc.clusters[0].Name: memberTarget}
 			}
-			r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, members, tc.operatorClusterName)
+			r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, multiClusterProviderFromClientMap(members), tc.operatorClusterName)
 
-			wl := r.buildClusterWorkList(search)
+			wl := r.buildClusterWorkList(search, memberClusterClients(r.memberClustersProvider.Entries()), tc.operatorClusterName)
 			require.Len(t, wl, 1)
 			work := wl[0]
 			assert.Equal(t, tc.wantIdx, work.ClusterIndex)
@@ -521,6 +526,11 @@ func TestMetricsForwarderResources_WorkListAndOwnerLocality(t *testing.T) {
 					assert.Equal(t, search.UID, obj.GetOwnerReferences()[0].UID, name.Name)
 				}
 			}
+
+			dep := &appsv1.Deployment{}
+			require.NoError(t, target.Get(t.Context(), types.NamespacedName{Name: search.MetricsForwarderDeploymentNameForCluster(tc.wantIdx), Namespace: search.Namespace}, dep))
+			assert.Equal(t, tc.wantServiceAccount, dep.Spec.Template.Spec.ServiceAccountName)
+			assert.Equal(t, tc.wantPullSecrets, dep.Spec.Template.Spec.ImagePullSecrets)
 		})
 	}
 }
@@ -535,8 +545,8 @@ func TestEnsureMetricsForwarderDeployment_ReportsReplicaFailure(t *testing.T) {
 		}},
 	}
 	c := mock.NewEmptyFakeClientBuilder().WithObjects(existing).Build()
-	r := newMongoDBSearchMetricsForwarderReconciler(c, testDefaultImage, corev1.PullAlways, nil, "")
-	work := r.buildClusterWorkList(search)[0]
+	r := newMongoDBSearchMetricsForwarderReconciler(c, testDefaultImage, corev1.PullAlways, multiClusterProviderFromClientMap(nil), "")
+	work := r.buildClusterWorkList(search, memberClusterClients(r.memberClustersProvider.Entries()), "")[0]
 
 	err := r.ensureMetricsForwarderDeployment(t.Context(), search, []byte("receivers: {}"), testGroupID, "agent-key-secret", "", work, zap.S())
 
@@ -590,7 +600,7 @@ func TestBuildMetricsForwarderPodSpec_CustomResources(t *testing.T) {
 		},
 	}
 	resources := metricsForwarderResourceRequirements(search)
-	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false)
+	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false, util.MetricsForwarderServiceAccount)
 
 	assert.Equal(t, resource.MustParse("200m"), podSpec.Containers[0].Resources.Requests[corev1.ResourceCPU])
 	assert.Equal(t, resource.MustParse("256Mi"), podSpec.Containers[0].Resources.Requests[corev1.ResourceMemory])
@@ -605,7 +615,7 @@ func TestBuildMetricsForwarderPodSpec_Volumes(t *testing.T) {
 	resources := metricsForwarderResourceRequirements(search)
 
 	t.Run("without CA cert", func(t *testing.T) {
-		podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false)
+		podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false, util.MetricsForwarderServiceAccount)
 
 		assert.Len(t, podSpec.Volumes, 2)
 		assert.Equal(t, "metrics-forwarder-config", podSpec.Volumes[0].Name)
@@ -620,7 +630,7 @@ func TestBuildMetricsForwarderPodSpec_Volumes(t *testing.T) {
 	})
 
 	t.Run("with CA cert", func(t *testing.T) {
-		podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "my-ca-cm", 0, testDefaultImage, corev1.PullAlways, resources, false)
+		podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "my-ca-cm", 0, testDefaultImage, corev1.PullAlways, resources, false, util.MetricsForwarderServiceAccount)
 
 		assert.Len(t, podSpec.Volumes, 3)
 		assert.Equal(t, metricsForwarderCACertVolumeName, podSpec.Volumes[2].Name)
@@ -640,7 +650,7 @@ func TestBuildMetricsForwarderPodSpec_EnvVars(t *testing.T) {
 		},
 	}
 	resources := metricsForwarderResourceRequirements(search)
-	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false)
+	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false, util.MetricsForwarderServiceAccount)
 
 	env := envMap(podSpec.Containers[0].Env)
 
@@ -658,13 +668,13 @@ func TestBuildMetricsForwarderPodSpec_SecurityContext(t *testing.T) {
 	resources := metricsForwarderResourceRequirements(search)
 
 	t.Run("managed security context disabled", func(t *testing.T) {
-		podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false)
+		podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false, util.MetricsForwarderServiceAccount)
 		assert.NotNil(t, podSpec.SecurityContext)
 		assert.NotNil(t, podSpec.Containers[0].SecurityContext)
 	})
 
 	t.Run("managed security context enabled", func(t *testing.T) {
-		podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, true)
+		podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, true, util.MetricsForwarderServiceAccount)
 		assert.Nil(t, podSpec.SecurityContext)
 		assert.Nil(t, podSpec.Containers[0].SecurityContext)
 	})
@@ -675,15 +685,15 @@ func TestBuildMetricsForwarderPodSpec_ContainerArgs(t *testing.T) {
 		Name: "test", Namespace: "ns",
 	}
 	resources := metricsForwarderResourceRequirements(search)
-	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false)
+	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false, util.MetricsForwarderServiceAccount)
 
 	assert.Equal(t, []string{"--config", "/etc/otelcol/config.yaml"}, podSpec.Containers[0].Args)
 }
 
 func TestBuildMetricsForwarderPodSpec_ServiceAccount(t *testing.T) {
 	search := newTestMongoDBSearch("test-search", "test-ns", "test-mdb")
-	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, metricsForwarderResourceRequirements(search), false)
-	assert.Equal(t, util.MetricsForwarderServiceAccount, podSpec.ServiceAccountName)
+	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, metricsForwarderResourceRequirements(search), false, "custom-sa")
+	assert.Equal(t, "custom-sa", podSpec.ServiceAccountName)
 }
 
 func TestMetricsForwarderLabels(t *testing.T) {
@@ -767,7 +777,7 @@ func TestDeploymentConfigurationOverride_MetricsForwarder(t *testing.T) {
 	}
 
 	resources := metricsForwarderResourceRequirements(search)
-	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false)
+	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false, util.MetricsForwarderServiceAccount)
 
 	// Base spec: no tolerations
 	assert.Empty(t, podSpec.Tolerations)
@@ -837,7 +847,7 @@ func TestDeploymentConfigurationOverride_MetricsForwarder_EnvVars(t *testing.T) 
 	}
 
 	resources := metricsForwarderResourceRequirements(search)
-	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false)
+	podSpec := buildMetricsForwarderPodSpec(search, "agent-key-secret", "", 0, testDefaultImage, corev1.PullAlways, resources, false, util.MetricsForwarderServiceAccount)
 
 	// Base spec uses the default BATCH_SIZE and has no custom env.
 	baseEnv := envMap(podSpec.Containers[0].Env)
@@ -874,10 +884,11 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 		crossCluster        bool
 		wantIdx             int
 		wantStateKey        string
+		wantPullSecrets     []corev1.LocalObjectReference
 	}{
-		{name: "legacy single cluster"},
-		{name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true, wantStateKey: "member-a"},
-		{name: "operator-per-cluster", clusters: []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}, operatorClusterName: "cluster-b", wantIdx: 7, wantStateKey: "cluster-b"},
+		{name: "legacy single cluster", wantPullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}},
+		{name: "hub member cluster", clusters: []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}, crossCluster: true, wantStateKey: "member-a", wantPullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}},
+		{name: "operator-per-cluster", clusters: []searchv1.ClusterSpec{{Name: "cluster-b", Index: new(int32(7))}}, operatorClusterName: "cluster-b", wantIdx: 7, wantStateKey: "cluster-b", wantPullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}},
 	}
 	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 	for _, tc := range tests {
@@ -901,7 +912,10 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 				target = memberTarget
 				members = map[string]client.Client{tc.clusters[0].Name: memberTarget}
 			}
-			r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, members, tc.operatorClusterName)
+			if tc.operatorClusterName != "" {
+				members = map[string]client.Client{tc.operatorClusterName: central}
+			}
+			r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, multiClusterProviderFromClientMap(members), tc.operatorClusterName)
 			r.omRequester = newStubOMAgentRequester(testGroupID)
 			reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
 
@@ -913,7 +927,7 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 			assert.Equal(t, testDefaultImage, dep.Spec.Template.Spec.Containers[0].Image)
 			assert.Equal(t, corev1.PullAlways, dep.Spec.Template.Spec.Containers[0].ImagePullPolicy)
 			assert.Equal(t, "metrics-forwarder", dep.Spec.Template.Spec.Containers[0].Name)
-			assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, dep.Spec.Template.Spec.ImagePullSecrets)
+			assert.Equal(t, tc.wantPullSecrets, dep.Spec.Template.Spec.ImagePullSecrets)
 			if tc.crossCluster {
 				assert.Empty(t, dep.GetOwnerReferences(), "no owner ref across cluster boundaries")
 				err := central.Get(t.Context(), types.NamespacedName{
@@ -942,6 +956,29 @@ func TestReconcile_EnterpriseSource_CreatesDeploymentAndConfigMap(t *testing.T) 
 	}
 }
 
+func TestMetricsForwarder_LocalOnlyPreservesSpecWhenAddingFinalizer(t *testing.T) {
+	const secret = "agent-key"
+	search := newTestMongoDBSearchExternal(testSearchName, testNamespace, testProjectCMName, secret)
+	search.Spec.Clusters = newOperatorPerClusterEnvoySearch(testSearchName, testNamespace, 7).Spec.Clusters
+	central := mock.NewEmptyFakeClientBuilder().WithObjects(
+		search, newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL), newTestAgentKeySecret(secret, testNamespace),
+	).Build()
+	member := mock.NewEmptyFakeClientBuilder().Build()
+	r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, selfRegisteredMemberProvider("cluster-b", member), "cluster-b")
+	r.omRequester = newStubOMAgentRequester(testGroupID)
+
+	reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+
+	got := getMongoDBSearch(t, central, testNamespace, testSearchName)
+	require.NotNil(t, got.Status.MetricsForwarder)
+	assert.Equal(t, status.PhaseRunning, got.Status.MetricsForwarder.Phase)
+	assert.Contains(t, got.Finalizers, util.SearchMetricsForwarderFinalizer)
+	assert.Equal(t, search.Spec, got.Spec, "adding the finalizer must not persist the local projection")
+	key := types.NamespacedName{Namespace: testNamespace, Name: search.MetricsForwarderDeploymentNameForCluster(7)}
+	assert.NoError(t, central.Get(t.Context(), key, &appsv1.Deployment{}))
+	assert.True(t, apierrors.IsNotFound(member.Get(t.Context(), key, &appsv1.Deployment{})))
+}
+
 func TestReconcile_DeploymentReplicaFailureSurfacesInStatus(t *testing.T) {
 	const failureMsg = `error looking up service account ns/mongodb-kubernetes-metrics-forwarder: serviceaccount "mongodb-kubernetes-metrics-forwarder" not found`
 	mdb := newTestMongoDB(testMDBName, testNamespace, testProjectCMName, testGroupID)
@@ -956,7 +993,7 @@ func TestReconcile_DeploymentReplicaFailureSurfacesInStatus(t *testing.T) {
 	central := mock.NewEmptyFakeClientBuilder().
 		WithObjects(mdb, search, projectCM, newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace), failing).
 		Build()
-	r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, nil, "")
+	r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, multiClusterProviderFromClientMap(nil), "")
 	r.omRequester = newStubOMAgentRequester(testGroupID)
 
 	reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
@@ -1022,7 +1059,7 @@ func TestReconcile_DisabledMode_DeletesResources(t *testing.T) {
 	// Hub mode: the in-spec cluster and the state-only removed cluster both
 	// route through the intercepted client so the sweep and its delete options
 	// stay observable.
-	r.memberClients = map[string]kubernetesClient.Client{"cluster-a": interceptedClient, "cluster-b": interceptedClient}
+	r.memberClustersProvider = memberClustersProviderFromKubeClients(map[string]kubernetesClient.Client{"cluster-a": interceptedClient, "cluster-b": interceptedClient})
 	reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
 
 	dep := &appsv1.Deployment{}
@@ -1171,19 +1208,22 @@ func TestReconcile_DeletionFinalizerLifecycle(t *testing.T) {
 	// deregistered from Ops Manager before the finalizer is released, a live
 	// forwarder Deployment is drained first (a running collector would push
 	// metrics for the deregistered hosts and Ops Manager would re-add them),
-	// and validation/image gates never block cleanup.
+	// and workload spec/image validation never blocks cleanup. LocalOnly still
+	// needs the operator's identity to determine which resources are local.
 	tests := []struct {
 		name          string
 		image         string
 		disabledMode  bool
 		invalidSpec   bool
 		existingDep   bool
+		localOnly     bool
 		omError       bool
 		stateReplicas int
 		wantRetained  bool
 	}{
 		{name: "no Deployment deregisters hosts and removes the finalizer", image: testDefaultImage, disabledMode: true, stateReplicas: 2},
 		{name: "running Deployment drains before hosts are deregistered", image: testDefaultImage, existingDep: true, stateReplicas: 1},
+		{name: "LocalOnly cleans up the old unnamed forwarder once identity is known", image: testDefaultImage, existingDep: true, localOnly: true, stateReplicas: 1},
 		{name: "Ops Manager failure retains the finalizer for retry", image: testDefaultImage, omError: true, stateReplicas: 1, wantRetained: true},
 		{name: "invalid spec and missing image never block deletion cleanup", invalidSpec: true},
 	}
@@ -1248,6 +1288,18 @@ func TestReconcile_DeletionFinalizerLifecycle(t *testing.T) {
 			// DeletionTimestamp instead of removing the object outright.
 			require.NoError(t, fakeClient.Delete(context.Background(), search))
 
+			if tc.localOnly {
+				r.topology = NewSearchTopology(operatorv1.SearchModeLocalOnly, "")
+				reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+				blocked := getMongoDBSearch(t, fakeClient, testNamespace, testSearchName)
+				assert.Contains(t, blocked.Finalizers, util.SearchMetricsForwarderFinalizer)
+				require.NotNil(t, blocked.Status.MetricsForwarder)
+				assert.Equal(t, status.PhaseFailed, blocked.Status.MetricsForwarder.Phase)
+				assert.Contains(t, blocked.Status.MetricsForwarder.Message, "generate-resources --member-cluster")
+				require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(existingDep), &appsv1.Deployment{}))
+				assert.Empty(t, deletedHostIDs)
+				r.topology = NewSearchTopology(operatorv1.SearchModeLocalOnly, "cluster-b")
+			}
 			result := reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
 
 			if tc.existingDep {
@@ -1300,14 +1352,14 @@ func TestReconcile_MissingClusterClientSurfacesPending(t *testing.T) {
 		projectCM := newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL)
 		agentKeySecret := newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace)
 		r, fakeClient := newMetricsForwarderReconciler(testDefaultImage, mdb, search, projectCM, agentKeySecret)
-		r.memberClients = members
+		r.memberClustersProvider = memberClustersProviderFromKubeClients(members)
 		return r, fakeClient, search
 	}
 
 	t.Run("no registered cluster at all surfaces Pending", func(t *testing.T) {
 		r, fakeClient, _ := newFixture(t, map[string]kubernetesClient.Client{"unrelated-cluster": nil})
 
-		st := r.reconcileCore(context.Background(), getMongoDBSearch(t, fakeClient, testNamespace, testSearchName), zap.S())
+		st := r.reconcileCore(context.Background(), getMongoDBSearch(t, fakeClient, testNamespace, testSearchName), memberClusterClients(r.memberClustersProvider.Entries()), "", zap.S())
 
 		require.Equal(t, status.PhasePending, st.Phase())
 		msg := searchcontroller.MessageFromStatus(st)
@@ -1319,7 +1371,7 @@ func TestReconcile_MissingClusterClientSurfacesPending(t *testing.T) {
 		memberA := kubernetesClient.NewClient(mock.NewEmptyFakeClientBuilder().Build())
 		r, fakeClient, search := newFixture(t, map[string]kubernetesClient.Client{"cluster-a": memberA})
 
-		st := r.reconcileCore(context.Background(), getMongoDBSearch(t, fakeClient, testNamespace, testSearchName), zap.S())
+		st := r.reconcileCore(context.Background(), getMongoDBSearch(t, fakeClient, testNamespace, testSearchName), memberClusterClients(r.memberClustersProvider.Entries()), "", zap.S())
 
 		require.True(t, st.IsOK(), "status: %s", searchcontroller.MessageFromStatus(st))
 		// The registered cluster got its Deployment on its member cluster...
@@ -1348,7 +1400,7 @@ func TestReconcile_MissingClusterClientSurfacesPending(t *testing.T) {
 		stateCM.Data[stateKey] = string(stateJSON)
 		require.NoError(t, fakeClient.Create(context.Background(), stateCM))
 
-		st := r.reconcileCore(context.Background(), getMongoDBSearch(t, fakeClient, testNamespace, testSearchName), zap.S())
+		st := r.reconcileCore(context.Background(), getMongoDBSearch(t, fakeClient, testNamespace, testSearchName), memberClusterClients(r.memberClustersProvider.Entries()), "", zap.S())
 
 		require.Equal(t, status.PhasePending, st.Phase())
 		msg := searchcontroller.MessageFromStatus(st)
@@ -1374,7 +1426,7 @@ func TestReconcile_MissingClusterClientSurfacesPending(t *testing.T) {
 		require.NoError(t, fakeClient.Create(context.Background(), stateCM))
 		logs := observeControllerLogs(t)
 
-		st := r.reconcileCore(context.Background(), getMongoDBSearch(t, fakeClient, testNamespace, testSearchName), zap.S())
+		st := r.reconcileCore(context.Background(), getMongoDBSearch(t, fakeClient, testNamespace, testSearchName), memberClusterClients(r.memberClustersProvider.Entries()), "", zap.S())
 
 		require.True(t, st.IsOK(), "status: %s", searchcontroller.MessageFromStatus(st))
 		assert.Positive(t, logs.FilterMessageSnippet("no Kubernetes client registered").Len())
@@ -1423,8 +1475,8 @@ func TestReconcile_RemovedPerClusterOperatorCleansPersistedTopology(t *testing.T
 			r, fakeClient := newMetricsForwarderReconciler(
 				testDefaultImage, mdb, search, projectCM, agentKeySecret, stateCM, removedClusterDep,
 			)
-			r.operatorClusterName = "cluster-b"
-			r.prepareSearch = newPrepareSearch("cluster-b")
+			r.topology.clusterName = "cluster-b"
+			r.memberClustersProvider = selfRegisteredMemberProvider("cluster-b", fakeClient)
 			var deletedHostIDs []string
 			if tc.omError {
 				r.omRequester = stubOMAgentRequester{fn: func(mdbv1.ProjectConfig, string, string, string, any) ([]byte, error) {
@@ -1436,14 +1488,14 @@ func TestReconcile_RemovedPerClusterOperatorCleansPersistedTopology(t *testing.T
 			if tc.failFinalizerRemoval {
 				fakeClientWithWatch, ok := fakeClient.(client.WithWatch)
 				require.True(t, ok)
-				failUpdate := true
+				failPatch := true
 				r.kubeClient = kubernetesClient.NewClient(interceptor.NewClient(fakeClientWithWatch, interceptor.Funcs{
-					Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-						if _, ok := obj.(*searchv1.MongoDBSearch); ok && failUpdate {
-							failUpdate = false
-							return fmt.Errorf("injected finalizer update failure")
+					Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						if _, ok := obj.(*searchv1.MongoDBSearch); ok && failPatch {
+							failPatch = false
+							return fmt.Errorf("injected finalizer patch failure")
 						}
-						return cl.Update(ctx, obj, opts...)
+						return cl.Patch(ctx, obj, patch, opts...)
 					},
 				}))
 			}
@@ -1503,7 +1555,7 @@ func TestReconcile_RemovedPerClusterOperatorCleansPersistedTopology(t *testing.T
 			if tc.failFinalizerRemoval {
 				assert.True(t, result.RequeueAfter > 0)
 				assert.Contains(t, getMongoDBSearch(t, fakeClient, testNamespace, testSearchName).Finalizers, util.SearchMetricsForwarderFinalizer,
-					"finalizer must survive a failed removal update and be retried")
+					"finalizer must survive a failed removal patch and be retried")
 				reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
 				assert.NotContains(t, getFullTopologyState(t, fakeClient, search).Clusters, "cluster-b")
 				assert.NotContains(t, getMongoDBSearch(t, fakeClient, testNamespace, testSearchName).Finalizers, util.SearchMetricsForwarderFinalizer)
@@ -1529,6 +1581,63 @@ func TestReconcile_RemovedPerClusterOperatorCleansPersistedTopology(t *testing.T
 
 			result = reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
 			assert.Equal(t, util.TWENTY_FOUR_HOURS, result.RequeueAfter)
+		})
+	}
+}
+
+// Registering only this operator's own cluster must not change how a single-cluster
+// spec with an enabled metrics forwarder reconciles: its unnamed entry stays local,
+// with or without an index.
+func TestMetricsForwarder_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
+	const identity = "cluster-a"
+	withoutIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, "")
+	withIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
+	for _, tc := range singleClusterSelfRegistrationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			mdb := newTestMongoDB(testMDBName, testNamespace, testProjectCMName, testGroupID)
+			search := newTestMongoDBSearch(testSearchName, testNamespace, testMDBName)
+			search.Spec.Clusters[0].Index = tc.index
+			search.Spec.Observability.MetricsForwarder.Mode = searchv1.MetricsForwarderModeEnabled
+			central := mock.NewEmptyFakeClientBuilder().
+				WithObjects(mdb, search, newTestProjectConfigMap(testProjectCMName, testNamespace, testOMBaseURL), newTestAgentKeySecret(testGroupID+"-group-secret", testNamespace)).
+				Build()
+
+			// Start with neither a cluster identity nor any member clusters.
+			r := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, multicluster.NewProvider(), withoutIdentity.clusterName)
+			r.omRequester = newStubOMAgentRequester(testGroupID)
+			reconcileMetricsForwarder(t, r, testNamespace, testSearchName)
+			got := getMongoDBSearch(t, central, testNamespace, testSearchName)
+			require.NotNil(t, got.Status.MetricsForwarder)
+			require.Equal(t, status.PhaseRunning, got.Status.MetricsForwarder.Phase,
+				"the legacy spec must reconcile before registration; got msg=%q", got.Status.MetricsForwarder.Message)
+			require.Contains(t, got.Finalizers, util.SearchMetricsForwarderFinalizer)
+			require.Contains(t, getFullTopologyState(t, central, search).Clusters, "")
+			depKey := types.NamespacedName{Namespace: testNamespace, Name: search.MetricsForwarderDeploymentNameForCluster(0)}
+			dep := &appsv1.Deployment{}
+			require.NoError(t, central.Get(ctx, depKey, dep))
+			configHash := dep.Spec.Template.Annotations[metricsForwarderConfigHashAnnotation]
+			require.NotEmpty(t, configHash)
+
+			// A new mongot version changes the forwarder config, so only a forwarder that keeps reconciling rolls it out.
+			got.Status.Version = "1.1.0"
+			require.NoError(t, central.Status().Update(ctx, got))
+
+			// Add the identity and self-registration against the same resources.
+			registered := newMongoDBSearchMetricsForwarderReconciler(central, testDefaultImage, corev1.PullAlways, selfRegisteredMemberProvider(identity, central), withIdentity.clusterName)
+			registered.omRequester = newStubOMAgentRequester(testGroupID)
+			reconcileMetricsForwarder(t, registered, testNamespace, testSearchName)
+
+			got = getMongoDBSearch(t, central, testNamespace, testSearchName)
+			require.NotNil(t, got.Status.MetricsForwarder)
+			assert.Equal(t, status.PhaseRunning, got.Status.MetricsForwarder.Phase,
+				"self-registration must keep the single-cluster spec valid; got msg=%q", got.Status.MetricsForwarder.Message)
+			assert.Contains(t, got.Finalizers, util.SearchMetricsForwarderFinalizer, "the finalizer must be retained")
+			assert.Contains(t, getFullTopologyState(t, central, search).Clusters, "", "the local topology state must be retained")
+			// The phase can be left over from before registration, so check that the forwarder still reconciles.
+			require.NoError(t, central.Get(ctx, depKey, dep))
+			assert.NotEqual(t, configHash, dep.Spec.Template.Annotations[metricsForwarderConfigHashAnnotation],
+				"the forwarder must keep reconciling and roll out the new mongot version")
 		})
 	}
 }
@@ -2463,7 +2572,7 @@ func TestReconcileCore_StateWriteFailurePreventsDeploymentCreation(t *testing.T)
 	r.kubeClient = interceptedClient
 	currentSearch := getMongoDBSearch(t, fakeClient, testNamespace, testSearchName)
 
-	st := r.reconcileCore(context.Background(), currentSearch, zap.NewNop().Sugar())
+	st := r.reconcileCore(context.Background(), currentSearch, memberClusterClients(r.memberClustersProvider.Entries()), "", zap.NewNop().Sugar())
 
 	require.False(t, st.IsOK())
 	assert.Contains(t, searchcontroller.MessageFromStatus(st), injectedErr.Error())

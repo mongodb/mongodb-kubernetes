@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -25,7 +26,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	runtimeCluster "sigs.k8s.io/controller-runtime/pkg/cluster"
 
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
@@ -41,6 +41,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
+	"github.com/mongodb/mongodb-kubernetes/pkg/resourcenames"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
@@ -81,31 +82,23 @@ type envoyRoute struct {
 }
 
 type MongoDBSearchEnvoyReconciler struct {
-	kubeClient          kubernetesClient.Client
-	watch               *watch.ResourceWatcher
-	defaultEnvoyImage   string
-	imagePullPolicy     corev1.PullPolicy
-	operatorClusterName string
-	memberClients       map[string]kubernetesClient.Client
-
-	prepareSearch prepareSearchFuncs
+	kubeClient             kubernetesClient.Client
+	watch                  *watch.ResourceWatcher
+	defaultEnvoyImage      string
+	imagePullPolicy        corev1.PullPolicy
+	topology               SearchTopology
+	memberClustersProvider *multicluster.Provider
 }
 
-func newMongoDBSearchEnvoyReconciler(c client.Client, defaultEnvoyImage string, imagePullPolicy corev1.PullPolicy, memberClustersMap map[string]client.Client, operatorClusterName string) *MongoDBSearchEnvoyReconciler {
-	clientsMap := make(map[string]kubernetesClient.Client, len(memberClustersMap))
-	for k, v := range memberClustersMap {
-		clientsMap[k] = kubernetesClient.NewClient(v)
-	}
-
+func newMongoDBSearchEnvoyReconciler(c client.Client, defaultEnvoyImage string, imagePullPolicy corev1.PullPolicy, memberClustersProvider *multicluster.Provider, operatorClusterName string) *MongoDBSearchEnvoyReconciler {
 	central := kubernetesClient.NewClient(c)
 	return &MongoDBSearchEnvoyReconciler{
-		kubeClient:          central,
-		watch:               watch.NewResourceWatcher(),
-		defaultEnvoyImage:   defaultEnvoyImage,
-		imagePullPolicy:     imagePullPolicy,
-		operatorClusterName: operatorClusterName,
-		memberClients:       clientsMap,
-		prepareSearch:       newPrepareSearch(operatorClusterName),
+		kubeClient:             central,
+		watch:                  watch.NewResourceWatcher(),
+		defaultEnvoyImage:      defaultEnvoyImage,
+		imagePullPolicy:        imagePullPolicy,
+		topology:               SearchTopology{clusterName: operatorClusterName},
+		memberClustersProvider: memberClustersProvider,
 	}
 }
 
@@ -128,9 +121,18 @@ func (r *MongoDBSearchEnvoyReconciler) Reconcile(ctx context.Context, request re
 		return reconcile.Result{}, nil
 	}
 
+	var memberClients map[string]kubernetesClient.Client
+	if r.topology.usesMemberClusters() {
+		memberClusterEntries := r.memberClustersProvider.Entries()
+		memberClients = memberClusterClients(memberClusterEntries)
+	}
+
+	operatorClusterName := r.topology.clusterName
+	prepareSearch := newPrepareSearch(r.topology)
+
 	// Envoy validation failures surface on /status/loadBalancer so the Envoy sub-status
 	// stays authoritative for LB shape errors.
-	if st := r.prepareSearch.validate(mdbSearch); !st.IsOK() {
+	if st := prepareSearch.validate(mdbSearch); !st.IsOK() {
 		if !mdbSearch.IsLBModeManaged() && mdbSearch.Status.LoadBalancer == nil {
 			// No LB configured and no sub-status to correct: don't invent a
 			// /status/loadBalancer for a validation failure the main controller
@@ -144,18 +146,18 @@ func (r *MongoDBSearchEnvoyReconciler) Reconcile(ctx context.Context, request re
 	// drive deletions) but on the PRE-localization spec (a narrowed spec would
 	// mark sibling clusters as removed). Best-effort: failures are logged, never
 	// fail the reconcile, and are retried on the next reconcile of the live CR.
-	if err := deleteRemovedMemberClusterResources(ctx, mdbSearch, r.memberClients, deleteEnvoySearchResources, log); err != nil {
+	if err := deleteRemovedMemberClusterResources(ctx, mdbSearch, memberClients, deleteEnvoySearchResources, log); err != nil {
 		log.Warnf("Failed to clean up Envoy resources on removed member clusters: %v", err)
 	}
-	if operatorClusterNotInSearchSpec(mdbSearch, r.operatorClusterName) {
+	if operatorClusterNotInSearchSpec(mdbSearch, operatorClusterName) {
 		r.watch.RemoveDependentWatchedResources(mdbSearch.NamespacedName())
-		if err := deleteEnvoySearchResources(ctx, r.kubeClient, mdbSearch, r.operatorClusterName, log); err != nil {
-			log.Warnf("Failed to clean up Envoy resources on removed cluster %q: %v", r.operatorClusterName, err)
+		if err := deleteEnvoySearchResources(ctx, r.kubeClient, mdbSearch, operatorClusterName, log); err != nil {
+			log.Warnf("Failed to clean up Envoy resources on removed cluster %q: %v", operatorClusterName, err)
 		}
 		return reconcile.Result{}, nil
 	}
 
-	if r.prepareSearch.shouldSkipCluster(mdbSearch, log) {
+	if prepareSearch.shouldSkipCluster(mdbSearch, log) {
 		return reconcile.Result{}, nil
 	}
 
@@ -165,7 +167,7 @@ func (r *MongoDBSearchEnvoyReconciler) Reconcile(ctx context.Context, request re
 	if !mdbSearch.IsLBModeManaged() {
 		r.watch.RemoveDependentWatchedResources(mdbSearch.NamespacedName())
 		if mdbSearch.Status.LoadBalancer != nil {
-			if err := r.deleteEnvoyResources(ctx, mdbSearch, r.buildClusterWorkList(mdbSearch), log); err != nil {
+			if err := r.deleteEnvoyResources(ctx, mdbSearch, r.buildClusterWorkList(mdbSearch, memberClients, operatorClusterName), log); err != nil {
 				return reconcile.Result{}, err
 			}
 			r.clearLBStatus(ctx, mdbSearch, log)
@@ -199,7 +201,7 @@ func (r *MongoDBSearchEnvoyReconciler) Reconcile(ctx context.Context, request re
 	tlsCfg := searchSource.TLSConfig()
 	tlsEnabled := mdbSearch.IsTLSConfigured()
 
-	workList := r.buildClusterWorkList(mdbSearch)
+	workList := r.buildClusterWorkList(mdbSearch, memberClients, operatorClusterName)
 	if tlsEnabled {
 		for _, w := range workList {
 			for _, name := range []types.NamespacedName{mdbSearch.LoadBalancerServerCert(w.ClusterIndex), mdbSearch.LoadBalancerClientCert(w.ClusterIndex)} {
@@ -249,19 +251,20 @@ func (r *MongoDBSearchEnvoyReconciler) Reconcile(ctx context.Context, request re
 type clusterWorkItem struct {
 	ClusterName     string
 	ClusterIndex    int
+	Local           bool
 	Client          kubernetesClient.Client
 	OwnerReferences []metav1.OwnerReference
 }
 
 // spec.clusters is validated non-empty, so the empty-clusters branch is a
 // defensive backstop only.
-func (r *MongoDBSearchEnvoyReconciler) buildClusterWorkList(search *searchv1.MongoDBSearch) []clusterWorkItem {
+func (r *MongoDBSearchEnvoyReconciler) buildClusterWorkList(search *searchv1.MongoDBSearch, memberClients map[string]kubernetesClient.Client, operatorClusterName string) []clusterWorkItem {
 	if len(search.Spec.Clusters) == 0 {
-		return []clusterWorkItem{newClusterWorkItem(search, "", 0, r.kubeClient, r.memberClients, r.operatorClusterName)}
+		return []clusterWorkItem{newClusterWorkItem(search, "", 0, r.kubeClient, memberClients, operatorClusterName)}
 	}
 	work := make([]clusterWorkItem, 0, len(search.Spec.Clusters))
 	for _, c := range search.Spec.Clusters {
-		work = append(work, newClusterWorkItem(search, c.Name, c.ResolveIndex(), r.kubeClient, r.memberClients, r.operatorClusterName))
+		work = append(work, newClusterWorkItem(search, c.Name, c.ResolveIndex(), r.kubeClient, memberClients, operatorClusterName))
 	}
 	return work
 }
@@ -279,6 +282,7 @@ func newClusterWorkItem(search *searchv1.MongoDBSearch, clusterName string, clus
 		ClusterIndex: clusterIndex,
 	}
 	if clusterName == "" || clusterName == operatorClusterName {
+		work.Local = true
 		work.Client = central
 		work.OwnerReferences = search.GetOwnerReferences()
 		return work
@@ -592,6 +596,10 @@ func (r *MongoDBSearchEnvoyReconciler) ensureDeployment(ctx context.Context, sea
 		Name:      search.LoadBalancerDeploymentNameForCluster(w.ClusterIndex),
 		Namespace: search.Namespace,
 	}
+	serviceAccountName := ""
+	if !w.Local {
+		serviceAccountName = resourcenames.WorkloadDatabasePodsServiceAccount.Name(false)
+	}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, w.Client, dep, func() error {
 		dep.OwnerReferences = w.OwnerReferences
@@ -611,7 +619,7 @@ func (r *MongoDBSearchEnvoyReconciler) ensureDeployment(ctx context.Context, sea
 					Labels:      podLabels,
 					Annotations: podAnnotations,
 				},
-				Spec: buildEnvoyPodSpec(search, w.ClusterIndex, tlsCfg, tlsEnabled, image, r.imagePullPolicy, resources, managedSecurityContext),
+				Spec: buildEnvoyPodSpec(search, w.ClusterIndex, tlsCfg, tlsEnabled, image, r.imagePullPolicy, resources, managedSecurityContext, serviceAccountName),
 			},
 		}
 
@@ -641,7 +649,7 @@ func (r *MongoDBSearchEnvoyReconciler) ensureDeployment(ctx context.Context, sea
 // clusterIndex selects the per-cluster ConfigMap volume name. Without this,
 // MC pods mount a ConfigMap that does not exist in the member cluster and
 // Envoy never starts.
-func buildEnvoyPodSpec(search *searchv1.MongoDBSearch, clusterIndex int, tlsCfg *searchcontroller.TLSSourceConfig, tlsEnabled bool, image string, imagePullPolicy corev1.PullPolicy, resources corev1.ResourceRequirements, managedSecurityContext bool) corev1.PodSpec {
+func buildEnvoyPodSpec(search *searchv1.MongoDBSearch, clusterIndex int, tlsCfg *searchcontroller.TLSSourceConfig, tlsEnabled bool, image string, imagePullPolicy corev1.PullPolicy, resources corev1.ResourceRequirements, managedSecurityContext bool, serviceAccountName string) corev1.PodSpec {
 	volumes := []corev1.Volume{
 		{
 			Name: "envoy-config",
@@ -695,7 +703,8 @@ func buildEnvoyPodSpec(search *searchv1.MongoDBSearch, clusterIndex int, tlsCfg 
 	}
 
 	return corev1.PodSpec{
-		SecurityContext: podSecurityContext,
+		ServiceAccountName: serviceAccountName,
+		SecurityContext:    podSecurityContext,
 		// Outlive mongot's grace by 10s so in-flight mongod→Envoy→mongot cursor
 		// streams (drained gracefully by the preStop hook) finish before SIGKILL
 		// during a rolling restart.
@@ -856,21 +865,22 @@ func envoyPodLabelsForCluster(search *searchv1.MongoDBSearch, clusterIndex int) 
 
 // Controller Registration
 //
-// memberClusterObjectsMap is the same map main.go passes to AddMongoDBSearchController.
+// memberClustersProvider is the same provider main.go passes to AddMongoDBSearchController.
 // Empty in single-cluster installs — the controller behaves identically to before
-// when the map is empty.
+// when the provider is empty.
 //
 // For each member cluster we register watches on Envoy Deployment + ConfigMap
 // using the label-based mapper (cross-cluster owner refs do not GC).
-func AddMongoDBSearchEnvoyController(ctx context.Context, mgr manager.Manager, defaultEnvoyImage string, imagePullPolicy corev1.PullPolicy, memberClusterObjectsMap map[string]runtimeCluster.Cluster, operatorClusterName string) error {
+func AddMongoDBSearchEnvoyController(ctx context.Context, mgr manager.Manager, defaultEnvoyImage string, imagePullPolicy corev1.PullPolicy, memberClustersProvider *multicluster.Provider, topology SearchTopology, maxConcurrentReconciles int) error {
 	// NOTE: The field index for MongoDBSearchIndexFieldName is already registered
 	// by AddMongoDBSearchController. Do not register it again here.
 
-	r := newMongoDBSearchEnvoyReconciler(mgr.GetClient(), defaultEnvoyImage, imagePullPolicy, multicluster.ClustersMapToClientMap(memberClusterObjectsMap), operatorClusterName)
+	r := newMongoDBSearchEnvoyReconciler(mgr.GetClient(), defaultEnvoyImage, imagePullPolicy, memberClustersProvider, topology.clusterName)
+	r.topology.invalid = topology.invalid
 
 	c, err := controller.New("mongodbsearchenvoy", mgr, controller.Options{
 		Reconciler:              r,
-		MaxConcurrentReconciles: env.ReadIntOrDefault(util.MaxConcurrentReconcilesEnv, 1), // nolint:forbidigo
+		MaxConcurrentReconciles: maxConcurrentReconciles,
 	})
 	if err != nil {
 		return err
@@ -896,23 +906,41 @@ func AddMongoDBSearchEnvoyController(ctx context.Context, mgr manager.Manager, d
 	if err := c.Watch(source.Kind[client.Object](mgr.GetCache(), &corev1.ConfigMap{}, &watch.ResourcesHandler{ResourceType: watch.ConfigMap, ResourceWatcher: r.watch})); err != nil {
 		return err
 	}
+	for _, w := range localSearchConfigMapDeleteWatches(topology) {
+		if err := c.Watch(source.Kind[client.Object](mgr.GetCache(), w.obj, w.handler, w.predicates...)); err != nil {
+			return fmt.Errorf("failed to set Envoy local ConfigMap delete watch: %w", err)
+		}
+	}
 	// Name-based: user cert Secrets carry no owner labels.
 	if err := c.Watch(source.Kind[client.Object](mgr.GetCache(), &corev1.Secret{}, &watch.ResourcesHandler{ResourceType: watch.Secret, ResourceWatcher: r.watch})); err != nil {
 		return err
 	}
 
-	// Per-member-cluster Envoy resource watches: label-based mapper, since
-	// cross-cluster owner refs don't GC. Same pattern as the AppDB MC and
-	// sharded MC controllers (see appdbreplicaset_controller.go and
-	// mongodbshardedcluster_controller.go).
-	for k, v := range memberClusterObjectsMap {
-		if err := c.Watch(source.Kind[client.Object](v.GetCache(), &appsv1.Deployment{}, mapper, searchOwnerPredicate)); err != nil {
-			return fmt.Errorf("failed to set Envoy Deployment watch on member cluster %s: %w", k, err)
-		}
-		if err := c.Watch(source.Kind[client.Object](v.GetCache(), &corev1.ConfigMap{}, mapper, searchOwnerPredicate)); err != nil {
-			return fmt.Errorf("failed to set Envoy ConfigMap watch on member cluster %s: %w", k, err)
-		}
+	if !topology.usesMemberClusters() {
+		return nil
 	}
+
+	// Per-member-cluster Envoy resource watches follow member-cluster engagement: on every
+	// cluster add attach the watches to the new cluster (label-based mapper, since
+	// cross-cluster owner refs don't GC) and enqueue all MongoDBSearch CRs — watch replay
+	// alone cannot reach CRs that own no resources on the new cluster yet.
+	clusterAddedEvents := make(chan event.GenericEvent)
+	if err := c.Watch(source.Channel[client.Object](clusterAddedEvents, &handler.EnqueueRequestForObject{})); err != nil {
+		return fmt.Errorf("failed to set Envoy cluster-added channel watch: %w", err)
+	}
+	memberClustersProvider.RegisterHooks(ctx, multicluster.Hooks{
+		OnAdd: func(ctx context.Context, clusterName string, entry multicluster.Entry) {
+			if err := c.Watch(source.Kind[client.Object](entry.Cluster.GetCache(), &appsv1.Deployment{}, mapper, searchOwnerPredicate)); err != nil {
+				zap.S().Errorf("failed to set Envoy Deployment watch on member cluster %s: %s", clusterName, err)
+			}
+			if err := c.Watch(source.Kind[client.Object](entry.Cluster.GetCache(), &corev1.ConfigMap{}, mapper, searchOwnerPredicate)); err != nil {
+				zap.S().Errorf("failed to set Envoy ConfigMap watch on member cluster %s: %s", clusterName, err)
+			}
+			if err := multicluster.EnqueueAll(ctx, mgr.GetClient(), &searchv1.MongoDBSearchList{}, clusterAddedEvents); err != nil {
+				zap.S().Errorf("failed to enqueue MongoDBSearch resources on member cluster %s add: %s", clusterName, err)
+			}
+		},
+	})
 
 	return nil
 }

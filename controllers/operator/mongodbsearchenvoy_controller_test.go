@@ -30,9 +30,12 @@ import (
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
 	searchv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/search"
 	"github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/status"
+	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/controllers/operator/watch"
 	"github.com/mongodb/mongodb-kubernetes/controllers/searchcontroller"
 	khandler "github.com/mongodb/mongodb-kubernetes/pkg/handler"
+	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
+	"github.com/mongodb/mongodb-kubernetes/pkg/resourcenames"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
 )
@@ -255,10 +258,11 @@ func TestBuildEnvoyPodSpec_DefaultResources(t *testing.T) {
 		Name: "test", Namespace: "ns",
 	}
 	resources := envoyResourceRequirements(search.GetManagedLBForCluster(""))
-	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false)
+	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false, "")
 
 	assert.Len(t, podSpec.Containers, 1)
 	assert.Equal(t, "envoy", podSpec.Containers[0].Name)
+	assert.Empty(t, podSpec.ServiceAccountName)
 	assert.Equal(t, resource.MustParse("100m"), podSpec.Containers[0].Resources.Requests[corev1.ResourceCPU])
 	assert.Equal(t, resource.MustParse("128Mi"), podSpec.Containers[0].Resources.Requests[corev1.ResourceMemory])
 
@@ -315,7 +319,7 @@ func TestBuildEnvoyPodSpec_ConfigMapVolumePerCluster(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			podSpec := buildEnvoyPodSpec(search, tc.clusterIndex, nil, false, "envoy:latest", corev1.PullAlways, resources, false)
+			podSpec := buildEnvoyPodSpec(search, tc.clusterIndex, nil, false, "envoy:latest", corev1.PullAlways, resources, false, "")
 
 			var found *corev1.Volume
 			for i := range podSpec.Volumes {
@@ -366,7 +370,7 @@ func TestBuildEnvoyPodSpec_WithDeploymentConfigurationOverride(t *testing.T) {
 
 	// Build the base pod spec as the controller would
 	resources := envoyResourceRequirements(search.GetManagedLBForCluster(""))
-	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false)
+	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false, "")
 
 	// Verify base spec has no tolerations
 	assert.Empty(t, podSpec.Tolerations)
@@ -446,7 +450,7 @@ func TestDeploymentConfigurationOverride_ResourceRequirementsComposition(t *test
 	resources := envoyResourceRequirements(search.GetManagedLBForCluster(""))
 	assert.Equal(t, resource.MustParse("200m"), resources.Requests[corev1.ResourceCPU])
 
-	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false)
+	podSpec := buildEnvoyPodSpec(search, 0, nil, false, "envoy:latest", corev1.PullAlways, resources, false, "")
 
 	dep := appsv1.Deployment{
 		Spec: appsv1.DeploymentSpec{
@@ -858,20 +862,20 @@ func TestNewMongoDBSearchEnvoyReconciler_AcceptsMemberClusters(t *testing.T) {
 		"eu-west-k8s": memberB,
 	}
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, members, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(members), "")
 	require.NotNil(t, r)
-	assert.NotNil(t, r.memberClients["us-east-k8s"])
-	assert.NotNil(t, r.memberClients["eu-west-k8s"])
-	assert.Nil(t, r.memberClients["unknown"], "unregistered cluster must resolve to nil, not the central client")
+	assert.NotNil(t, memberClusterClients(r.memberClustersProvider.Entries())["us-east-k8s"])
+	assert.NotNil(t, memberClusterClients(r.memberClustersProvider.Entries())["eu-west-k8s"])
+	assert.Nil(t, memberClusterClients(r.memberClustersProvider.Entries())["unknown"], "unregistered cluster must resolve to nil, not the central client")
 }
 
 func TestNewMongoDBSearchEnvoyReconciler_NilMembersMap(t *testing.T) {
 	central := fake.NewClientBuilder().Build()
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), "")
 	require.NotNil(t, r)
 	wl := r.buildClusterWorkList(&searchv1.MongoDBSearch{
 		Spec: searchv1.MongoDBSearchSpec{Clusters: []searchv1.ClusterSpec{{Name: "any-cluster"}}},
-	})
+	}, memberClusterClients(r.memberClustersProvider.Entries()), "")
 	require.Len(t, wl, 1)
 	assert.Nil(t, wl[0].Client,
 		"a named cluster with no registered member client must keep the nil-Client sentinel, never the central client")
@@ -883,11 +887,11 @@ func TestNewMongoDBSearchEnvoyReconciler_NilMembersMap(t *testing.T) {
 func TestBuildClusterWorkList_ClientPopulation(t *testing.T) {
 	centralRaw := fake.NewClientBuilder().Build()
 	memberARaw := fake.NewClientBuilder().Build()
-	r := newMongoDBSearchEnvoyReconciler(centralRaw, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberARaw}, "")
+	r := newMongoDBSearchEnvoyReconciler(centralRaw, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{"a": memberARaw}), "")
 
 	// Single-cluster: Client must be the central client.
 	singleSearch := &searchv1.MongoDBSearch{}
-	wl := r.buildClusterWorkList(singleSearch)
+	wl := r.buildClusterWorkList(singleSearch, memberClusterClients(r.memberClustersProvider.Entries()), "")
 	require.Len(t, wl, 1)
 	assert.Equal(t, r.kubeClient, wl[0].Client, "single-cluster path must use central client")
 
@@ -901,9 +905,9 @@ func TestBuildClusterWorkList_ClientPopulation(t *testing.T) {
 			},
 		},
 	}
-	wl = r.buildClusterWorkList(mcSearch)
+	wl = r.buildClusterWorkList(mcSearch, memberClusterClients(r.memberClustersProvider.Entries()), "")
 	require.Len(t, wl, 2)
-	assert.Equal(t, r.memberClients["a"], wl[0].Client, "known member must use member client")
+	assert.Equal(t, memberClusterClients(r.memberClustersProvider.Entries())["a"], wl[0].Client, "known member must use member client")
 	assert.Nil(t, wl[1].Client, "unregistered member must carry the nil-Client sentinel, not the central client")
 }
 
@@ -972,14 +976,14 @@ func TestEnsureConfigMap_WritesToCorrectMemberCluster(t *testing.T) {
 	memberA := fake.NewClientBuilder().WithScheme(scheme).Build()
 	memberB := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{
 		"a": memberA,
 		"b": memberB,
-	}, "")
+	}), "")
 
 	search := &searchv1.MongoDBSearch{Name: "mdb-search", Namespace: "ns"}
 	// cluster "a" is at index 0 in the mapping.
-	require.NoError(t, r.ensureConfigMap(context.Background(), search, `{"bootstrap":1}`, `{"cds":1}`, `{"lds":1}`, newClusterWorkItem(search, "a", 0, r.kubeClient, r.memberClients, r.operatorClusterName), zap.S()))
+	require.NoError(t, r.ensureConfigMap(context.Background(), search, `{"bootstrap":1}`, `{"cds":1}`, `{"lds":1}`, newClusterWorkItem(search, "a", 0, r.kubeClient, memberClusterClients(r.memberClustersProvider.Entries()), ""), zap.S()))
 
 	// Member A has the ConfigMap named with index 0.
 	cmA := &corev1.ConfigMap{}
@@ -1006,13 +1010,13 @@ func TestEnsureConfigMap_MultiCluster_NoOwnerRef(t *testing.T) {
 	central := fake.NewClientBuilder().WithScheme(scheme).Build()
 	memberA := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA}, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{"a": memberA}), "")
 
 	search := &searchv1.MongoDBSearch{
 		Name: "mdb-search", Namespace: "ns", UID: "abc",
 	}
 	// cluster "a" is at index 0.
-	require.NoError(t, r.ensureConfigMap(context.Background(), search, `{"bootstrap":1}`, `{"cds":1}`, `{"lds":1}`, newClusterWorkItem(search, "a", 0, r.kubeClient, r.memberClients, r.operatorClusterName), zap.S()))
+	require.NoError(t, r.ensureConfigMap(context.Background(), search, `{"bootstrap":1}`, `{"cds":1}`, `{"lds":1}`, newClusterWorkItem(search, "a", 0, r.kubeClient, memberClusterClients(r.memberClustersProvider.Entries()), ""), zap.S()))
 
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, memberA.Get(context.Background(),
@@ -1025,9 +1029,9 @@ func TestEnsureConfigMap_MultiCluster_NoOwnerRef(t *testing.T) {
 // --- reconcile loop + per-cluster status --------------------------------------
 
 func TestBuildClusterWorkList_SingleClusterDegenerate(t *testing.T) {
-	r := newMongoDBSearchEnvoyReconciler(fake.NewClientBuilder().Build(), "envoy:latest", corev1.PullAlways, nil, "")
+	r := newMongoDBSearchEnvoyReconciler(fake.NewClientBuilder().Build(), "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), "")
 	search := &searchv1.MongoDBSearch{}
-	wl := r.buildClusterWorkList(search)
+	wl := r.buildClusterWorkList(search, memberClusterClients(r.memberClustersProvider.Entries()), "")
 	require.Len(t, wl, 1)
 	assert.Equal(t, "", wl[0].ClusterName)
 	assert.Equal(t, 0, wl[0].ClusterIndex)
@@ -1035,11 +1039,11 @@ func TestBuildClusterWorkList_SingleClusterDegenerate(t *testing.T) {
 
 func TestBuildClusterWorkList_EmptySpecClusters_TreatedAsSingle(t *testing.T) {
 	central := fake.NewClientBuilder().Build()
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{
 		"a": fake.NewClientBuilder().Build(),
-	}, "")
+	}), "")
 	search := &searchv1.MongoDBSearch{}
-	wl := r.buildClusterWorkList(search)
+	wl := r.buildClusterWorkList(search, memberClusterClients(r.memberClustersProvider.Entries()), "")
 	require.Len(t, wl, 1)
 	assert.Equal(t, "", wl[0].ClusterName)
 	assert.Equal(t, 0, wl[0].ClusterIndex)
@@ -1047,10 +1051,10 @@ func TestBuildClusterWorkList_EmptySpecClusters_TreatedAsSingle(t *testing.T) {
 
 func TestBuildClusterWorkList_MultiCluster_OneItemPerSpecEntry(t *testing.T) {
 	central := fake.NewClientBuilder().Build()
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{
 		"a": fake.NewClientBuilder().Build(),
 		"b": fake.NewClientBuilder().Build(),
-	}, "")
+	}), "")
 	search := &searchv1.MongoDBSearch{
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{
@@ -1059,7 +1063,7 @@ func TestBuildClusterWorkList_MultiCluster_OneItemPerSpecEntry(t *testing.T) {
 			},
 		},
 	}
-	wl := r.buildClusterWorkList(search)
+	wl := r.buildClusterWorkList(search, memberClusterClients(r.memberClustersProvider.Entries()), "")
 	require.Len(t, wl, 2)
 	assert.Equal(t, "a", wl[0].ClusterName)
 	assert.Equal(t, 0, wl[0].ClusterIndex)
@@ -1069,15 +1073,15 @@ func TestBuildClusterWorkList_MultiCluster_OneItemPerSpecEntry(t *testing.T) {
 
 func TestBuildClusterWorkList_UnpinnedEntry_IndexZero(t *testing.T) {
 	central := fake.NewClientBuilder().Build()
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{
 		"a": fake.NewClientBuilder().Build(),
-	}, "")
+	}), "")
 	search := &searchv1.MongoDBSearch{
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{{Name: "a"}},
 		},
 	}
-	wl := r.buildClusterWorkList(search)
+	wl := r.buildClusterWorkList(search, memberClusterClients(r.memberClustersProvider.Entries()), "")
 	require.Len(t, wl, 1)
 	assert.Equal(t, "a", wl[0].ClusterName)
 	assert.Equal(t, 0, wl[0].ClusterIndex, "unpinned entry resolves to index 0")
@@ -1098,9 +1102,9 @@ func TestReconcileForCluster_UnknownClusterPending(t *testing.T) {
 	}
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
 	// "missing-cluster" is absent from the members map → no client → Pending.
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{
 		"a": fake.NewClientBuilder().WithScheme(scheme).Build(),
-	}, "")
+	}), "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
@@ -1132,7 +1136,7 @@ func TestReconcile_RegistersSearchStateConfigMapWatch(t *testing.T) {
 	}
 	search.Spec.Security.TLS = &searchv1.TLS{CertsSecretPrefix: "certs"}
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(search).WithObjects(search).Build()
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
 	require.NoError(t, err)
@@ -1147,7 +1151,7 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 	scheme := envoyTestScheme(t)
 	central := fake.NewClientBuilder().WithScheme(scheme).Build()
 	memberA := fake.NewClientBuilder().WithScheme(scheme).Build()
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA}, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{"a": memberA}), "")
 	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
 
 	search := &searchv1.MongoDBSearch{
@@ -1158,9 +1162,6 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 				LoadBalancer: &searchv1.LoadBalancerConfig{
 					Managed: &searchv1.ManagedLBConfig{
 						ExternalHostname: "mongot-a.example.com",
-						Deployment: &v1.DeploymentConfiguration{SpecWrapper: v1.DeploymentSpecWrapper{Spec: appsv1.DeploymentSpec{
-							Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}}}},
-						}}},
 					},
 				},
 			}},
@@ -1168,7 +1169,8 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 	}
 
 	// cluster "a" is at index 0 in the mapping.
-	st := r.reconcileForCluster(context.Background(), search, nil, false, nil, newClusterWorkItem(search, "a", 0, r.kubeClient, r.memberClients, r.operatorClusterName), nil, zap.S())
+	work := newClusterWorkItem(search, "a", 0, r.kubeClient, memberClusterClients(r.memberClustersProvider.Entries()), "")
+	st := r.reconcileForCluster(context.Background(), search, nil, false, nil, work, nil, zap.S())
 	require.True(t, st.IsOK(), "expected OK, got %s: %s", st.Phase(), searchcontroller.MessageFromStatus(st))
 
 	// Member cluster has Deployment + ConfigMap; central does not.
@@ -1177,6 +1179,16 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 		types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}, dep))
 	assert.Equal(t, "envoy:latest", dep.Spec.Template.Spec.Containers[0].Image)
 	assert.Equal(t, corev1.PullAlways, dep.Spec.Template.Spec.Containers[0].ImagePullPolicy)
+	assert.Equal(t, resourcenames.WorkloadDatabasePodsServiceAccount.Name(false), dep.Spec.Template.Spec.ServiceAccountName)
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}, dep.Spec.Template.Spec.ImagePullSecrets)
+
+	search.Spec.Clusters[0].LoadBalancer.Managed.Deployment = &v1.DeploymentConfiguration{SpecWrapper: v1.DeploymentSpecWrapper{Spec: appsv1.DeploymentSpec{
+		Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}}}},
+	}}}
+	st = r.reconcileForCluster(context.Background(), search, nil, false, nil, work, nil, zap.S())
+	require.True(t, st.IsOK(), "expected OK with deployment override, got %s: %s", st.Phase(), searchcontroller.MessageFromStatus(st))
+	require.NoError(t, memberA.Get(context.Background(),
+		types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}, dep))
 	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, dep.Spec.Template.Spec.ImagePullSecrets)
 	cm := &corev1.ConfigMap{}
 	require.NoError(t, memberA.Get(context.Background(),
@@ -1187,12 +1199,39 @@ func TestReconcileForCluster_RendersInMemberCluster(t *testing.T) {
 	assert.True(t, apierrors.IsNotFound(err))
 }
 
+func TestReconcileForCluster_LocalUsesDefaultServiceAccount(t *testing.T) {
+	scheme := envoyTestScheme(t)
+	central := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), "")
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
+
+	search := &searchv1.MongoDBSearch{
+		Name: "mdb-search", Namespace: "ns",
+		Spec: searchv1.MongoDBSearchSpec{
+			Clusters: []searchv1.ClusterSpec{{
+				LoadBalancer: &searchv1.LoadBalancerConfig{
+					Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot.local.example.com"},
+				},
+			}},
+		},
+	}
+	work := newClusterWorkItem(search, "", 0, r.kubeClient, nil, "")
+	st := r.reconcileForCluster(context.Background(), search, nil, false, nil, work, nil, zap.S())
+	require.True(t, st.IsOK(), "expected OK, got %s: %s", st.Phase(), searchcontroller.MessageFromStatus(st))
+
+	dep := &appsv1.Deployment{}
+	require.NoError(t, central.Get(context.Background(),
+		types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}, dep))
+	assert.Empty(t, dep.Spec.Template.Spec.ServiceAccountName)
+	assert.Equal(t, []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}, dep.Spec.Template.Spec.ImagePullSecrets)
+}
+
 func TestEnsureDeployment_Replicas(t *testing.T) {
 	scheme := envoyTestScheme(t)
 	central := fake.NewClientBuilder().WithScheme(scheme).Build()
 	memberA := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA}, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{"a": memberA}), "")
 
 	search := &searchv1.MongoDBSearch{
 		Name: "mdb-search", Namespace: "ns",
@@ -1222,7 +1261,7 @@ func TestEnsureDeployment_Replicas(t *testing.T) {
 	} {
 		search.Spec.Clusters[0].LoadBalancer.Managed.Replicas = tc.lbReplicas
 		// cluster "a" is at index 0.
-		require.NoError(t, r.ensureDeployment(context.Background(), search, `{"x":1}`, newClusterWorkItem(search, "a", 0, r.kubeClient, r.memberClients, r.operatorClusterName), search.GetManagedLBForCluster("a"), nil, zap.S()))
+		require.NoError(t, r.ensureDeployment(context.Background(), search, `{"x":1}`, newClusterWorkItem(search, "a", 0, r.kubeClient, memberClusterClients(r.memberClustersProvider.Entries()), ""), search.GetManagedLBForCluster("a"), nil, zap.S()))
 
 		dep := &appsv1.Deployment{}
 		require.NoError(t, memberA.Get(context.Background(),
@@ -1266,7 +1305,7 @@ func TestReconcile_WorstOfPhase_Aggregated(t *testing.T) {
 				}).Build()
 			}
 			central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA, "b": memberB}, "")
+			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{"a": memberA, "b": memberB}), "")
 
 			result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: search.NamespacedName()})
 			require.NoError(t, err)
@@ -1305,7 +1344,7 @@ func TestReconcile_AllClustersFailed_TopLevelPhaseIsFailed(t *testing.T) {
 	memberA := failingWriteClient{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), message: "injected cluster-a failure"}
 	memberB := failingWriteClient{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), message: "injected cluster-b failure"}
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA, "b": memberB}, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{"a": memberA, "b": memberB}), "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{
 		Name: "mdb-search", Namespace: "ns",
@@ -1361,7 +1400,7 @@ func TestReconcile_NoStateCM_RendersFromPins(t *testing.T) {
 
 	// No state CM seeded — index resolution comes entirely from the CRD pins.
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"cluster-a": memberA, "cluster-b": memberB}, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{"cluster-a": memberA, "cluster-b": memberB}), "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{
 		Name: "mdb-search", Namespace: "ns",
@@ -1422,10 +1461,10 @@ func TestReconcile_UsesPinnedIndices(t *testing.T) {
 		}
 	}
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{
 		"cluster-a": memberA,
 		"cluster-b": memberB,
-	}, "")
+	}), "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{
 		Name: "mdb-search", Namespace: "ns",
@@ -1564,10 +1603,10 @@ func TestReconcile_StableIndexAcrossClusterRemovals(t *testing.T) {
 
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{
 		"a": memberA,
 		"b": memberB,
-	}, "")
+	}), "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
@@ -1689,14 +1728,14 @@ func TestDeleteEnvoyResources(t *testing.T) {
 					Name: search.LoadBalancerConfigMapNameForCluster(o.index), Namespace: "ns", Labels: maps.Clone(labels),
 				}))
 			}
-			r := newMongoDBSearchEnvoyReconciler(clients[""], "envoy:latest", corev1.PullAlways, memberClients, "")
+			r := newMongoDBSearchEnvoyReconciler(clients[""], "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(memberClients), "")
 			workList := make([]clusterWorkItem, 0, len(tc.work))
 			for _, w := range tc.work {
 				item := clusterWorkItem{ClusterName: w.cluster, ClusterIndex: w.index}
 				if w.registered {
 					item.Client = r.kubeClient
 					if w.cluster != "" {
-						item.Client = r.memberClients[w.cluster]
+						item.Client = memberClusterClients(r.memberClustersProvider.Entries())[w.cluster]
 					}
 				}
 				workList = append(workList, item)
@@ -1756,10 +1795,10 @@ func TestEnvoyReconcile_HubRemovedClusterCleansManagedMemberResources(t *testing
 			}
 
 			central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{
+			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{
 				"cluster-a": memberA,
 				"cluster-b": memberB,
-			}, "")
+			}), "")
 			logs := observeControllerLogs(t)
 
 			if !tc.failDepDelete {
@@ -1879,7 +1918,7 @@ func TestReconcile_RoutingReadyFromState_DrivesFallbackRoutes(t *testing.T) {
 	// sh-0 switched routing-ready; sh-1 never ready → fallback.
 	seedSearchStateCM(t, ctx, central, "mdb-search", "ns", []string{"sh-0"})
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "cluster-a")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider("cluster-a", central), "cluster-a")
 	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
 
@@ -1959,7 +1998,7 @@ func TestBuildClusterWorkList_OperatorPerCluster_UsesProjectedIndex(t *testing.T
 	// Operator-per-cluster with unified CR: members map empty; LocalizeToCluster already narrowed
 	// spec.Clusters to one entry whose projected clusterIndex must be honoured.
 	central := fake.NewClientBuilder().Build()
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "kind-e2e-cluster-2")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), "kind-e2e-cluster-2")
 	search := &searchv1.MongoDBSearch{
 		Spec: searchv1.MongoDBSearchSpec{
 			Clusters: []searchv1.ClusterSpec{
@@ -1967,7 +2006,7 @@ func TestBuildClusterWorkList_OperatorPerCluster_UsesProjectedIndex(t *testing.T
 			},
 		},
 	}
-	wl := r.buildClusterWorkList(search)
+	wl := r.buildClusterWorkList(search, memberClusterClients(r.memberClustersProvider.Entries()), "kind-e2e-cluster-2")
 	require.Len(t, wl, 1)
 	assert.Equal(t, "kind-e2e-cluster-2", wl[0].ClusterName)
 	assert.Equal(t, 1, wl[0].ClusterIndex, "operator-per-cluster with unified CR must honour the projected clusterIndex, not 0")
@@ -2101,7 +2140,7 @@ func TestEnvoyReconcile_LBCleanup_DeletesAtPinnedIndex(t *testing.T) {
 				Name: search.LoadBalancerConfigMapNameForCluster(3), Namespace: "ns", Labels: maps.Clone(labels),
 			}))
 
-			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "cluster-a")
+			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider("cluster-a", central), "cluster-a")
 			otherSearch := types.NamespacedName{Name: "other-search", Namespace: search.Namespace}
 			for _, owner := range []types.NamespacedName{search.NamespacedName(), otherSearch} {
 				r.watch.AddWatchedResourceIfNotAdded(dependency.Name, dependency.Namespace, watch.Secret, owner)
@@ -2150,7 +2189,7 @@ func TestEnvoyReconcile_MultiCluster_FailedFirstThenOK_AggregatesFailed(t *testi
 	memberA := failingWriteClient{Client: fake.NewClientBuilder().WithScheme(scheme).Build()}
 	memberB := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"a": memberA, "b": memberB}, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{"a": memberA, "b": memberB}), "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
@@ -2170,8 +2209,13 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 	search.Spec.Security.TLS = &searchv1.TLS{CertsSecretPrefix: "certs"}
 	search.Spec.Source.ExternalMongoDBSource.TLS = &searchv1.ExternalMongodTLS{CA: &corev1.LocalObjectReference{Name: "source-ca"}}
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-	// members map empty: operator-per-cluster with unified CR falls back to kubeClient (= central).
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "cluster-b")
+	remoteDeployment := &appsv1.Deployment{
+		Name: "remote-envoy", Namespace: search.Namespace,
+		Labels: khandler.SearchOwnershipLabels(search, "", searchProxyComponent),
+	}
+	remote := fake.NewClientBuilder().WithScheme(scheme).WithObjects(remoteDeployment).Build()
+	members := multiClusterProviderFromClientMap(map[string]client.Client{"cluster-b": remote, "unrelated": remote})
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, members, "cluster-b")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
@@ -2193,6 +2237,7 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 		"Envoy ConfigMap must render at pinned index 7")
 
 	assertSearchOwnerLabels(t, search, true, dep, cm)
+	assert.NoError(t, remote.Get(ctx, client.ObjectKeyFromObject(remoteDeployment), &appsv1.Deployment{}), "LocalOnly must not sweep an unrelated member")
 
 	expectedWatches := map[watch.Object][]types.NamespacedName{
 		{ResourceType: watch.ConfigMap, Resource: types.NamespacedName{Name: searchcontroller.SearchStateCMName(search), Namespace: search.Namespace}}: {search.NamespacedName()},
@@ -2233,7 +2278,7 @@ func TestEnvoyReconcile_OperatorPerCluster_MissingClusterIndex_Invalid(t *testin
 	search := newMCEnvoySearch("mdb-search", "ns", "", searchv1.ClusterSpec{Name: "cluster-a"})
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "cluster-a")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider("cluster-a", central), "cluster-a")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err, "workflow.Invalid returns nil error; assert via status.loadBalancer")
@@ -2252,12 +2297,13 @@ func TestEnvoyReconcile_OperatorPerCluster_MissingClusterIndex_Invalid(t *testin
 func TestEnvoyReconcile_UnregisteredCluster_SkippedAndNoCentralWrites(t *testing.T) {
 	ctx := context.Background()
 	scheme := envoyTestScheme(t)
+	hub := NewSearchTopology(operatorv1.SearchModeEnabled, "cluster-a")
 
 	newFixture := func(t *testing.T, members map[string]client.Client) (*MongoDBSearchEnvoyReconciler, client.Client, *searchv1.MongoDBSearch) {
 		t.Helper()
 		search := newMCEnvoySearch("mdb-search", "ns", "", pinnedCluster("cluster-a", 0), pinnedCluster("cluster-b", 1))
 		central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-		return newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, members, ""), central, search
+		return newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(members), hub.clusterName), central, search
 	}
 
 	t.Run("registered cluster reconciles while the unregistered one is skipped", func(t *testing.T) {
@@ -2317,7 +2363,7 @@ func TestEnvoyReconcile_ValidationFailure_NoLBConfigured_NoLBStatusWrite(t *test
 	}
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "cluster-a")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider("cluster-a", central), "cluster-a")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
@@ -2328,11 +2374,60 @@ func TestEnvoyReconcile_ValidationFailure_NoLBConfigured_NoLBStatusWrite(t *test
 		"validation failure on a CR without spec.loadBalancer must not create a loadBalancer sub-status")
 }
 
+// Registering only this operator's own cluster must not change how a single-cluster
+// spec with a managed load balancer reconciles: its unnamed entry stays local, with
+// or without an index.
+func TestEnvoyReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testing.T) {
+	const identity = "cluster-a"
+	withoutIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, "")
+	withIdentity := NewSearchTopology(operatorv1.SearchModeEnabled, identity)
+	for _, tc := range singleClusterSelfRegistrationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			search := newMCEnvoySearch("mdb-search", "ns", "search-uid", searchv1.ClusterSpec{
+				Index:        tc.index,
+				LoadBalancer: &searchv1.LoadBalancerConfig{Managed: &searchv1.ManagedLBConfig{ExternalHostname: "mongot.example.com"}},
+			})
+			central := fake.NewClientBuilder().WithScheme(envoyTestScheme(t)).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
+			req := reconcile.Request{NamespacedName: search.NamespacedName()}
+
+			// Start with neither a cluster identity nor any member clusters.
+			r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), withoutIdentity.clusterName)
+			_, err := r.Reconcile(ctx, req)
+			require.NoError(t, err)
+			got := &searchv1.MongoDBSearch{}
+			require.NoError(t, central.Get(ctx, search.NamespacedName(), got))
+			require.NotNil(t, got.Status.LoadBalancer)
+			require.Equal(t, status.PhaseRunning, got.Status.LoadBalancer.Phase,
+				"the legacy spec must reconcile before registration; got msg=%q", got.Status.LoadBalancer.Message)
+
+			registered := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider(identity, central), withIdentity.clusterName)
+			const replicas int32 = 3
+			got.Spec.Clusters[0].LoadBalancer.Managed.Replicas = new(replicas)
+			require.NoError(t, central.Update(ctx, got))
+			_, err = registered.Reconcile(ctx, req)
+			require.NoError(t, err)
+
+			require.NoError(t, central.Get(ctx, search.NamespacedName(), got))
+			require.NotNil(t, got.Status.LoadBalancer)
+			assert.Equal(t, status.PhaseRunning, got.Status.LoadBalancer.Phase,
+				"self-registration must keep the single-cluster spec valid; got msg=%q", got.Status.LoadBalancer.Message)
+			dep := &appsv1.Deployment{}
+			depKey := types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: search.Namespace}
+			require.NoError(t, central.Get(ctx, depKey, dep))
+			require.NotNil(t, dep.Spec.Replicas)
+			assert.Equal(t, replicas, *dep.Spec.Replicas, "the post-registration edit must reach Envoy")
+			cmKey := types.NamespacedName{Name: search.LoadBalancerConfigMapNameForCluster(0), Namespace: search.Namespace}
+			assert.NoError(t, central.Get(ctx, cmKey, &corev1.ConfigMap{}), "Envoy ConfigMap must survive")
+		})
+	}
+}
+
 func TestReconcileForCluster_OperatorPerCluster_ShardedSource_RendersToProvidedClient(t *testing.T) {
 	scheme := envoyTestScheme(t)
 	central := fake.NewClientBuilder().WithScheme(scheme).Build()
 	// members map is nil (operator-per-cluster with unified CR: one operator per member cluster).
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), "")
 
 	search := &searchv1.MongoDBSearch{
 		Name: "mdb-search", Namespace: "ns",
@@ -2432,7 +2527,7 @@ func TestReconcile_LBConfigSurvivesClusterRemoval(t *testing.T) {
 
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, map[string]client.Client{"cluster-b": memberB}, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multiClusterProviderFromClientMap(map[string]client.Client{"cluster-b": memberB}), "")
 
 	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
@@ -2461,7 +2556,7 @@ func TestEnsureDeployment_PreservesRolloutRestartAnnotation(t *testing.T) {
 		},
 	}).Build()
 
-	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, nil, "")
+	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, multicluster.NewProvider(), "")
 
 	search := &searchv1.MongoDBSearch{
 		Name: "mdb-search", Namespace: "ns",
@@ -2475,7 +2570,7 @@ func TestEnsureDeployment_PreservesRolloutRestartAnnotation(t *testing.T) {
 	depName := types.NamespacedName{Name: search.LoadBalancerDeploymentNameForCluster(0), Namespace: "ns"}
 
 	// First apply: operator creates the Deployment with its config-hash annotation.
-	require.NoError(t, r.ensureDeployment(ctx, search, `{"bootstrap":1}`, newClusterWorkItem(search, "", 0, r.kubeClient, r.memberClients, r.operatorClusterName), managedLB, nil, zap.S()))
+	require.NoError(t, r.ensureDeployment(ctx, search, `{"bootstrap":1}`, newClusterWorkItem(search, "", 0, r.kubeClient, memberClusterClients(r.memberClustersProvider.Entries()), ""), managedLB, nil, zap.S()))
 
 	dep := &appsv1.Deployment{}
 	require.NoError(t, central.Get(ctx, depName, dep))
@@ -2489,7 +2584,7 @@ func TestEnsureDeployment_PreservesRolloutRestartAnnotation(t *testing.T) {
 	require.NoError(t, central.Update(ctx, dep))
 
 	// Re-apply (as any reconcile triggered during the rollout would).
-	require.NoError(t, r.ensureDeployment(ctx, search, `{ "bootstrap": 1 }`, newClusterWorkItem(search, "", 0, r.kubeClient, r.memberClients, r.operatorClusterName), managedLB, nil, zap.S()))
+	require.NoError(t, r.ensureDeployment(ctx, search, `{ "bootstrap": 1 }`, newClusterWorkItem(search, "", 0, r.kubeClient, memberClusterClients(r.memberClustersProvider.Entries()), ""), managedLB, nil, zap.S()))
 
 	require.NoError(t, central.Get(ctx, depName, dep))
 	assert.Equal(t, "2026-07-14T13:53:28Z", dep.Spec.Template.Annotations[restartedAtKey],

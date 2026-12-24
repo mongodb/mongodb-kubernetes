@@ -1,0 +1,197 @@
+suite: test operator base role scope (Role per namespace vs ClusterRole)
+templates:
+  - operator-roles-base.yaml
+tests:
+  - it: default install renders a single namespaced Role and RoleBinding
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: Role
+        documentIndex: 0
+      - isKind:
+          of: RoleBinding
+        documentIndex: 1
+      - equal:
+          path: metadata.namespace
+          value: NAMESPACE
+        documentIndex: 0
+      - equal:
+          path: roleRef.kind
+          value: Role
+        documentIndex: 1
+
+  # Documents interleave Role, RoleBinding per namespace (a RoleBinding cannot
+  # reference a Role in another namespace).
+  - it: multi-namespace watchNamespace renders one Role per namespace and no ClusterRole
+    set:
+      operator.watchNamespace: "ns1,ns2"
+    asserts:
+      - hasDocuments:
+          count: 6
+      - isKind:
+          of: Role
+        documentIndex: 0
+      - isKind:
+          of: RoleBinding
+        documentIndex: 1
+      - isKind:
+          of: Role
+        documentIndex: 2
+      - isKind:
+          of: RoleBinding
+        documentIndex: 3
+      - isKind:
+          of: Role
+        documentIndex: 4
+      - isKind:
+          of: RoleBinding
+        documentIndex: 5
+      - equal:
+          path: metadata.namespace
+          value: ns1
+        documentIndex: 0
+      - equal:
+          path: metadata.namespace
+          value: ns2
+        documentIndex: 2
+      - equal:
+          path: metadata.namespace
+          value: NAMESPACE
+        documentIndex: 4
+      - equal:
+          path: roleRef.kind
+          value: Role
+        documentIndex: 1
+      - equal:
+          path: roleRef.kind
+          value: Role
+        documentIndex: 3
+      - equal:
+          path: roleRef.kind
+          value: Role
+        documentIndex: 5
+      # the Role in every watched namespace has the same name, matching its binding
+      - equal:
+          path: metadata.name
+          value: mck:base:operator:NAMESPACE:mongodb-kubernetes-operator
+        documentIndex: 2
+      - equal:
+          path: roleRef.name
+          value: mck:base:operator:NAMESPACE:mongodb-kubernetes-operator
+        documentIndex: 3
+      # namespaces list/watch is only granted when watching all namespaces
+      - notExists:
+          path: rules[11]
+        documentIndex: 0
+
+  - it: cluster-wide watchNamespace renders a ClusterRole with the namespaces rule
+    set:
+      operator.watchNamespace: "*"
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: ClusterRole
+        documentIndex: 0
+      - equal:
+          path: rules[11].resources[0]
+          value: namespaces
+        documentIndex: 0
+      - isKind:
+          of: ClusterRoleBinding
+        documentIndex: 1
+
+  # deletecollection on these resources is granted only to the member-cluster role; the
+  # base installation (Helm/OLM) relies on Kubernetes garbage collection instead.
+  - it: base install role has no deletecollection on workload resources
+    set:
+      operator.watchNamespace: "*"
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ['']
+            resources: [secrets, configmaps, services]
+            verbs: [deletecollection]
+        documentIndex: 0
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [apps]
+            resources: [statefulsets, deployments]
+            verbs: [deletecollection]
+        documentIndex: 0
+
+  - it: namespaced Role and RoleBinding names include the operator namespace and operator name
+    set:
+      operator.namespace: ns-a
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mck:base:operator:ns-a:mongodb-kubernetes-operator
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mck:base:operator:ns-a:mongodb-kubernetes-operator
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mck:base:operator:ns-a:mongodb-kubernetes-operator
+        documentIndex: 1
+
+  # Cluster-scoped names must differ between releases in different namespaces.
+  - it: cluster-wide ClusterRole and binding names include the operator namespace (ns-a)
+    set:
+      operator.namespace: ns-a
+      operator.watchNamespace: "*"
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mck:base:operator:ns-a:mongodb-kubernetes-operator
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mck:base:operator:ns-a:mongodb-kubernetes-operator
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mck:base:operator:ns-a:mongodb-kubernetes-operator
+        documentIndex: 1
+
+  - it: cluster-wide ClusterRole and binding names include the operator namespace (ns-b)
+    set:
+      operator.namespace: ns-b
+      operator.watchNamespace: "*"
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mck:base:operator:ns-b:mongodb-kubernetes-operator
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mck:base:operator:ns-b:mongodb-kubernetes-operator
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mck:base:operator:ns-b:mongodb-kubernetes-operator
+        documentIndex: 1
+
+  - it: custom operator.name is combined with the operator namespace for the cluster-wide ClusterRole
+    set:
+      operator.name: my-operator
+      operator.namespace: ns-a
+      operator.watchNamespace: "*"
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mck:base:operator:ns-a:my-operator
+        documentIndex: 0
+      - equal:
+          path: roleRef.name
+          value: mck:base:operator:ns-a:my-operator
+        documentIndex: 1
+      - equal:
+          path: subjects[0].name
+          value: my-operator
+        documentIndex: 1

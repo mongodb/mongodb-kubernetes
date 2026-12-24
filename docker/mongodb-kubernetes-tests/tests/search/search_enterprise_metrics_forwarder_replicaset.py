@@ -2,13 +2,14 @@ import time
 
 from kubernetes import client
 from kubernetes.client.exceptions import ApiException
-from kubetester import try_load
+from kubetester import get_statefulset, try_load
 from kubetester.kubetester import KubernetesTester, ensure_nested_objects
 from kubetester.kubetester import fixture as yaml_fixture
 from kubetester.kubetester import run_periodically
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_search import MongoDBSearch
 from kubetester.mongodb_user import MongoDBUser
+from kubetester.operator import Operator
 from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
 from pytest import fixture, mark
@@ -28,7 +29,7 @@ from tests.common.search.search_resource_names import (
     metrics_forwarder_state_configmap_name,
     mongot_statefulset_name,
 )
-from tests.conftest import get_default_operator
+from tests.conftest import local_operator, register_own_cluster, wait_for_registered_member_clusters
 from tests.constants import METRICS_FORWARDER_SA_NAME
 from tests.search.om_deployment import get_ops_manager
 
@@ -114,9 +115,8 @@ def mongot_user(helper: SearchDeploymentHelper, mdbs: MongoDBSearch) -> MongoDBU
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
-def test_install_operator(namespace: str, operator_installation_config: dict[str, str]):
-    operator = get_default_operator(namespace, operator_installation_config=operator_installation_config)
-    operator.wait_for_operator_ready()
+def test_install_operator(default_operator: Operator):
+    default_operator.wait_for_operator_ready()
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
@@ -181,9 +181,20 @@ def test_search_pods_use_operator_image_pull_secret(mdbs: MongoDBSearch, operato
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset
-def test_scaling_updates_hosts(om: MongoDBOpsManager, mdbs: MongoDBSearch):
-    tester = om.get_om_tester(project_name=MDB_RESOURCE_NAME)
+def test_scaling_updates_hosts(default_operator: Operator, om: MongoDBOpsManager, mdbs: MongoDBSearch):
+    before_registration = None
+    if not local_operator():
+        clusters = mdbs["spec"]["clusters"]
+        assert (
+            len(clusters) == 1 and "name" not in clusters[0] and "index" not in clusters[0]
+        ), f"This test requires a fixture with one unnamed, unindexed Search cluster entry: {clusters}"
 
+        before_registration = get_statefulset(mdbs.namespace, mongot_statefulset_name(mdbs.name))
+        own_cluster = register_own_cluster(default_operator)
+        wait_for_registered_member_clusters(mdbs.namespace, {own_cluster}, api_client=default_operator.api_client)
+
+    tester = om.get_om_tester(project_name=MDB_RESOURCE_NAME)
+    mdbs.load()
     mdbs["spec"]["clusters"][0]["replicas"] = 3
     mdbs.update()
     mdbs.assert_reaches_phase(Phase.Running, timeout=300)
@@ -193,6 +204,12 @@ def test_scaling_updates_hosts(om: MongoDBOpsManager, mdbs: MongoDBSearch):
     mdbs.update()
     mdbs.assert_reaches_phase(Phase.Running, timeout=300)
     tester.assert_mongot_hosts_converged(mdbs.mongot_pod_hostnames())
+    mdbs.assert_cluster_statuses(expected_count=1, expect_managed_lb=True, expect_metrics_forwarder=True)
+    if before_registration is not None:
+        after_scaling = get_statefulset(mdbs.namespace, before_registration.metadata.name)
+        assert (
+            after_scaling.metadata.uid == before_registration.metadata.uid
+        ), "Day 2 setup must not recreate the mongot StatefulSet"
 
 
 @mark.e2e_search_enterprise_metrics_forwarder_replicaset

@@ -281,3 +281,49 @@ func TestBackupDaemonStatefulSet_LabelsNotPropagatedToVolumeClaimTemplates(t *te
 	assert.Len(t, sts.Spec.VolumeClaimTemplates, 1)
 	assert.Empty(t, sts.Spec.VolumeClaimTemplates[0].Labels)
 }
+
+func TestBackupDaemonStatefulSet_ServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	buildWithMemberCluster := func(t *testing.T, memberCluster multicluster.MemberCluster, additionalOpts ...func(*OpsManagerStatefulSetOptions)) appsv1.StatefulSet {
+		client, _ := mock.NewDefaultFakeClient()
+		secretsClient := secrets.SecretClient{
+			VaultClient: &vault.VaultClient{},
+			KubeClient:  client,
+		}
+		memberCluster.Client = client
+		memberCluster.SecretClient = secretsClient
+		sts, err := BackupDaemonStatefulSet(ctx, secretsClient, omv1.NewOpsManagerBuilderDefault().SetName("test-om").Build(), memberCluster, zap.S(), additionalOpts...)
+		assert.NoError(t, err)
+		return sts
+	}
+
+	t.Run("legacy central cluster uses the fixed helm-install service account", func(t *testing.T) {
+		t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
+		sts := buildWithMemberCluster(t, multicluster.MemberCluster{Name: multicluster.LegacyCentralClusterName, Legacy: true, Replicas: 1})
+		assert.Equal(t, util.OpsManagerServiceAccount, sts.Spec.Template.Spec.ServiceAccountName)
+		assert.Equal(t, []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets)
+	})
+
+	t.Run("member cluster uses the fixed member-scoped service account", func(t *testing.T) {
+		t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
+		sts := buildWithMemberCluster(t, multicluster.MemberCluster{Name: "cluster-a", Legacy: false, Replicas: 1})
+		assert.Equal(t, "mck-member-ops-manager", sts.Spec.Template.Spec.ServiceAccountName)
+		assert.Equal(t, []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets)
+	})
+
+	t.Run("statefulset override takes precedence over operator image pull secret", func(t *testing.T) {
+		t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
+		sts := buildWithMemberCluster(
+			t,
+			multicluster.MemberCluster{Name: "cluster-a", Legacy: false, Replicas: 1},
+			func(opts *OpsManagerStatefulSetOptions) {
+				opts.StatefulSetSpecOverride = &appsv1.StatefulSetSpec{
+					Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+						ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}},
+					}},
+				}
+			},
+		)
+		assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets)
+	})
+}

@@ -13,11 +13,22 @@ from kubetester.multicluster_client import MultiClusterClient
 from kubetester.operator import Operator
 from kubetester.phase import Phase
 from pytest import fixture, mark
-from tests.conftest import get_member_cluster_api_client
+from tests.conftest import (
+    get_member_cluster_api_client,
+    get_multi_cluster_operator_installation_config,
+)
 
 from .conftest import cluster_spec_list, create_service_entries_objects
 
 FAILED_MEMBER_CLUSTER_NAME = "kind-e2e-cluster-3"
+
+
+@fixture(scope="module")
+def multi_cluster_operator_installation_config(namespace: str) -> dict[str, str]:
+    # Automatic failover is opt-in, and this test relies on it.
+    config = get_multi_cluster_operator_installation_config(namespace)
+    config["multiCluster.performFailOver"] = "true"
+    return config
 
 
 @fixture(scope="module")

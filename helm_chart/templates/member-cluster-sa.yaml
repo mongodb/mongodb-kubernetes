@@ -1,0 +1,39 @@
+{{- /*
+Member-cluster credentials (ServiceAccount and token). The operator's permissions
+are rendered by operator-roles-base.yaml.
+
+Rendered only when `memberCluster.enabled=true`, which is set exclusively by
+`kubectl` plugin.
+*/ -}}
+
+{{- $memberCluster := .Values.memberCluster | default dict -}}
+{{- $memberMode := $memberCluster.enabled | default false -}}
+{{- $operatorNamespace := include "mongodb-kubernetes-operator.namespace" . -}}
+
+{{- if $memberMode }}
+    {{- $name := "mck-member" }}
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-sa
+  namespace: {{ $operatorNamespace }}
+  annotations:
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
+---
+{{- /*
+Long-lived token for the member ServiceAccount. Since Kubernetes 1.24 these are no
+longer auto-created, so we create one explicitly for the operator to authenticate with.
+*/}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}-token
+  namespace: {{ $operatorNamespace }}
+  annotations:
+    kubernetes.io/service-account.name: {{ $name }}-sa
+    mongodb.com/rbac-version: {{ $.Chart.Version | quote }}
+type: kubernetes.io/service-account-token
+
+{{- end }}

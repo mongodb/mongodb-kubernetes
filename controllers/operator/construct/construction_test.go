@@ -311,6 +311,42 @@ func TestBasePodSpec_ImagePullSecrets(t *testing.T) {
 	assert.Equal(t, []corev1.LocalObjectReference{{Name: "foo"}}, template.Spec.ImagePullSecrets)
 }
 
+func TestMemberPodSpec_ImagePullSecrets(t *testing.T) {
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
+	for _, tt := range []struct {
+		name                string
+		overridePullSecrets bool
+		wantPullSecrets     []corev1.LocalObjectReference
+	}{
+		{name: "operator env is used without a pod override", wantPullSecrets: []corev1.LocalObjectReference{{Name: "operator-pull-secret"}}},
+		{name: "pod override takes precedence", overridePullSecrets: true, wantPullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mdb := mdbv1.NewReplicaSetBuilder().Build()
+			options := []func(*DatabaseStatefulSetOptions){
+				GetPodEnvOptions(),
+				func(options *DatabaseStatefulSetOptions) {
+					options.ServiceAccountName = "mck-member-database-pods"
+				},
+			}
+			if tt.overridePullSecrets {
+				options = append(options, func(options *DatabaseStatefulSetOptions) {
+					options.StatefulSetSpecOverride = &appsv1.StatefulSetSpec{
+						Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+							ImagePullSecrets: []corev1.LocalObjectReference{{Name: "user-pull-secret"}},
+						}},
+					}
+				})
+			}
+
+			sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(options...), zap.S())
+
+			assert.Equal(t, "mck-member-database-pods", sts.Spec.Template.Spec.ServiceAccountName)
+			assert.Equal(t, tt.wantPullSecrets, sts.Spec.Template.Spec.ImagePullSecrets)
+		})
+	}
+}
+
 // TestBasePodSpec_TerminationGracePeriodSeconds verifies that the TerminationGracePeriodSeconds is set to 600 seconds
 func TestBasePodSpec_TerminationGracePeriodSeconds(t *testing.T) {
 	sts := DatabaseStatefulSet(*mdbv1.NewReplicaSetBuilder().Build(), ReplicaSetOptions(GetPodEnvOptions()), zap.S())
@@ -411,22 +447,18 @@ func assertAgentDownloadMount(t *testing.T, set appsv1.StatefulSet, expectedPath
 }
 
 func TestBuildStatefulSet_CustomDownloadBase(t *testing.T) {
-	t.Setenv(architectures.DefaultEnvArchitecture, string(architectures.NonStatic))
-
 	rs := mdbv1.NewReplicaSetBuilder().Build()
 	rs.Spec.DownloadBase = "/custom/download/base"
 
-	set := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	set := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)), zap.S())
 
 	assertAgentDownloadMount(t, set, "/custom/download/base")
 }
 
 func TestBuildStatefulSet_DefaultDownloadBase(t *testing.T) {
-	t.Setenv(architectures.DefaultEnvArchitecture, string(architectures.NonStatic))
-
 	rs := mdbv1.NewReplicaSetBuilder().Build()
 
-	set := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions()), zap.S())
+	set := DatabaseStatefulSet(*rs, ReplicaSetOptions(GetPodEnvOptions(), WithDefaultArchitecture(architectures.NonStatic)), zap.S())
 
 	assertAgentDownloadMount(t, set, util.DefaultPvcMmsMountPath)
 }

@@ -1,0 +1,86 @@
+suite: test telemetry ClusterRole naming in member mode
+templates:
+  - operator-roles-telemetry.yaml
+tests:
+  - it: member mode names contain the operator namespace and bind the member SA
+    set:
+      memberCluster.enabled: true
+      memberCluster.name: my_cluster_1
+      operator.namespace: custom-ns
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: ClusterRole
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mck:member:telemetry:custom-ns
+        documentIndex: 0
+      - isKind:
+          of: ClusterRoleBinding
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: mck:member:telemetry:custom-ns
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mck:member:telemetry:custom-ns
+        documentIndex: 1
+      - equal:
+          path: subjects[0]
+          value:
+            kind: ServiceAccount
+            name: mck-member-sa
+            namespace: custom-ns
+        documentIndex: 1
+
+  - it: not rendered in member mode when telemetry is disabled
+    set:
+      memberCluster.enabled: true
+      operator.telemetry.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: base installation names contain the operator namespace
+    set:
+      operator.name: mongodb-kubernetes-operator
+      operator.namespace: custom-ns
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mck:base:telemetry:custom-ns:mongodb-kubernetes-operator
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: mck:base:telemetry:custom-ns:mongodb-kubernetes-operator
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: mck:base:telemetry:custom-ns:mongodb-kubernetes-operator
+        documentIndex: 1
+
+  - it: base installation names differ between operator namespaces
+    set:
+      operator.namespace: other-ns
+    asserts:
+      - equal:
+          path: metadata.name
+          value: mck:base:telemetry:other-ns:mongodb-kubernetes-operator
+        documentIndex: 0
+      - equal:
+          path: roleRef.name
+          value: mck:base:telemetry:other-ns:mongodb-kubernetes-operator
+        documentIndex: 1
+
+  # roleRef is immutable: upgrading from a release that bound the old role needs a new binding name.
+  - it: base installation binding does not reuse the previous binding name
+    set:
+      operator.namespace: custom-ns
+    asserts:
+      - notEqual:
+          path: metadata.name
+          value: mongodb-kubernetes-operator-custom-ns-cluster-telemetry-binding
+        documentIndex: 1
