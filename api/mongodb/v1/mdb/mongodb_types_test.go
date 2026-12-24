@@ -1276,7 +1276,9 @@ func TestEffectiveInternalConnectivityAnnotations(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := &MongoDbSpec{
-				InternalConnectivity: tt.topLevel,
+				DbCommonSpec: DbCommonSpec{
+					InternalConnectivity: tt.topLevel,
+				},
 			}
 
 			assert.Equal(t, tt.expected, spec.EffectiveInternalConnectivityAnnotations(tt.component, tt.memberClusterName))
