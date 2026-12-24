@@ -2,18 +2,19 @@
 set -Eeou pipefail
 
 check_process() {
-  local check_process=${1}
+  local pattern=${1}
+  # Match only argv[0] so command arguments (such as log paths or -overrideLocalHost
+  # containing "jq" or "tail") never cause false positives or false negatives.
   # shellcheck disable=SC2009
-  ps -ax | grep -v " grep " | grep -v jq | grep -v tail | grep "${check_process}"
-  return $?
+  ps -eo args= | grep -E "^[[:space:]]*([^[:space:]]*/)?${pattern}([[:space:]]|$)"
 }
 
 check_agent_alive() {
-    if [ "${MDB_STATIC_CONTAINERS_ARCHITECTURE:-}" = "static-ga" ]; then
-        # static-ga runs the Agent binary from the Agent image, at /agent/mongodb-agent.
-        check_process '/agent/mongodb-agent'
+    if [ -n "${MDB_STATIC_CONTAINERS_ARCHITECTURE:-}" ]; then
+        # Static containers (both legacy static and static-ga) run the Agent binary at /agent/mongodb-agent.
+        check_process 'mongodb-agent'
     else
-        check_process 'mongodb-mms-aut'
+        check_process 'mongodb-mms-aut[^[:space:]]*'
     fi
 }
 
@@ -41,9 +42,8 @@ check_mongo_process_alive() {
 # 1. There is an agent process running
 # 2. There is a `mongod` or `mongos` process running
 #
-# In static-ga mongod runs in the database container as a child of the mongodb-proxy, so this container can
-# only observe the agent. The proxy command line contains "mongodb-proxy", which would also match the mongod
-# pattern without proving that mongod runs.
+# In static-ga mongod runs in the database container without a shared process namespace, so this container can
+# only observe the agent.
 if [ "${MDB_STATIC_CONTAINERS_ARCHITECTURE:-}" = "static-ga" ]; then
     check_agent_alive
 else

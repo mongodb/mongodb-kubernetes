@@ -29,7 +29,14 @@ setup() {
 
     # The id command reports 0, which is in /etc/passwd, so the launcher does not need libnss_wrapper.
     printf '#!/bin/sh\nprintf "0\\n"\n' > "${FIXTURE_ROOT}/bin/id"
-    printf '#!/bin/sh\ncat "${FIXTURE_ROOT}/ps-output"\n' > "${FIXTURE_ROOT}/bin/ps"
+    cat > "${FIXTURE_ROOT}/bin/ps" <<'PSSTUB'
+#!/bin/sh
+if [ "${1:-}" = "-eo" ] && [ "${2:-}" = "args=" ]; then
+    sed 's/^[^[:space:]]*[[:space:]]*[^[:space:]]*[[:space:]]*//' "${FIXTURE_ROOT}/ps-output"
+else
+    cat "${FIXTURE_ROOT}/ps-output"
+fi
+PSSTUB
     printf '#!/bin/sh\nfor arg in "$@"; do printf "%%s\\n" "${arg}" >> "${FIXTURE_ROOT}/tail-calls"; done\nexit 0\n' > "${FIXTURE_ROOT}/bin/tail"
     printf '#!/bin/sh\nprintf "pod-0\\n"\n' > "${FIXTURE_ROOT}/bin/hostname"
     printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "${CAPTURE_FILE}"\nsleep "${FAKE_AGENT_SLEEP:-0}"\nexit "${FAKE_AGENT_EXIT:-0}"\n' > "${FIXTURE_ROOT}/agent/mongodb-agent"
@@ -190,12 +197,58 @@ teardown() {
     printf 'root 1 mongod --config /etc/mongod.conf\n' > "${FIXTURE_ROOT}/ps-output"
     run bash "${FIXTURE_ROOT}/scripts/probe.sh"
     [ "${status}" -eq 0 ]
-    printf 'root 1 mongodb-mms-automation-agent\n' > "${FIXTURE_ROOT}/ps-output"
+    printf 'root 1 %s/agent/mongodb-agent -f /etc/mongodb-agent/automation-agent.conf\n' "${FIXTURE_ROOT}" > "${FIXTURE_ROOT}/ps-output"
     run bash "${FIXTURE_ROOT}/scripts/probe.sh"
     [ "${status}" -eq 0 ]
     : > "${FIXTURE_ROOT}/ps-output"
     run bash "${FIXTURE_ROOT}/scripts/probe.sh"
     [ "${status}" -ne 0 ]
+}
+
+@test "the non-static probe accepts mongodb-mms-automation-agent or mongod" {
+    export MDB_STATIC_CONTAINERS_ARCHITECTURE=""
+    printf 'root 1 /mongodb-automation/files/mongodb-mms-automation-agent -f /etc/mongodb-agent/automation-agent.conf\n' > "${FIXTURE_ROOT}/ps-output"
+    run bash "${FIXTURE_ROOT}/scripts/probe.sh"
+    [ "${status}" -eq 0 ]
+    printf 'root 1 /var/lib/mongodb-mms-automation/mongod/bin/mongod -f /data/automation-mongod.conf\n' > "${FIXTURE_ROOT}/ps-output"
+    run bash "${FIXTURE_ROOT}/scripts/probe.sh"
+    [ "${status}" -eq 0 ]
+    : > "${FIXTURE_ROOT}/ps-output"
+    run bash "${FIXTURE_ROOT}/scripts/probe.sh"
+    [ "${status}" -ne 0 ]
+}
+
+@test "the probe ignores jq and tail substrings in agent arguments" {
+    for arch in "static-ga" "true"; do
+        export MDB_STATIC_CONTAINERS_ARCHITECTURE="${arch}"
+        printf 'root 1 %s/agent/mongodb-agent -f /etc/mongodb-agent/automation-agent.conf -overrideLocalHost=sh-config-0-0-svc.a-1797442280-y4sqdcvpjqz.svc.cluster.local\n' "${FIXTURE_ROOT}" > "${FIXTURE_ROOT}/ps-output"
+        run bash "${FIXTURE_ROOT}/scripts/probe.sh"
+        [ "${status}" -eq 0 ]
+
+        printf 'root 1 %s/agent/mongodb-agent -f /etc/mongodb-agent/automation-agent.conf -overrideLocalHost=pod-0-svc.tail-ns.svc.cluster.local\n' "${FIXTURE_ROOT}" > "${FIXTURE_ROOT}/ps-output"
+        run bash "${FIXTURE_ROOT}/scripts/probe.sh"
+        [ "${status}" -eq 0 ]
+    done
+
+    export MDB_STATIC_CONTAINERS_ARCHITECTURE=""
+    printf 'root 1 /mongodb-automation/files/mongodb-mms-automation-agent -overrideLocalHost=pod-0-svc.a-1797442280-y4sqdcvpjqz.svc.cluster.local\n' > "${FIXTURE_ROOT}/ps-output"
+    run bash "${FIXTURE_ROOT}/scripts/probe.sh"
+    [ "${status}" -eq 0 ]
+}
+
+@test "the probe does not match helper processes whose arguments mention mongodb" {
+    for arch in "static-ga" "true" ""; do
+        export MDB_STATIC_CONTAINERS_ARCHITECTURE="${arch}"
+        cat > "${FIXTURE_ROOT}/ps-output" <<'PS'
+root 1 bash -c tail -F -n0 /var/log/mongodb-mms-automation/mongodb.log mongodb_marker
+root 2 tail -F -n0 /var/log/mongodb-mms-automation/mongodb.log mongodb_marker
+root 3 jq --unbuffered --null-input -c --raw-input inputs | {"logType": "mongodb", "contents": .}
+root 4 /mnt/proxy/proxy -listen unix:///var/run/mongodb-proxy/proxy.sock
+root 5 grep mongodb-agent
+PS
+        run bash "${FIXTURE_ROOT}/scripts/probe.sh"
+        [ "${status}" -ne 0 ]
+    done
 }
 
 @test "the static-ga cleanup leaves the mongod process to the proxy" {
