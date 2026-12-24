@@ -858,11 +858,7 @@ func (r *MongoDBSearchReconcileHelper) applyReconcileUnit(
 
 	stsFunc := CreateSearchStatefulSetFunc(r.mdbSearch, unit.sizing, unit.stsName.Name, r.mdbSearch.Namespace, unit.headlessSvc.Name, unit.configMapName.Name, unit.serviceAccountName, unit.podLabels, mods.searchImage, r.operatorSearchConfig.ImagePullPolicy, mods.usePerPodConfig)
 	stsOverride := StatefulSetOverrideModification(unit.sizing.StatefulSetConfiguration)
-	mutatedSts, err := r.createOrUpdateStatefulSet(ctx,
-		log,
-		unitClient,
-		unit.stsName,
-		unit.ownerReferences,
+	statefulSetModifications := []statefulset.Modification{
 		stsFunc,
 		mods.passwordAuthSts,
 		configHashModification,
@@ -873,8 +869,17 @@ func (r *MongoDBSearchReconcileHelper) applyReconcileUnit(
 		oidcStsModification,
 		mods.embeddingConfigSts,
 		stsOverride,
-		statefulset.WithPodSpecTemplate(construct.WithOperatorImagePullSecrets()),
-		withSearchOwnerLabels(r.mdbSearch),
+	}
+	if unit.serviceAccountName == util.MongoDBServiceAccount {
+		statefulSetModifications = append(statefulSetModifications, statefulset.WithPodSpecTemplate(construct.WithOperatorImagePullSecrets()))
+	}
+	statefulSetModifications = append(statefulSetModifications, withSearchOwnerLabels(r.mdbSearch))
+	mutatedSts, err := r.createOrUpdateStatefulSet(ctx,
+		log,
+		unitClient,
+		unit.stsName,
+		unit.ownerReferences,
+		statefulSetModifications...,
 	)
 	if err != nil {
 		return nil, nil, err

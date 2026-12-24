@@ -8,7 +8,7 @@ from kubetester.awss3client import AwsS3Client
 from kubetester.certs import create_sharded_cluster_certs
 from kubetester.kubetester import apply_operator_config_from_test_env, ensure_ent_version
 from kubetester.kubetester import fixture as yaml_fixture
-from kubetester.kubetester import get_configured_default_architecture, run_periodically
+from kubetester.kubetester import get_configured_default_architecture, get_default_architecture, run_periodically
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_user import MongoDBUser
 from kubetester.opsmanager import MongoDBOpsManager
@@ -99,11 +99,11 @@ def get_mck_subscription_object(
     Create a subscription object for the MCK operator.
     This is a separate function (not a fixture) so it can be called after uninstalling MEKO.
     """
-    static_value = get_default_architecture()
+    static_ga_internal = "true" if get_default_architecture() == "static-ga" else "false"
     base_env_vars = [
         {"name": "MANAGED_SECURITY_CONTEXT", "value": "false"},
         {"name": "OPERATOR_ENV", "value": "dev"},
-        {"name": "MDB_DEFAULT_ARCHITECTURE", "value": static_value},
+        {"name": "MDB_STATIC_GA_INTERNAL", "value": static_ga_internal},
         {"name": "MDB_OPERATOR_TELEMETRY_SEND_ENABLED", "value": "false"},
     ]
     # Add registry env vars for patch builds (ECR registries for unreleased images)

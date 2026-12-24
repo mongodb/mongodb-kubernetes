@@ -509,6 +509,10 @@ func DatabaseStatefulSetHelper(mdb databaseStatefulSetSource, stsOpts *DatabaseS
 		sts.Spec = merge.StatefulSetSpecs(sts.Spec, WithoutHolderContainer(*stsOpts.StatefulSetSpecOverride, log))
 	}
 
+	if stsOpts.ServiceAccountName == util.MongoDBServiceAccount {
+		WithOperatorImagePullSecrets()(&sts.Spec.Template)
+	}
+
 	applyAgentSettings(&sts, *stsOpts)
 	ApplyManagedCABundleHashAnnotations(&sts, stsOpts.ManagedServerCABundleHash, stsOpts.ManagedClientCABundleHash)
 	return sts
@@ -682,7 +686,6 @@ func buildDatabaseStatefulSetConfigurationFunction(mdb databaseStatefulSetSource
 		podtemplatespec.WithContainerByIndex(0, sharedDatabaseContainerFunc(databaseImage, opts.ImagePullPolicy, *opts.PodSpec, volumeMounts, configureContainerSecurityContext, opts.ServicePort)),
 		volumesFunc,
 		configurePodSpecSecurityContext,
-		WithOperatorImagePullSecrets(),
 		podTemplateSpecFunc,
 		agentDebugMod,
 	}
@@ -1042,15 +1045,13 @@ func sharedDatabaseConfiguration(opts DatabaseStatefulSetOptions, mdb databaseSt
 	return podtemplatespec.Apply(
 		podtemplatespec.WithPodLabels(defaultPodLabels(opts.ServiceName, antiAffinityValue)),
 		podtemplatespec.WithTerminationGracePeriodSeconds(util.DefaultPodTerminationPeriodSeconds),
-		WithOperatorImagePullSecrets(),
 		configurePodSpecSecurityContext,
 		podtemplatespec.WithAffinity(antiAffinityValue, PodAntiAffinityLabelKey, 100),
 		podtemplatespec.WithTopologyKey(opts.PodSpec.GetTopologyKeyOrDefault(), 0),
 	)
 }
 
-// WithOperatorImagePullSecrets adds the operator's IMAGE_PULL_SECRETS secret. User
-// overrides merged with merge.PodTemplateSpecs replace the imagePullSecrets list.
+// WithOperatorImagePullSecrets adds the operator's IMAGE_PULL_SECRETS secret.
 func WithOperatorImagePullSecrets() podtemplatespec.Modification {
 	if name, _ := env.Read(util.ImagePullSecrets); name != "" { // nolint:forbidigo
 		return podtemplatespec.WithImagePullSecrets(name)

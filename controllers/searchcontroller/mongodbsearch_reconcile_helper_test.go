@@ -4661,6 +4661,7 @@ func TestReconcileReplicaSet_CreatesResources(t *testing.T) {
 	assert.Equal(t, "test-search-search-0-svc", sts.Labels["app"])
 	assert.Empty(t, sts.Labels["shard"])
 	assert.Equal(t, "custom-value", sts.Labels["custom-label"])
+	assert.Equal(t, util.MongoDBServiceAccount, sts.Spec.Template.Spec.ServiceAccountName)
 	assert.Equal(t, []corev1.LocalObjectReference{{Name: "user-pull-secret"}, {Name: "operator-pull-secret"}}, sts.Spec.Template.Spec.ImagePullSecrets)
 	// Owner-ref back to the MongoDBSearch CR drives PVC reclaim via GC on CR delete.
 	// assertSearchOwnershipLabels also pins that the "wrong-*" user overrides above
@@ -4680,6 +4681,32 @@ func TestReconcileReplicaSet_CreatesResources(t *testing.T) {
 	ingressSecret, err := fakeClient.GetSecret(t.Context(), search.TLSOperatorSecretNamespacedName())
 	require.NoError(t, err)
 	assertSearchOwnershipLabels(t, &ingressSecret, search)
+}
+
+func TestReconcileReplicaSet_MemberStatefulSetDoesNotUseOperatorImagePullSecrets(t *testing.T) {
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
+	search := newTestMongoDBSearch("test-search", "test-ns")
+	search.UID = "search-uid"
+	search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "member-a", Index: ptr.To(int32(0))}}
+	mdbc := newTestMongoDBCommunity("test-mongodb", "test-ns")
+	centralClient := newTestFakeClient(search, mdbc)
+	memberClient := newTestFakeClient(mdbc)
+
+	helper := NewMongoDBSearchReconcileHelper(
+		centralClient,
+		search,
+		NewCommunityResourceSearchSource(mdbc),
+		newTestOperatorSearchConfig(),
+		memberClusterEntries(map[string]kubernetesClient.Client{"member-a": memberClient}),
+		"",
+		nil,
+	)
+	helper.reconcile(t.Context(), zap.S())
+
+	sts, err := memberClient.GetStatefulSet(t.Context(), search.StatefulSetNamespacedNameForCluster(0))
+	require.NoError(t, err)
+	assert.Equal(t, "mck-member-database-pods", sts.Spec.Template.Spec.ServiceAccountName)
+	assert.Empty(t, sts.Spec.Template.Spec.ImagePullSecrets)
 }
 
 type fakeExternalSource struct {

@@ -41,6 +41,7 @@ import (
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/container"
 	"github.com/mongodb/mongodb-kubernetes/pkg/kube/podtemplatespec"
 	"github.com/mongodb/mongodb-kubernetes/pkg/multicluster"
+	"github.com/mongodb/mongodb-kubernetes/pkg/resourcenames"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/env"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util/merge"
@@ -614,7 +615,7 @@ func (r *MongoDBSearchEnvoyReconciler) ensureDeployment(ctx context.Context, sea
 					Labels:      podLabels,
 					Annotations: podAnnotations,
 				},
-				Spec: buildEnvoyPodSpec(search, w.ClusterIndex, tlsCfg, tlsEnabled, image, r.imagePullPolicy, resources, managedSecurityContext),
+				Spec: buildEnvoyPodSpec(search, w.ClusterIndex, tlsCfg, tlsEnabled, image, r.imagePullPolicy, resources, managedSecurityContext, resourcenames.WorkloadDatabasePodsServiceAccount.Name(w.Local)),
 			},
 		}
 
@@ -624,7 +625,9 @@ func (r *MongoDBSearchEnvoyReconciler) ensureDeployment(ctx context.Context, sea
 			dep.Labels = merge.StringToStringMap(dep.Labels, managedLB.Deployment.MetadataWrapper.Labels)
 			dep.Annotations = merge.StringToStringMap(dep.Annotations, managedLB.Deployment.MetadataWrapper.Annotations)
 		}
-		construct.WithOperatorImagePullSecrets()(&dep.Spec.Template)
+		if w.Local {
+			construct.WithOperatorImagePullSecrets()(&dep.Spec.Template)
+		}
 		// Identity labels are merged after user label overrides so users cannot
 		// detach the Deployment from its owning MongoDBSearch.
 		dep.Labels = merge.StringToStringMap(dep.Labels, labels)
@@ -644,7 +647,7 @@ func (r *MongoDBSearchEnvoyReconciler) ensureDeployment(ctx context.Context, sea
 // clusterIndex selects the per-cluster ConfigMap volume name. Without this,
 // MC pods mount a ConfigMap that does not exist in the member cluster and
 // Envoy never starts.
-func buildEnvoyPodSpec(search *searchv1.MongoDBSearch, clusterIndex int, tlsCfg *searchcontroller.TLSSourceConfig, tlsEnabled bool, image string, imagePullPolicy corev1.PullPolicy, resources corev1.ResourceRequirements, managedSecurityContext bool) corev1.PodSpec {
+func buildEnvoyPodSpec(search *searchv1.MongoDBSearch, clusterIndex int, tlsCfg *searchcontroller.TLSSourceConfig, tlsEnabled bool, image string, imagePullPolicy corev1.PullPolicy, resources corev1.ResourceRequirements, managedSecurityContext bool, serviceAccountName string) corev1.PodSpec {
 	volumes := []corev1.Volume{
 		{
 			Name: "envoy-config",
@@ -698,7 +701,8 @@ func buildEnvoyPodSpec(search *searchv1.MongoDBSearch, clusterIndex int, tlsCfg 
 	}
 
 	return corev1.PodSpec{
-		SecurityContext: podSecurityContext,
+		ServiceAccountName: serviceAccountName,
+		SecurityContext:    podSecurityContext,
 		// Outlive mongot's grace by 10s so in-flight mongod→Envoy→mongot cursor
 		// streams (drained gracefully by the preStop hook) finish before SIGKILL
 		// during a rolling restart.

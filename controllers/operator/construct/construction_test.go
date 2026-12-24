@@ -311,6 +311,21 @@ func TestBasePodSpec_ImagePullSecrets(t *testing.T) {
 	assert.Equal(t, []corev1.LocalObjectReference{{Name: "foo"}}, template.Spec.ImagePullSecrets)
 }
 
+func TestMemberPodSpec_DoesNotUseOperatorImagePullSecrets(t *testing.T) {
+	t.Setenv(util.ImagePullSecrets, "operator-pull-secret")
+	mdb := mdbv1.NewReplicaSetBuilder().Build()
+
+	sts := DatabaseStatefulSet(*mdb, ReplicaSetOptions(
+		GetPodEnvOptions(),
+		func(options *DatabaseStatefulSetOptions) {
+			options.ServiceAccountName = "mck-member-database-pods"
+		},
+	), zap.S())
+
+	assert.Equal(t, "mck-member-database-pods", sts.Spec.Template.Spec.ServiceAccountName)
+	assert.Empty(t, sts.Spec.Template.Spec.ImagePullSecrets)
+}
+
 // TestBasePodSpec_TerminationGracePeriodSeconds verifies that the TerminationGracePeriodSeconds is set to 600 seconds
 func TestBasePodSpec_TerminationGracePeriodSeconds(t *testing.T) {
 	sts := DatabaseStatefulSet(*mdbv1.NewReplicaSetBuilder().Build(), ReplicaSetOptions(GetPodEnvOptions()), zap.S())
