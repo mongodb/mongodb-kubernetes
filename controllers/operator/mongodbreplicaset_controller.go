@@ -422,12 +422,12 @@ func (r *ReplicaSetReconcilerHelper) Reconcile(ctx context.Context) (reconcile.R
 	// See CLOUDP-189433 and CLOUDP-229222 for more details.
 	// Recovery is skipped when a migration dry-run is active.
 	isDryRun := rs.IsMigrationDryRun()
-	stsOptions := r.buildStatefulSetOptions(conn, projectConfig, deploymentOpts)
+	stsOptions := r.buildStatefulSetOptions(conn, projectConfig, deploymentOpts)(*rs)
 	managedCABundleChange := false
 	adoptingManagedTLS := isLegacyTLSAdoption(r.deploymentState.LastAchievedSpec, rs.GetSecurity()) ||
 		(rs.IsRoleAppDB() && rs.GetSecurity().IsManagedCertificateEnabled() && r.deploymentState.LastAchievedSpec == nil)
 	if !isDryRun && !adoptingManagedTLS && managedServerCABundleHash != "" {
-		managedCABundleChange, err = managedCABundleHashChangeRequiresAutomationConfigFirst(ctx, reconciler.client, *rs, stsOptions(*rs))
+		managedCABundleChange, err = managedCABundleHashChangeRequiresAutomationConfigFirst(ctx, reconciler.client, *rs, stsOptions)
 		if err != nil {
 			return r.updateStatus(ctx, workflow.Failed(err))
 		}
@@ -467,13 +467,13 @@ func (r *ReplicaSetReconcilerHelper) Reconcile(ctx context.Context) (reconcile.R
 
 	// Going back from an unfinished migration to managed certificates changes the order of the
 	// updates below, and is refused when it isn't safe.
-	rollingBackMigration, rollbackStatus := r.unfinishedMigrationRollback(ctx, stsOptions(*rs).GetStatefulSetName())
+	rollingBackMigration, rollbackStatus := r.unfinishedMigrationRollback(ctx, stsOptions.GetStatefulSetName())
 	if !rollbackStatus.IsOK() {
 		return r.updateStatus(ctx, rollbackStatus)
 	}
 
 	// 5. Actual reconciliation execution, Ops Manager and kubernetes resources update
-	publishAutomationConfigFirst := !adoptingManagedTLS && (managedCABundleChange || publishAutomationConfigFirst(ctx, reconciler.client, *rs, r.deploymentState.LastAchievedSpec, r.buildStatefulSetOptions(conn, projectConfig, deploymentOpts)(*rs), reconciler.defaultArchitecture, log))
+	publishAutomationConfigFirst := !adoptingManagedTLS && (managedCABundleChange || publishAutomationConfigFirst(ctx, reconciler.client, *rs, r.deploymentState.LastAchievedSpec, stsOptions, reconciler.defaultArchitecture, log))
 
 	updateAutomationConfig := func(waitForReadyState bool) workflow.Status {
 		// Going back from an unfinished migration, the first update doesn't fail when the agents don't reach

@@ -1801,9 +1801,6 @@ func managedCABundlePodsRolled(ctx context.Context, getter kubernetesClient.Clie
 // required anymore before we unmount them, or the automation-agent and readiness probe will never
 // reach goal state.
 func publishAutomationConfigFirst(ctx context.Context, getter kubernetesClient.Client, mdb mdbv1.MongoDB, lastSpec *mdbv1.MongoDbSpec, opts construct.DatabaseStatefulSetOptions, defaultArchitecture architectures.DefaultArchitecture, log *zap.SugaredLogger) bool {
-	if isLegacyTLSAdoption(lastSpec, mdb.GetSecurity()) {
-		return false
-	}
 	namespacedName := kube.ObjectKey(mdb.Namespace, opts.GetStatefulSetName())
 	currentSts, err := getter.GetStatefulSet(ctx, namespacedName)
 	if err != nil {
@@ -1861,11 +1858,6 @@ func publishAutomationConfigFirst(ctx context.Context, getter kubernetesClient.C
 		if mdb.Spec.IsInChangeVersion(lastSpec) {
 			return true
 		}
-	}
-
-	if managedCABundleChangeOnManagedStatefulSet(currentSts, opts.ManagedServerCABundleHash, opts.ManagedClientCABundleHash) {
-		log.Debug("Managed CA bundle changed. automationConfig needs to be updated before the StatefulSet")
-		return true
 	}
 
 	return false
