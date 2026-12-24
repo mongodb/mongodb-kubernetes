@@ -11,7 +11,6 @@ import (
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
@@ -86,7 +85,7 @@ func (r *Reconciler) mapMemberClusterToSameClusterNameClaimants(ctx context.Cont
 	for _, mc := range list.Items {
 		if mc.Name != changed.Name && mc.Spec.ClusterName == changed.Spec.ClusterName {
 			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: mc.Name, Namespace: mc.Namespace},
+				Name: mc.Name, Namespace: mc.Namespace,
 			})
 		}
 	}
@@ -111,7 +110,7 @@ func (r *Reconciler) mapCredentialSecretToMemberClusters(ctx context.Context, ob
 	for _, mc := range list.Items {
 		if mc.Spec.CredentialSecretRef.Name == obj.GetName() {
 			requests = append(requests, reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: mc.Name, Namespace: mc.Namespace},
+				Name: mc.Name, Namespace: mc.Namespace,
 			})
 		}
 	}

@@ -89,11 +89,11 @@ func TestReconcilerHotReload(t *testing.T) {
 
 	centralClient := mgr.GetClient()
 	require.NoError(t, centralClient.Create(context.Background(), &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{Name: testNamespace},
+		Name: testNamespace,
 	}))
 	require.NoError(t, centralClient.Create(context.Background(), &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "mck-credential-cluster-a", Namespace: testNamespace},
-		Data:       map[string][]byte{util.MemberClusterCredentialSecretKubeconfigKey: []byte(envtestKubeconfig(cfg, "admin"))},
+		Name: "mck-credential-cluster-a", Namespace: testNamespace,
+		Data: map[string][]byte{util.MemberClusterCredentialSecretKubeconfigKey: []byte(envtestKubeconfig(cfg, "admin"))},
 	}))
 	require.NoError(t, centralClient.Create(context.Background(), memberClusterCR("cluster-a", "cluster-a", "mck-credential-cluster-a")))
 
@@ -104,7 +104,7 @@ func TestReconcilerHotReload(t *testing.T) {
 
 	// The engage hook's watch (added after the manager started) must deliver events.
 	require.NoError(t, centralClient.Create(context.Background(), &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: "default"},
+		Name: "probe", Namespace: "default",
 	}))
 	require.Eventually(t, func() bool { return reconciled.Load() > 0 }, 10*time.Second, 50*time.Millisecond)
 
@@ -161,13 +161,13 @@ func TestReconcilerDuplicateClusterNameHandover(t *testing.T) {
 	mgr.GetCache().WaitForCacheSync(mgrCtx)
 
 	centralClient := mgr.GetClient()
-	err = centralClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace}})
+	err = centralClient.Create(context.Background(), &corev1.Namespace{Name: testNamespace})
 	if !apierrors.IsAlreadyExists(err) {
 		require.NoError(t, err)
 	}
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "mck-credential-dup", Namespace: testNamespace},
-		Data:       map[string][]byte{util.MemberClusterCredentialSecretKubeconfigKey: []byte(envtestKubeconfig(cfg, "admin"))},
+		Name: "mck-credential-dup", Namespace: testNamespace,
+		Data: map[string][]byte{util.MemberClusterCredentialSecretKubeconfigKey: []byte(envtestKubeconfig(cfg, "admin"))},
 	}
 	require.NoError(t, centralClient.Create(context.Background(), secret))
 	defer func() { _ = centralClient.Delete(context.Background(), secret) }()

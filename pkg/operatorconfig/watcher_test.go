@@ -5,8 +5,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 )
 
@@ -50,8 +48,8 @@ func TestWatcher_Update(t *testing.T) {
 			w := &Watcher{cancel: func() { cancelled <- struct{}{} }}
 			handler := w.newEventHandler()
 
-			oldObj := &operatorv1.OperatorConfig{ObjectMeta: metav1.ObjectMeta{Generation: tc.oldGen}}
-			newObj := &operatorv1.OperatorConfig{ObjectMeta: metav1.ObjectMeta{Generation: tc.newGen}}
+			oldObj := &operatorv1.OperatorConfig{Generation: tc.oldGen}
+			newObj := &operatorv1.OperatorConfig{Generation: tc.newGen}
 			handler.UpdateFunc(oldObj, newObj)
 
 			if tc.expectCancel {

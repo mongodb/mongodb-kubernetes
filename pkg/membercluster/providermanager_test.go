@@ -19,7 +19,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	restclient "k8s.io/client-go/rest"
 
 	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
@@ -63,7 +62,7 @@ users:
 
 func memberClusterCR(name, clusterName, secretName string) *operatorv1.MemberCluster {
 	return &operatorv1.MemberCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		Name: name, Namespace: testNamespace,
 		Spec: operatorv1.MemberClusterSpec{
 			ClusterName:         clusterName,
 			CredentialSecretRef: corev1.LocalObjectReference{Name: secretName},
@@ -78,8 +77,8 @@ func withGeneration(mc *operatorv1.MemberCluster, generation int64) *operatorv1.
 
 func credentialSecret(name, server string) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
-		Data:       map[string][]byte{util.MemberClusterCredentialSecretKubeconfigKey: []byte(kubeconfig(server))},
+		Name: name, Namespace: testNamespace,
+		Data: map[string][]byte{util.MemberClusterCredentialSecretKubeconfigKey: []byte(kubeconfig(server))},
 	}
 }
 
@@ -250,8 +249,8 @@ func TestLoadCredentialsErrors(t *testing.T) {
 		{
 			name: "kubeconfig key missing",
 			secret: &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: "mck-credential-cluster-bad", Namespace: testNamespace},
-				Data:       map[string][]byte{"other": []byte("x")},
+				Name: "mck-credential-cluster-bad", Namespace: testNamespace,
+				Data: map[string][]byte{"other": []byte("x")},
 			},
 			wantErrSubstr:          `credential secret "mck-credential-cluster-bad" has no "kubeconfig" key`,
 			wantInvalidCredentials: true,
@@ -259,8 +258,8 @@ func TestLoadCredentialsErrors(t *testing.T) {
 		{
 			name: "kubeconfig malformed",
 			secret: &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: "mck-credential-cluster-bad", Namespace: testNamespace},
-				Data:       map[string][]byte{util.MemberClusterCredentialSecretKubeconfigKey: []byte("not: [valid")},
+				Name: "mck-credential-cluster-bad", Namespace: testNamespace,
+				Data: map[string][]byte{util.MemberClusterCredentialSecretKubeconfigKey: []byte("not: [valid")},
 			},
 			wantErrSubstr:          `building REST config from credential secret "mck-credential-cluster-bad"`,
 			wantInvalidCredentials: true,

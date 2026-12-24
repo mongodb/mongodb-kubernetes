@@ -1034,8 +1034,8 @@ func TestReconcileMultiClusterShardedClusterWarnsAboutUnregisteredMemberCluster(
 			name:       "cluster referenced only by a shard override",
 			registered: []string{"member-cluster-1", "member-cluster-2"},
 			shardOverrides: []mdbv1.ShardOverride{{
-				ShardNames:                          []string{"slaney-0"},
-				ShardedClusterComponentOverrideSpec: mdbv1.ShardedClusterComponentOverrideSpec{ClusterSpecList: []mdbv1.ClusterSpecItemOverride{{ClusterName: "member-cluster-3", Members: new(1)}}},
+				ShardNames:      []string{"slaney-0"},
+				ClusterSpecList: []mdbv1.ClusterSpecItemOverride{{ClusterName: "member-cluster-3", Members: new(1)}},
 			}},
 			wantWarning: "spec.shardOverrides[0].clusterSpecList contains clusters not registered with the operator: [member-cluster-3]. " +
 				"Registered member clusters: [member-cluster-1 member-cluster-2]. Register the missing clusters with a MemberCluster resource or remove them from the clusterSpecList.",

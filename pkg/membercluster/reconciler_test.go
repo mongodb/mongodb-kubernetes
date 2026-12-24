@@ -36,7 +36,7 @@ func centralClientBuilder() *fake.ClientBuilder {
 
 func reconcileOnce(t *testing.T, r *Reconciler, name string) ctrl.Result {
 	t.Helper()
-	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: name, Namespace: testNamespace}})
+	result, err := r.Reconcile(t.Context(), ctrl.Request{Name: name, Namespace: testNamespace})
 	require.NoError(t, err)
 	return result
 }
@@ -64,7 +64,7 @@ func TestReconcileTransientErrorRequeues(t *testing.T) {
 		}).Build()
 	r := NewReconciler(ctx, central, testNamespace, testClientTimeout, multicluster.NewProvider(), newTestCluster)
 
-	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "cluster-a", Namespace: testNamespace}})
+	_, err := r.Reconcile(ctx, ctrl.Request{Name: "cluster-a", Namespace: testNamespace})
 	require.ErrorContains(t, err, "connection refused")
 	mc := &operatorv1.MemberCluster{}
 	require.NoError(t, central.Get(ctx, types.NamespacedName{Name: "cluster-a", Namespace: testNamespace}, mc))
@@ -226,7 +226,7 @@ func TestMapCredentialSecretToMemberClusters(t *testing.T) {
 
 	requests := func(secretName, secretNamespace string) []types.NamespacedName {
 		t.Helper()
-		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: secretNamespace}}
+		secret := &corev1.Secret{Name: secretName, Namespace: secretNamespace}
 		mapped := r.mapCredentialSecretToMemberClusters(t.Context(), secret)
 		names := make([]types.NamespacedName, 0, len(mapped))
 		for _, req := range mapped {

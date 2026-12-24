@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/test/envtest/env"
@@ -22,8 +21,8 @@ func TestOperatorConfigValidation(t *testing.T) {
 
 	newOperatorConfig := func(spec operatorv1.OperatorConfigSpec) *operatorv1.OperatorConfig {
 		return &operatorv1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: "test-opconfig-", Namespace: "default"},
-			Spec:       spec,
+			GenerateName: "test-opconfig-", Namespace: "default",
+			Spec: spec,
 		}
 	}
 

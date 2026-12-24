@@ -9,7 +9,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/test/envtest/env"
@@ -24,7 +23,7 @@ func TestMemberClusterValidation(t *testing.T) {
 
 	newMemberCluster := func(clusterName, secretName string) *operatorv1.MemberCluster {
 		return &operatorv1.MemberCluster{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: "test-mc-", Namespace: "default"},
+			GenerateName: "test-mc-", Namespace: "default",
 			Spec: operatorv1.MemberClusterSpec{
 				ClusterName:         clusterName,
 				CredentialSecretRef: corev1.LocalObjectReference{Name: secretName},

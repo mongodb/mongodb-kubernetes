@@ -1919,7 +1919,7 @@ func TestReconcile_RoutingReadyFromState_DrivesFallbackRoutes(t *testing.T) {
 	seedSearchStateCM(t, ctx, central, "mdb-search", "ns", []string{"sh-0"})
 
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, selfRegisteredMemberProvider("cluster-a", central), "cluster-a")
-	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "mdb-search", Namespace: "ns"}})
+	_, err := r.Reconcile(ctx, reconcile.Request{Name: "mdb-search", Namespace: "ns"})
 	require.NoError(t, err)
 
 	cm := &corev1.ConfigMap{}
@@ -2209,10 +2209,10 @@ func TestEnvoyReconcile_OperatorPerCluster_Match_RendersAtPinnedIndex(t *testing
 	search.Spec.Security.TLS = &searchv1.TLS{CertsSecretPrefix: "certs"}
 	search.Spec.Source.ExternalMongoDBSource.TLS = &searchv1.ExternalMongodTLS{CA: &corev1.LocalObjectReference{Name: "source-ca"}}
 	central := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&searchv1.MongoDBSearch{}).WithObjects(search).Build()
-	remoteDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+	remoteDeployment := &appsv1.Deployment{
 		Name: "remote-envoy", Namespace: search.Namespace,
 		Labels: khandler.SearchOwnershipLabels(search, "", searchProxyComponent),
-	}}
+	}
 	remote := fake.NewClientBuilder().WithScheme(scheme).WithObjects(remoteDeployment).Build()
 	members := multiClusterProviderFromClientMap(map[string]client.Client{"cluster-b": remote, "unrelated": remote})
 	r := newMongoDBSearchEnvoyReconciler(central, "envoy:latest", corev1.PullAlways, members, "cluster-b")

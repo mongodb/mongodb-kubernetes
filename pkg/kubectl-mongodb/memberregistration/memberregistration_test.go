@@ -41,12 +41,10 @@ const (
 // created it on the member cluster (the fixed mck-member-token name).
 func tokenSecret(namespace string, data map[string][]byte) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mck-member-token",
-			Namespace: namespace,
-		},
-		Type: corev1.SecretTypeServiceAccountToken,
-		Data: data,
+		Name:      "mck-member-token",
+		Namespace: namespace,
+		Type:      corev1.SecretTypeServiceAccountToken,
+		Data:      data,
 	}
 }
 
@@ -70,11 +68,9 @@ func parseOutput(t *testing.T, manifest string) (corev1.Secret, operatorv1.Membe
 // and checked in TestGenerate_KubeconfigContents.
 func wantCredentialSecret(memberClusterName string) corev1.Secret {
 	return corev1.Secret{
-		TypeMeta: metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Secret"},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mck-credential-" + memberClusterName,
-			Namespace: testOperatorNamespace,
-		},
+		APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Secret",
+		Name:       "mck-credential-" + memberClusterName,
+		Namespace:  testOperatorNamespace,
 		Type:       corev1.SecretTypeOpaque,
 		StringData: map[string]string{util.MemberClusterCredentialSecretKubeconfigKey: ""},
 	}
@@ -83,11 +79,9 @@ func wantCredentialSecret(memberClusterName string) corev1.Secret {
 // wantMemberCluster is the MemberCluster CR Generate should emit.
 func wantMemberCluster(memberClusterName, logicalName string) operatorv1.MemberCluster {
 	return operatorv1.MemberCluster{
-		TypeMeta: metav1.TypeMeta{APIVersion: operatorv1.GroupVersion.String(), Kind: "MemberCluster"},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      memberClusterName,
-			Namespace: testOperatorNamespace,
-		},
+		APIVersion: operatorv1.GroupVersion.String(), Kind: "MemberCluster",
+		Name:      memberClusterName,
+		Namespace: testOperatorNamespace,
 		Spec: operatorv1.MemberClusterSpec{
 			ClusterName:         logicalName,
 			CredentialSecretRef: corev1.LocalObjectReference{Name: "mck-credential-" + memberClusterName},

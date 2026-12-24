@@ -4697,7 +4697,7 @@ func TestReconcileReplicaSet_MemberStatefulSetImagePullSecrets(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			search := newTestMongoDBSearch("test-search", "test-ns")
 			search.UID = "search-uid"
-			search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "member-a", Index: ptr.To(int32(0))}}
+			search.Spec.Clusters = []searchv1.ClusterSpec{{Name: "member-a", Index: new(int32(0))}}
 			if tt.overridePullSecrets {
 				search.Spec.Clusters[0].StatefulSetConfiguration = &v1.StatefulSetConfiguration{
 					SpecWrapper: v1.StatefulSetSpecWrapper{Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{

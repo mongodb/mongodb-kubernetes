@@ -11,8 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	operatorv1 "github.com/mongodb/mongodb-kubernetes/api/operator/v1"
 	"github.com/mongodb/mongodb-kubernetes/pkg/util"
 )
@@ -79,11 +77,9 @@ func TestLoad_Search(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cr := &operatorv1.OperatorConfig{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      util.DefaultOperatorConfigName,
-					Namespace: testNamespace,
-				},
-				Spec: operatorv1.OperatorConfigSpec{Search: tc.search},
+				Name:      util.DefaultOperatorConfigName,
+				Namespace: testNamespace,
+				Spec:      operatorv1.OperatorConfigSpec{Search: tc.search},
 			}
 			c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cr).Build()
 
@@ -99,10 +95,8 @@ func TestLoad_Search(t *testing.T) {
 func TestLoad_Proxy(t *testing.T) {
 	t.Run("omitted proxy block defaults to NoPropagation", func(t *testing.T) {
 		cr := &operatorv1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      util.DefaultOperatorConfigName,
-				Namespace: testNamespace,
-			},
+			Name:      util.DefaultOperatorConfigName,
+			Namespace: testNamespace,
 		}
 		c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cr).Build()
 
@@ -115,10 +109,8 @@ func TestLoad_Proxy(t *testing.T) {
 
 	t.Run("explicit Propagate is preserved", func(t *testing.T) {
 		cr := &operatorv1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      util.DefaultOperatorConfigName,
-				Namespace: testNamespace,
-			},
+			Name:      util.DefaultOperatorConfigName,
+			Namespace: testNamespace,
 			Spec: operatorv1.OperatorConfigSpec{
 				Proxy: &operatorv1.ProxyConfig{
 					EnvPropagationPolicy: operatorv1.ProxyEnvPropagationPolicyPropagate,
@@ -138,10 +130,8 @@ func TestLoad_Proxy(t *testing.T) {
 func TestLoad_AutomaticRecovery(t *testing.T) {
 	t.Run("omitted automaticRecovery block defaults to Enabled/1200", func(t *testing.T) {
 		cr := &operatorv1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      util.DefaultOperatorConfigName,
-				Namespace: testNamespace,
-			},
+			Name:      util.DefaultOperatorConfigName,
+			Namespace: testNamespace,
 		}
 		c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cr).Build()
 
@@ -155,10 +145,8 @@ func TestLoad_AutomaticRecovery(t *testing.T) {
 
 	t.Run("explicit Disabled mode is preserved", func(t *testing.T) {
 		cr := &operatorv1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      util.DefaultOperatorConfigName,
-				Namespace: testNamespace,
-			},
+			Name:      util.DefaultOperatorConfigName,
+			Namespace: testNamespace,
 			Spec: operatorv1.OperatorConfigSpec{
 				AutomaticRecovery: &operatorv1.AutomaticRecoveryConfig{
 					Mode:  operatorv1.FeatureModeDisabled,
@@ -180,10 +168,8 @@ func TestLoad_AutomaticRecovery(t *testing.T) {
 		// delay's minimum is 1, so a zero value only occurs when the field is omitted and is
 		// sentinel-defaulted to 1200.
 		cr := &operatorv1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      util.DefaultOperatorConfigName,
-				Namespace: testNamespace,
-			},
+			Name:      util.DefaultOperatorConfigName,
+			Namespace: testNamespace,
 			Spec: operatorv1.OperatorConfigSpec{
 				AutomaticRecovery: &operatorv1.AutomaticRecoveryConfig{
 					Mode: operatorv1.FeatureModeDisabled,
@@ -204,10 +190,8 @@ func TestLoad_AutomaticRecovery(t *testing.T) {
 func TestLoad_MemberClusterClientTimeout(t *testing.T) {
 	t.Run("omitted multiCluster block defaults to 10", func(t *testing.T) {
 		cr := &operatorv1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      util.DefaultOperatorConfigName,
-				Namespace: testNamespace,
-			},
+			Name:      util.DefaultOperatorConfigName,
+			Namespace: testNamespace,
 		}
 		c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cr).Build()
 
@@ -220,10 +204,8 @@ func TestLoad_MemberClusterClientTimeout(t *testing.T) {
 
 	t.Run("explicit value is preserved", func(t *testing.T) {
 		cr := &operatorv1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      util.DefaultOperatorConfigName,
-				Namespace: testNamespace,
-			},
+			Name:      util.DefaultOperatorConfigName,
+			Namespace: testNamespace,
 			Spec: operatorv1.OperatorConfigSpec{
 				MultiCluster: &operatorv1.MultiClusterConfig{
 					MemberClusterClientTimeout: 42,
@@ -243,10 +225,8 @@ func TestLoad_MemberClusterClientTimeout(t *testing.T) {
 func TestLoad_MemberClusterRequiredHealthyStreak(t *testing.T) {
 	t.Run("omitted multiCluster block defaults to 5", func(t *testing.T) {
 		cr := &operatorv1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      util.DefaultOperatorConfigName,
-				Namespace: testNamespace,
-			},
+			Name:      util.DefaultOperatorConfigName,
+			Namespace: testNamespace,
 		}
 		c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cr).Build()
 
@@ -259,10 +239,8 @@ func TestLoad_MemberClusterRequiredHealthyStreak(t *testing.T) {
 
 	t.Run("explicit value is preserved", func(t *testing.T) {
 		cr := &operatorv1.OperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      util.DefaultOperatorConfigName,
-				Namespace: testNamespace,
-			},
+			Name:      util.DefaultOperatorConfigName,
+			Namespace: testNamespace,
 			Spec: operatorv1.OperatorConfigSpec{
 				MultiCluster: &operatorv1.MultiClusterConfig{
 					MemberClusterRequiredHealthyStreak: 7,
@@ -281,10 +259,8 @@ func TestLoad_MemberClusterRequiredHealthyStreak(t *testing.T) {
 
 func TestLoad_PresentCR(t *testing.T) {
 	cr := &operatorv1.OperatorConfig{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      util.DefaultOperatorConfigName,
-			Namespace: testNamespace,
-		},
+		Name:      util.DefaultOperatorConfigName,
+		Namespace: testNamespace,
 		Spec: operatorv1.OperatorConfigSpec{
 			MaxConcurrentReconciles: 4,
 		},

@@ -13,7 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mongodb/mongodb-kubernetes/pkg/resourcenames"
 )
@@ -40,8 +39,8 @@ func TestLoad(t *testing.T) {
 		for _, cm := range []*corev1.ConfigMap{
 			identityConfigMap(""),
 			{
-				ObjectMeta: metav1.ObjectMeta{Name: resourcenames.MemberClusterIdentityConfigMapName, Namespace: testNamespace},
-				Data:       map[string]string{"other": "x"},
+				Name: resourcenames.MemberClusterIdentityConfigMapName, Namespace: testNamespace,
+				Data: map[string]string{"other": "x"},
 			},
 		} {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()

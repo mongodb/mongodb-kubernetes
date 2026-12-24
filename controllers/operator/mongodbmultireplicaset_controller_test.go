@@ -2527,8 +2527,8 @@ func TestMDBMultiValidateAppDBForwardMigration(t *testing.T) {
 					corev1.Volume{Name: tls.ConfigMapVolumeCAName, ConfigMap: &corev1.ConfigMapVolumeSource{Name: appDBCAConfigMap}},
 				)
 				require.NoError(t, gateSecretClient(reconciler, clusterName).CreateSecret(ctx, corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: certSecretName, Namespace: mrs.Namespace},
-					Data:       map[string][]byte{"tls.crt": []byte("cert")},
+					Name: certSecretName, Namespace: mrs.Namespace,
+					Data: map[string][]byte{"tls.crt": []byte("cert")},
 				}))
 			}
 

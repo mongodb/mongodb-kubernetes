@@ -13,7 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	restclient "k8s.io/client-go/rest"
 
 	apiv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
@@ -166,9 +165,7 @@ func TestCredentialsFromRestConfig(t *testing.T) {
 		restConfig := &restclient.Config{
 			Host:        "https://cluster-east.example.com:6443",
 			BearerToken: "inline-token",
-			TLSClientConfig: restclient.TLSClientConfig{
-				CAData: []byte("inline-ca"),
-			},
+			CAData:      []byte("inline-ca"),
 		}
 
 		creds, err := credentialsFromRestConfig(restConfig)
@@ -189,9 +186,7 @@ func TestCredentialsFromRestConfig(t *testing.T) {
 		restConfig := &restclient.Config{
 			Host:            "https://cluster-west.example.com:6443",
 			BearerTokenFile: tokenFile,
-			TLSClientConfig: restclient.TLSClientConfig{
-				CAFile: caFile,
-			},
+			CAFile:          caFile,
 		}
 
 		creds, err := credentialsFromRestConfig(restConfig)
@@ -207,10 +202,8 @@ func TestCredentialsFromRestConfig(t *testing.T) {
 			Host:            "https://cluster.example.com:6443",
 			BearerToken:     "inline-token",
 			BearerTokenFile: "/does/not/exist/token",
-			TLSClientConfig: restclient.TLSClientConfig{
-				CAData: []byte("inline-ca"),
-				CAFile: "/does/not/exist/ca",
-			},
+			CAData:          []byte("inline-ca"),
+			CAFile:          "/does/not/exist/ca",
 		}
 
 		creds, err := credentialsFromRestConfig(restConfig)
@@ -227,11 +220,9 @@ func TestAddAndRemoveFailedClusterAnnotation(t *testing.T) {
 	require.NoError(t, apiv1.AddToScheme(scheme))
 
 	mrs := &mdbmulti.MongoDBMultiCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "mdbmc",
-			Namespace: "ns",
-		},
-		Spec: mdbmulti.MongoDBMultiSpec{},
+		Name:      "mdbmc",
+		Namespace: "ns",
+		Spec:      mdbmulti.MongoDBMultiSpec{},
 	}
 	mrs.Spec.ClusterSpecList = mdb.ClusterSpecList{
 		{ClusterName: "cluster1", Members: 2},

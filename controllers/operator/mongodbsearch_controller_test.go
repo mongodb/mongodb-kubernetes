@@ -27,7 +27,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1"
 	mdbv1 "github.com/mongodb/mongodb-kubernetes/api/mongodb/v1/mdb"
@@ -436,14 +435,14 @@ func TestLocalSearchConfigMapWatchOnlyEnqueuesOwnedDeletes(t *testing.T) {
 	p := w.predicates[0]
 
 	search := newMongoDBSearch("search", mock.TestNamespace, "mdb")
-	owned := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+	owned := &corev1.ConfigMap{
 		Name:      "envoy-config",
 		Namespace: search.Namespace,
 		Labels:    khandler.SearchOwnershipLabels(search, "", searchProxyComponent),
-	}}
+	}
 	updated := owned.DeepCopy()
 	updated.Data = map[string]string{"cds.json": "{}"}
-	unowned := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "user-config", Namespace: search.Namespace}}
+	unowned := &corev1.ConfigMap{Name: "user-config", Namespace: search.Namespace}
 
 	assert.False(t, p.Create(event.CreateEvent{Object: owned}))
 	assert.False(t, p.Update(event.UpdateEvent{ObjectOld: owned, ObjectNew: updated}), "Envoy ConfigMap edits must not trigger repair")
@@ -1865,7 +1864,7 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 		}
 
 		reconciler, c := newSimulatedSearchReconciler(t, "cluster-a", search)
-		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
+		req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 		_, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err, "workflow.Invalid returns nil error; assert via Status")
 
@@ -1886,7 +1885,7 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 		search.Spec.Clusters[1].Index = nil
 
 		reconciler, c := newSimulatedSearchReconciler(t, "cluster-a", search)
-		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
+		req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 		_, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err, "workflow.Invalid returns nil error; assert via Status")
 
@@ -1907,7 +1906,7 @@ func TestReconcile_OperatorPerCluster_ClusterIndexEnforcement(t *testing.T) {
 		search.Spec.Clusters = []searchv1.ClusterSpec{}
 
 		reconciler, c := newSimulatedSearchReconciler(t, "cluster-a", search)
-		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: search.Name, Namespace: search.Namespace}}
+		req := reconcile.Request{Name: search.Name, Namespace: search.Namespace}
 		_, err := reconciler.Reconcile(ctx, req)
 		require.NoError(t, err, "workflow.Invalid returns nil error; assert via Status")
 
@@ -1945,11 +1944,11 @@ func TestReconcile_SingleClusterSpec_StaysValidWhenOwnClusterRegistered(t *testi
 			search := newOperatorPerClusterMongoDBSearch("mdb-search", mock.TestNamespace)
 			search.Spec.Clusters = []searchv1.ClusterSpec{{Index: tc.index}} // the legacy shape: one unnamed entry
 			// Reconciling a replica set Search never creates the state ConfigMap, so seed one.
-			stateCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			stateCM := &corev1.ConfigMap{
 				Name:      searchcontroller.SearchStateCMName(search),
 				Namespace: search.Namespace,
 				Labels:    khandler.SearchOwnershipLabels(search, "", ""),
-			}}
+			}
 			c := mock.NewEmptyFakeClientBuilder().WithObjects(search, stateCM).Build()
 
 			// Start with neither a cluster identity nor any member clusters.

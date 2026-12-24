@@ -16,8 +16,8 @@ const testNamespace = "test-ns"
 
 func identityConfigMap(clusterName string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: resourcenames.MemberClusterIdentityConfigMapName, Namespace: testNamespace},
-		Data:       map[string]string{resourcenames.MemberClusterIdentityClusterNameKey: clusterName},
+		Name: resourcenames.MemberClusterIdentityConfigMapName, Namespace: testNamespace,
+		Data: map[string]string{resourcenames.MemberClusterIdentityClusterNameKey: clusterName},
 	}
 }
 
@@ -150,7 +150,7 @@ func TestWatcher_Delete(t *testing.T) {
 		handler := w.newEventHandler()
 
 		handler.DeleteFunc(toolscache.DeletedFinalStateUnknown{Key: "gone", Obj: "not-a-configmap"})
-		handler.DeleteFunc(toolscache.DeletedFinalStateUnknown{Key: "gone", Obj: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: testNamespace}}})
+		handler.DeleteFunc(toolscache.DeletedFinalStateUnknown{Key: "gone", Obj: &corev1.ConfigMap{Name: "other", Namespace: testNamespace}})
 
 		assert.Empty(t, cancelled)
 	})
@@ -190,14 +190,14 @@ func TestWatcher_MissingOrEmptyClusterNameKey(t *testing.T) {
 		{
 			name: "missing clusterName key means no identity",
 			cm: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: resourcenames.MemberClusterIdentityConfigMapName, Namespace: testNamespace},
-				Data:       map[string]string{"other": "x"},
+				Name: resourcenames.MemberClusterIdentityConfigMapName, Namespace: testNamespace,
+				Data: map[string]string{"other": "x"},
 			},
 		},
 		{
 			name: "nil data means no identity",
 			cm: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: resourcenames.MemberClusterIdentityConfigMapName, Namespace: testNamespace},
+				Name: resourcenames.MemberClusterIdentityConfigMapName, Namespace: testNamespace,
 			},
 		},
 		{

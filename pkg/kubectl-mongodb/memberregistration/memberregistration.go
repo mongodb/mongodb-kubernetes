@@ -83,21 +83,17 @@ func Generate(ctx context.Context, memberClusterClient kubernetes.Interface, mem
 
 	credentialSecretName := resourcenames.MemberClusterCredentialSecretName(opts.MemberClusterName)
 	secret := &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Secret"},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      credentialSecretName,
-			Namespace: opts.OperatorNamespace,
-		},
+		APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Secret",
+		Name:       credentialSecretName,
+		Namespace:  opts.OperatorNamespace,
 		Type:       corev1.SecretTypeOpaque,
 		StringData: map[string]string{util.MemberClusterCredentialSecretKubeconfigKey: string(kubeconfig)},
 	}
 
 	memberCluster := &operatorv1.MemberCluster{
-		TypeMeta: metav1.TypeMeta{APIVersion: operatorv1.GroupVersion.String(), Kind: "MemberCluster"},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      opts.MemberClusterName,
-			Namespace: opts.OperatorNamespace,
-		},
+		APIVersion: operatorv1.GroupVersion.String(), Kind: "MemberCluster",
+		Name:      opts.MemberClusterName,
+		Namespace: opts.OperatorNamespace,
 		Spec: operatorv1.MemberClusterSpec{
 			ClusterName:         opts.MemberClusterLogicalName,
 			CredentialSecretRef: corev1.LocalObjectReference{Name: credentialSecretName},
