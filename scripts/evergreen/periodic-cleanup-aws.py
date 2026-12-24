@@ -16,6 +16,7 @@ REPOSITORIES_NAMES = [
     "dev/mongodb-kubernetes-init-database",
     "dev/mongodb-kubernetes-init-ops-manager",
     "dev/mongodb-kubernetes-mongodb-proxy",
+    "dev/mongodb-kubernetes-mongodb-reporter",
     "dev/mongodb-enterprise-ops-manager-ubi",
     "dev/mongodb-kubernetes",
 ]

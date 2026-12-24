@@ -1,0 +1,62 @@
+{
+  "statuses": {
+    "rs-0-pod-0": {
+      "IsInGoalState": false,
+      "LastMongoUpTime": 1568188790,
+      "ExpectedToBeUp": true
+    }
+  },
+  "mmsStatus": {
+    "rs-0-pod-0": {
+      "name": "rs-0-pod-0",
+      "lastGoalVersionAchieved": 4,
+      "plans": [
+        {
+          "automationConfigVersion": 4,
+          "started": "2019-09-11T07:58:43.834514922Z",
+          "completed": "2019-09-11T07:59:30Z",
+          "moves": [
+            {
+              "move": "Download",
+              "steps": [
+                {
+                  "step": "Download",
+                  "started": "2019-09-11T07:58:43.83456958Z",
+                  "completed": "2019-09-11T07:58:58.535663992Z"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "automationConfigVersion": 5,
+          "started": "2019-09-11T08:00:00Z",
+          "completed": null,
+          "moves": [
+            {
+              "move": "ExternalNodeRestart",
+              "steps": [
+                {
+                  "step": "PreStop",
+                  "started": "2019-09-11T08:00:00.5Z",
+                  "completed": "2019-09-11T08:00:05Z"
+                }
+              ]
+            },
+            {
+              "move": "WaitAllRsMembersUp",
+              "steps": [
+                {
+                  "step": "WaitNodeReplacement",
+                  "isWaitStep": true,
+                  "started": "2019-09-11T08:00:05.026037414Z",
+                  "completed": null
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
