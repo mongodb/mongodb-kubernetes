@@ -546,6 +546,8 @@ func (r *ReplicaSetReconcilerHelper) Reconcile(ctx context.Context) (reconcile.R
 		log.Warnf("Failed to re-issue certificates after a self-signed CA rotation: %s", err)
 	}
 
+	deleteLegacyHostnameConfigMap(ctx, reconciler.client, rs.Namespace, rs.Name, []string{rs.Name}, log)
+
 	log.Infof("Finished reconciliation for MongoDbReplicaSet! %s", completionMessage(conn.BaseURL(), conn.GroupID()))
 	return r.updateStatus(ctx, workflow.OK(), mdbstatus.NewBaseUrlOption(deployment.Link(conn.BaseURL(), conn.GroupID())), mdbstatus.NewProjectIdOption(conn.GroupID()), mdbstatus.MembersOption(rs), mdbstatus.NewPVCsStatusOptionEmptyStatus())
 }
@@ -1371,6 +1373,9 @@ func (r *ReplicaSetReconcilerHelper) OnDelete(ctx context.Context, obj runtime.O
 		if err := r.reconciler.deleteManagedCertificateObjects(ctx, rs, log); err != nil {
 			return err
 		}
+
+		// It has no owner reference or labels, so nothing else removes it.
+		deleteLegacyHostnameConfigMap(ctx, r.reconciler.client, rs.Namespace, rs.Name, nil, log)
 	}
 
 	r.reconciler.resourceWatcher.RemoveDependentWatchedResources(rs.ObjectKey())

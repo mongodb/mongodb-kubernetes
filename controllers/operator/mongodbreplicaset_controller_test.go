@@ -3156,3 +3156,23 @@ func TestLookupCorrespondingSearchResource_AuthGate(t *testing.T) {
 		assert.NotNil(t, lookup(t, newSource(mdbv1.AuthMode("SCRAM-SHA-256")), newSearch(false)))
 	})
 }
+
+func TestReplicaSetDeletesLegacyHostnameConfigMap(t *testing.T) {
+	ctx := context.Background()
+	rs := DefaultReplicaSetBuilder().Build()
+	reconciler, kubeClient, _ := defaultReplicaSetReconciler(ctx, nil, "", "", rs, architectures.NonStatic)
+	cmKey := kube.ObjectKey(rs.Namespace, rs.Name+"-hostname-override")
+	createLegacyConfigMap := func() {
+		require.NoError(t, kubeClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cmKey.Name, Namespace: cmKey.Namespace}}))
+	}
+
+	createLegacyConfigMap()
+	checkReconcileSuccessful(ctx, t, reconciler, rs, kubeClient)
+	_, err := kubeClient.GetConfigMap(ctx, cmKey)
+	assert.True(t, apiErrors.IsNotFound(err), "a successful reconcile removes the legacy ConfigMap")
+
+	createLegacyConfigMap()
+	require.NoError(t, reconciler.OnDelete(ctx, rs, zap.S()))
+	_, err = kubeClient.GetConfigMap(ctx, cmKey)
+	assert.True(t, apiErrors.IsNotFound(err), "deleting the resource removes the legacy ConfigMap")
+}
