@@ -1,6 +1,6 @@
 """ReplicaSet helper functions for MongoDBSearch e2e tests."""
 
-from kubetester.certs import create_tls_certs
+from kubetester.certs import create_tls_certs, generate_cert
 from kubetester.mongodb import MongoDB
 from kubetester.mongodb_multi import MongoDBMulti
 from tests import test_logger
@@ -154,8 +154,12 @@ def create_rs_lb_certificates(
     mdbs_resource_name: str,
     tls_cert_prefix: str,
     extra_domains: list[str] | None = None,
+    server_sans: list[str] | None = None,
 ):
-    """Create TLS certificates for the managed load balancer (Envoy proxy) in RS topology."""
+    """Create TLS certificates for the managed load balancer (Envoy proxy) in RS topology.
+
+    ``server_sans``, when set, are exactly the DNS names on the server certificate.
+    """
     logger.info("Creating managed LB certificates for RS...")
 
     lb_server_cert_name = search_resource_names.lb_server_cert_name(mdbs_resource_name, tls_cert_prefix)
@@ -164,18 +168,23 @@ def create_rs_lb_certificates(
     proxy_svc = search_resource_names.proxy_service_name(mdbs_resource_name)
 
     # Server certificate — SAN for the proxy service (Envoy presents this cert)
-    server_domains = [f"{proxy_svc}.{namespace}.svc.cluster.local"]
-    if extra_domains:
-        server_domains.extend(extra_domains)
-    create_tls_certs(
-        issuer=issuer,
-        namespace=namespace,
-        resource_name=search_resource_names.lb_deployment_name(mdbs_resource_name),
-        replicas=1,
-        service_name=proxy_svc,
-        additional_domains=server_domains,
-        secret_name=lb_server_cert_name,
-    )
+    if server_sans is not None:
+        generate_cert(
+            namespace=namespace, pod=[], dns=list(server_sans), issuer=issuer, secret_name=lb_server_cert_name
+        )
+    else:
+        server_domains = [f"{proxy_svc}.{namespace}.svc.cluster.local"]
+        if extra_domains:
+            server_domains.extend(extra_domains)
+        create_tls_certs(
+            issuer=issuer,
+            namespace=namespace,
+            resource_name=search_resource_names.lb_deployment_name(mdbs_resource_name),
+            replicas=1,
+            service_name=proxy_svc,
+            additional_domains=server_domains,
+            secret_name=lb_server_cert_name,
+        )
     logger.info(f"LB server certificate created: {lb_server_cert_name}")
 
     # Client certificate — wildcard SAN
